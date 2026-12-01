@@ -101,6 +101,8 @@ internal static class Program
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),
                     ("WAM services viewer", WamServiceForm.SelfTest),
+                    ("Microsoft network classification and fixed destinations", MicrosoftNetworkProbe.SelfTest),
+                    ("Network and time viewer", MicrosoftNetworkForm.SelfTest),
                     ("Office subscription activation parser", OfficeActivationProbe.SelfTest),
                     ("BitKeyBridge-style Graph session policy", GraphSignInSession.SelfTest),
                     ("Optional Entra review UI", entraReview.SelfTest),

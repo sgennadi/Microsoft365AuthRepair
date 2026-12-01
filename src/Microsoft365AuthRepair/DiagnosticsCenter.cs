@@ -42,6 +42,12 @@ internal sealed class DiagnosticsCenter : Form
         Text = UpdateUiText.T("WAM services", "Службы WAM", "שירותי WAM"),
         Margin = new Padding(0, 7, 8, 5)
     };
+    private readonly LinkLabel networkDiagnostics = new()
+    {
+        AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
+        Text = UpdateUiText.T("Network & time", "Сеть и время", "רשת וזמן"),
+        Margin = new Padding(0, 7, 8, 5)
+    };
     private readonly Button close = UiTheme.CreateActionButton(
         UpdateUiText.T("Close", "Закрыть", "סגור"));
     private bool collecting;
@@ -94,6 +100,13 @@ internal sealed class DiagnosticsCenter : Form
         links.Controls.Add(repairLogs);
         links.Controls.Add(windowsEvents);
         links.Controls.Add(wamServices);
+        links.Controls.Add(networkDiagnostics);
+        networkDiagnostics.LinkClicked += (_, _) =>
+        {
+            if (collecting) return;
+            using var viewer = new MicrosoftNetworkForm();
+            viewer.ShowDialog(this);
+        };
         wamServices.LinkClicked += (_, _) =>
         {
             if (collecting) return;
@@ -179,6 +192,7 @@ internal sealed class DiagnosticsCenter : Form
         open.Parent is FlowLayoutPanel &&
         repairLogs.Parent == open.Parent && windowsEvents.Parent == open.Parent &&
         wamServices.Parent == open.Parent && !string.IsNullOrWhiteSpace(wamServices.Text) &&
+        networkDiagnostics.Parent == open.Parent && !string.IsNullOrWhiteSpace(networkDiagnostics.Text) &&
         !string.IsNullOrWhiteSpace(windowsEvents.Text) &&
         !string.IsNullOrWhiteSpace(open.Text) &&
         !string.IsNullOrWhiteSpace(repairLogs.Text);

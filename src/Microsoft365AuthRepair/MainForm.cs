@@ -965,6 +965,8 @@ internal sealed class MainForm : Form
         preflightSummary.Text = FormatPreflight(lastPreflight);
         if (lastPreflight?.Services is { } services)
             detail.Text += Environment.NewLine + Environment.NewLine + services.Format();
+        if (lastPreflight?.LoginTransport is { } transport)
+            detail.Text += Environment.NewLine + Environment.NewLine + transport.Summary();
         deviceSecurityCard.ShowResult(lastDeviceProtection);
         applyRecommendation.Text = lastSmartDecision.Action switch
         {
@@ -1049,6 +1051,9 @@ internal sealed class MainForm : Form
             false => UpdateUiText.T("clock requires review", "проверьте время", "יש לבדוק את השעון"),
             _ => UpdateUiText.T("clock unverified", "время не проверено", "השעון לא נבדק")
         };
+        if (check.LoginTransport is { Reachable: false } transport)
+            network = UpdateUiText.T("Login endpoint requires review: ",
+                "Сервер входа требует проверки: ", "שרת הכניסה דורש בדיקה: ") + transport.Outcome;
         string services = check.Services switch
         {
             { NeedsCoreReview: true } => UpdateUiText.T("WAM services need review",

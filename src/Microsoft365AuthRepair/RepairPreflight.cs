@@ -12,6 +12,7 @@ internal sealed record RepairPreflight(
     bool? AppxDeploymentRestricted, string NetworkStatus)
 {
     internal WamServiceSnapshot? Services { get; init; }
+    internal NetworkEndpointResult? LoginTransport { get; init; }
     internal bool BlocksFullReset =>
         !CurrentUserContext || ClockAcceptable == false || OfficeAppsRunning;
     internal bool NeedsNetworkReview => MicrosoftLoginReachable == false;
@@ -61,40 +62,13 @@ internal static class RepairPreflightProbe
         var services = WamServiceProbe.CaptureAsync(cancellationToken);
         var running = DetectOfficeApps();
         var restriction = ReadAppxRestriction();
-        bool? loginOk = null, clockOk = null;
-        string status = "Not checked";
-        try
+        var transport = await MicrosoftNetworkProbe.CheckLoginAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return new RepairPreflight(currentUserContext, transport.Reachable, transport.ClockAcceptable,
+            running.Item1, running.Item2, restriction, transport.Summary())
         {
-            using var client = new HttpClient(
-                new HttpClientHandler { AllowAutoRedirect = false })
-            { Timeout = TimeSpan.FromSeconds(8) };
-            using var request = new HttpRequestMessage(
-                HttpMethod.Head, "https://login.microsoftonline.com/");
-            using var response = await client.SendAsync(request,
-                HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-                .ConfigureAwait(false);
-            // A valid HTTPS response (including a redirect) proves transport
-            // reachability only; never claim authentication succeeded.
-            loginOk = true;
-            status = $"HTTPS reachable (HTTP {(int)response.StatusCode}); sign-in NOT tested";
-            if (response.Headers.Date is { } serverUtc)
-                clockOk = Math.Abs((serverUtc - DateTimeOffset.UtcNow).TotalMinutes) <= 5;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        {
-            loginOk = false;
-            status = "HTTPS check timed out; proxy/VPN/network may need attention";
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException
-                                   or System.Security.Authentication.AuthenticationException)
-        {
-            loginOk = false;
-            status = "HTTPS check unavailable: " + ex.GetType().Name;
-        }
-        return new RepairPreflight(currentUserContext, loginOk, clockOk,
-            running.Item1, running.Item2, restriction, status)
-        {
-            Services = await services.ConfigureAwait(false)
+            Services = await services.ConfigureAwait(false),
+            LoginTransport = transport
         };
     }
 
