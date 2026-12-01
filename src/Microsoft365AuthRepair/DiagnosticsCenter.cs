@@ -57,9 +57,16 @@ internal sealed class DiagnosticsCenter : Form
     private readonly Button close = UiTheme.CreateActionButton(
         UpdateUiText.T("Close", "Закрыть", "סגור"));
     private bool collecting;
-
-    internal DiagnosticsCenter(bool uiSelfTest = false)
+    private readonly DiagnosticCaseMetadata caseMetadata;
+    private readonly CheckBox includeCase = new()
     {
+        AutoSize = true, Checked = false, Margin = new Padding(0, 2, 0, 10)
+    };
+
+    internal DiagnosticsCenter(bool uiSelfTest = false, DiagnosticCaseMetadata? caseMetadata = null)
+    {
+        this.caseMetadata = caseMetadata is { } value && value.IsAllowed
+            ? value : DiagnosticCaseMetadata.Default;
         Text = $"Microsoft 365 Auth Repair v{Repair.Version} - " +
             UpdateUiText.T("Diagnostics & reports", "Диагностика и отчёты", "אבחון ודוחות");
         Font = UiTheme.BodyFont();
@@ -73,10 +80,10 @@ internal sealed class DiagnosticsCenter : Form
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, Padding = new Padding(18),
-            AutoScroll = true, ColumnCount = 1, RowCount = 5
+            AutoScroll = true, ColumnCount = 1, RowCount = 6
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i < 6; i++)
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         root.Controls.Add(UiTheme.Caption(UpdateUiText.T(
@@ -97,6 +104,18 @@ internal sealed class DiagnosticsCenter : Form
         actions.Controls.Add(load);
         actions.Controls.Add(close);
         root.Controls.Add(actions, 0, 2);
+        includeCase.Text = UpdateUiText.T(
+            "Include current case category and direct repair result (no history or logs)",
+            "Добавить категорию текущего случая и результат локального восстановления (без истории и журналов)",
+            "כלול קטגוריית מקרה נוכחי ותוצאת תיקון ישיר (ללא היסטוריה או יומנים)");
+        includeCase.AccessibleDescription = UpdateUiText.T(
+            "Optional fixed metadata. The code for a direct repair is the reported pre-repair code. Review the exact public report before sending.",
+            "Необязательные фиксированные поля. Код для локального восстановления — сообщённый до операции. Проверьте публичный отчёт перед отправкой.",
+            "שדות קבועים אופציונליים. הקוד לתיקון ישיר דווח לפני התיקון. בדוק את הדוח הציבורי לפני השליחה.");
+        includeCase.Visible = !this.caseMetadata.IsDefault;
+        includeCase.Enabled = !this.caseMetadata.IsDefault;
+        includeCase.MaximumSize = new Size(780, 0);
+        root.Controls.Add(includeCase, 0, 3);
         var links = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, WrapContents = true,
@@ -148,17 +167,17 @@ internal sealed class DiagnosticsCenter : Form
             };
             links.Controls.Add(taskLogs);
         }
-        root.Controls.Add(links, 0, 3);
+        root.Controls.Add(links, 0, 4);
         status.Text = UpdateUiText.T(
             "Nothing has been submitted. Reports stay in the local queue until GitHub confirms delivery.",
             "Ничего не отправлено. Отчёты остаются в локальной очереди до подтверждения GitHub.",
             "לא נשלח דבר. דוחות נשמרים מקומית עד לאישור GitHub.");
         status.MaximumSize = new Size(780, 0);
-        root.Controls.Add(status, 0, 4);
+        root.Controls.Add(status, 0, 5);
         root.SizeChanged += (_, _) =>
         {
             int width = Math.Max(180, root.ClientSize.Width - root.Padding.Horizontal - 15);
-            description.MaximumSize = new Size(width, 0);
+            description.MaximumSize = includeCase.MaximumSize = new Size(width, 0);
             status.MaximumSize = new Size(width, 0);
         };
         Controls.Add(ResponsiveLayout.Center(this, root, 1000));
@@ -211,6 +230,19 @@ internal sealed class DiagnosticsCenter : Form
         !string.IsNullOrWhiteSpace(open.Text) &&
         !string.IsNullOrWhiteSpace(repairLogs.Text);
 
+    internal static bool CaseSelectionSelfTest()
+    {
+        using var empty = new DiagnosticsCenter(uiSelfTest: true);
+        using var contextual = new DiagnosticsCenter(uiSelfTest: true,
+            caseMetadata: DiagnosticCaseMetadata.FromCase("CAA20003", RepairComparison.Sample()));
+        empty.CreateControl();
+        contextual.CreateControl();
+        return !empty.includeCase.Enabled && !empty.includeCase.Checked &&
+            contextual.includeCase.Enabled && !contextual.includeCase.Checked &&
+            !contextual.caseMetadata.IsDefault && contextual.caseMetadata.IsAllowed &&
+            contextual.HasLocalUtilities;
+    }
+
     private void Review(PreparedDiagnostic payload, string? path)
     {
         if (IsDisposed || Disposing) return;
@@ -236,6 +268,9 @@ internal sealed class DiagnosticsCenter : Form
     {
         if (collecting || IsDisposed) return;
         collecting = true;
+        var metadata = includeCase.Checked && !caseMetadata.IsDefault
+            ? caseMetadata : DiagnosticCaseMetadata.Default;
+        includeCase.Enabled = false;
         generate.Enabled = load.Enabled = open.Enabled = repairLogs.Enabled = false;
         status.Text = UpdateUiText.T(
             "Collecting Entra/WAM, Office and TPM/BitLocker signals locally. Nothing is uploaded.",
@@ -282,8 +317,8 @@ internal sealed class DiagnosticsCenter : Form
             var capture = JsonSerializer.Serialize(new
             {
                 project = Project,
-                component = "EntraWAMBroker",
-                error_type = "USER_REPORT", code = "WAM_REVIEW",
+                component = metadata.Component,
+                error_type = metadata.ErrorType, code = metadata.Code,
                 level = "info", version = Repair.Version, summary
             });
             var receipt = UniversalDiagnosticsEmbedded.Capture(capture);
@@ -298,7 +333,10 @@ internal sealed class DiagnosticsCenter : Form
         {
             collecting = false;
             if (!IsDisposed && !Disposing)
+            {
                 generate.Enabled = load.Enabled = open.Enabled = repairLogs.Enabled = true;
+                includeCase.Enabled = !caseMetadata.IsDefault;
+            }
         }
     }
 

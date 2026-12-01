@@ -40,6 +40,7 @@ internal sealed class MainForm : Form
     private bool lastDiagnosticComplete;
     private RepairComparisonSnapshot? lastComparisonSnapshot;
     private RepairComparison? lastComparison;
+    private string reportCodeBeforeDirectRepair = "";
     private bool comparisonHistorySaved = true;
     private SignInScenarioEvidence signInScenario = SignInScenarioEvidence.Empty;
     private GuidedRepairKind? lastDirectRepair;
@@ -496,6 +497,7 @@ internal sealed class MainForm : Form
         {
             if (suppressScopeWizard) return;
             lastComparison = null;
+            reportCodeBeforeDirectRepair = "";
             comparisonHistorySaved = true;
             lastComparisonSnapshot = null;
             UpdateComparisonLink();
@@ -655,7 +657,19 @@ internal sealed class MainForm : Form
             using var viewer = new OutlookToolsForm(desktopUser, elevated);
             viewer.ShowDialog(this);
         };
-        diagnostics.Click += (_, _) => new DiagnosticsCenter().ShowDialog(this);
+        diagnostics.Click += (_, _) =>
+        {
+            if (busy) return;
+            // Never read another profile's case or reuse persisted history.
+            var ownContext = scope.SelectedIndex == 0 && !elevated;
+            var context = ownContext
+                ? DiagnosticCaseMetadata.FromCase(
+                    lastComparison is null ? signInScenario.ErrorCode : reportCodeBeforeDirectRepair,
+                    lastComparison)
+                : DiagnosticCaseMetadata.Default;
+            using var window = new DiagnosticsCenter(caseMetadata: context);
+            window.ShowDialog(this);
+        };
         updates.Click += async (_, _) =>
         {
             using var window = new UpdateCenter();
@@ -1616,6 +1630,8 @@ internal sealed class MainForm : Form
         // Only compare an actual direct operation, not an administrator's
         // registration of a task that may run later under a different token.
         string? directRunId = !everyone && !elevated ? Guid.NewGuid().ToString("N") : null;
+        reportCodeBeforeDirectRepair = directRunId is not null
+            ? DiagnosticCaseMetadata.SafeCode(signInScenario.ErrorCode) : "";
         lastComparison = directRunId is not null
             ? RepairComparison.Start(attemptKind, directRunId, lastComparisonSnapshot, DateTimeOffset.UtcNow)
             : null;

@@ -135,6 +135,8 @@ internal static class Program
                         form.HasLiveDeviceSecurityAndCompactCancel),
                     ("What's New format", UpdateUiText.SelfTest),
                     ("Diagnostic payload", M365DiagnosticPayload.SelfTest),
+                    ("Anonymous case metadata compatibility and privacy", DiagnosticCaseMetadata.SelfTest),
+                    ("Optional anonymous case metadata selection", DiagnosticsCenter.CaseSelectionSelfTest),
                     ("Updater helper", UpdateHandoff.SelfTest),
                     ("Advanced security commands and recovery-key restrictions",
                         DeviceSecurityAdvancedActions.SelfTest),
