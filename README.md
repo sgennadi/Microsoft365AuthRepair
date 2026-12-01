@@ -1,6 +1,6 @@
 # Microsoft 365 Auth Repair
 
-**Stable v1.0.5** · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
+**Stable v1.0.6** · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
 
 A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM), Office sign-in and Office licensing**. It explains what needs attention before offering a repair. Read-only checks do not change account, TPM or BitLocker settings.
 
@@ -8,14 +8,17 @@ A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 (Intel / AMD) | [Microsoft365AuthRepair-win-x64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.5/Microsoft365AuthRepair-win-x64.zip) |
-| Windows ARM64 | [Microsoft365AuthRepair-win-arm64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.5/Microsoft365AuthRepair-win-arm64.zip) |
+| Windows x64 (Intel / AMD) | [Microsoft365AuthRepair-win-x64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.6/Microsoft365AuthRepair-win-x64.zip) |
+| Windows ARM64 | [Microsoft365AuthRepair-win-arm64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.6/Microsoft365AuthRepair-win-arm64.zip) |
 
-[Latest Stable](https://github.com/sgennadi/Microsoft365AuthRepair/releases/latest) · [SHA-256 checksums](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.5/SHA256SUMS.txt) · [Release notes](docs/releases/v1.0.5.md)
+[Latest Stable](https://github.com/sgennadi/Microsoft365AuthRepair/releases/latest) · [SHA-256 checksums](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.6/SHA256SUMS.txt) · [Release notes](docs/releases/v1.0.6.md)
 
 Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separate .NET runtime is required.
 
 ## Features
+
+- **Simple mode:** Check and Repair are the only main action buttons; the installed version and Updates link remain visible. Advanced opens all other tools without starting another repair.
+- **Smart Repair 2.0:** Symptom and previous-attempt evidence; read-only Windows event logs, native WAM services and network/time probes; before/after comparison and local repair history. Optional case metadata keeps the existing anonymous report schema.
 
 - **Check & Diagnose:** Entra device trust/PRT, WAM/BrokerPlugin, Office sign-in prerequisites, network and policy hints, with a recommended next action. The offline error guide recognizes `4o6fs`, `2147942405` and `0x80070005` as access-denied variants; if browser Office works but desktop sign-in fails, it prioritizes local WAM/profile diagnosis.
 - **Repair:** Confirmed WAM re-registration, Office sign-in reset and separate **Deep WAM Repair**. Current-user operations use the affected account; administrator wizard supports EXE and independent PowerShell workers for existing profiles. Full Office sign-in reset requires EXE.
@@ -30,9 +33,9 @@ Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separa
 ## Quick start
 
 1. Run the EXE **as the affected Windows user** for current-user diagnostics; administrator privileges are not needed for the initial check.
-2. Select **Check & Diagnose**. Review WAM/Office results, device-security status and the recommendation.
+2. Select **Check**. Review the concise recommendation. Use **Advanced** for WAM/Office, device security and the full diagnostic details.
 3. Try signing in to the affected Word, Outlook or Teams application. A healthy local check alone does **not** prove Microsoft 365 cloud sign-in.
-4. If repair is recommended, review its impact and confirm the specific action. Test disruptive resets or All users actions in a controlled environment first.
+4. Select **Repair**. Without a fresh complete check it only runs diagnosis; targeted WAM repair still requires confirmation. Deep WAM Repair, Office reset and All users jobs remain in Advanced and require explicit review. Test disruptive actions on pilot profiles.
 
 ## Safety and privacy
 
@@ -43,6 +46,6 @@ Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separa
 
 ## Documentation
 
-[Stable v1.0.5 notes](docs/releases/v1.0.5.md) · [Changelog](CHANGELOG.md) · [Outlook tools](docs/OUTLOOK-TOOLS.md) · [Administrator repair logs](docs/ADMIN-REPAIR-LOGS.md) · [Build, deployment and verification](docs/DEVELOPMENT.md)
+[Stable v1.0.6 notes](docs/releases/v1.0.6.md) · [Changelog](CHANGELOG.md) · [Outlook tools](docs/OUTLOOK-TOOLS.md) · [Administrator repair logs](docs/ADMIN-REPAIR-LOGS.md) · [Build, deployment and verification](docs/DEVELOPMENT.md)
 
 **Stable** identifies the release channel, not a guarantee of tenant compatibility. Validate on a pilot device before broad deployment.

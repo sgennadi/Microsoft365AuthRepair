@@ -153,6 +153,11 @@ internal static class M365DiagnosticPayload
             @"^[A-Za-z][A-Za-z0-9 _-]{0,55}$", "component");
         var type = Match(Field(e, "error_type"), @"^[A-Za-z][A-Za-z0-9_]{0,63}$", "type");
         var code = Match(Field(e, "code"), @"^(?:0x[A-Fa-f0-9]{1,8}|[A-Za-z0-9_-]{1,32})$", "code");
+        // Do not permit arbitrary regex-shaped metadata from imported local
+        // JSON to leak identifiers into a public issue. Keep old known reports
+        // and the finite v1.0.6 case categories; reject, never rewrite, others.
+        if (!new DiagnosticCaseMetadata(component, type, code).IsAllowed)
+            throw new InvalidDataException("Unsupported diagnostic case metadata.");
         var version = Match(Field(e, "version"), @"^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$", "version");
         var level = Field(e, "level");
         var platform = Field(e, "platform");
@@ -379,7 +384,7 @@ internal sealed class GoogleDiagnosticsGateway : IDisposable
                 !capabilities.EnumerateArray().Any(x => x.ValueKind == JsonValueKind.String &&
                     x.GetString() == "microsoft365-auth-repair/v2"))
                 return (false, "DEPLOY_GATEWAY_V4");
-            return (true, "GATEWAY_V3_ONLINE");
+            return (true, "GATEWAY_V4_COMPATIBLE");
         }
         catch (JsonException)
         {

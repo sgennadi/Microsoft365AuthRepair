@@ -3,7 +3,7 @@ using System.Windows.Forms;
 
 namespace Microsoft365AuthRepair;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private readonly bool elevated = Identity.IsElevated();
     private readonly DesktopUser desktopUser = UserScopeSupport.Resolve();
@@ -37,6 +37,13 @@ internal sealed class MainForm : Form
         Margin = new Padding(12, 5, 0, 5)
     };
     private SmartRepairDecision? lastSmartDecision;
+    private bool lastDiagnosticComplete;
+    private RepairComparisonSnapshot? lastComparisonSnapshot;
+    private RepairComparison? lastComparison;
+    private string reportCodeBeforeDirectRepair = "";
+    private bool comparisonHistorySaved = true;
+    private SignInScenarioEvidence signInScenario = SignInScenarioEvidence.Empty;
+    private GuidedRepairKind? lastDirectRepair;
     private bool awaitingAppSignInCheck;
     private bool appSignInReportedWorking;
     private bool appSignInReportedFailed;
@@ -52,6 +59,11 @@ internal sealed class MainForm : Form
     private readonly Label preflightSummary = UiTheme.Caption(string.Empty);
     private readonly Label activationDetail = UiTheme.Caption(string.Empty);
     private readonly Button applyRecommendation = UiTheme.CreateActionButton(string.Empty, primary: true);
+    private readonly LinkLabel signInSymptoms = new()
+    {
+        AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
+        Margin = new Padding(8, 10, 0, 6)
+    };
     private readonly LinkLabel entraReview = new()
     {
         AutoSize = true, TabStop = true,
@@ -73,6 +85,12 @@ internal sealed class MainForm : Form
         Margin = new Padding(4, 5, 0, 4),
         Visible = false,
         TabStop = true
+    };
+    private readonly LinkLabel comparisonLink = new()
+    {
+        AutoSize = true, Visible = false, TabStop = true,
+        LinkBehavior = LinkBehavior.HoverUnderline,
+        Margin = new Padding(12, 5, 0, 5)
     };
     private readonly LinkLabel diagnosticToggle = new()
     {
@@ -173,8 +191,16 @@ internal sealed class MainForm : Form
         Size = new Size(1120, 760);
         Font = UiTheme.BodyFont();
         BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
-        ResponsiveLayout.FitInitialWindow(this, new Size(1120, 760),
-            new Size(1460, 920), widthFraction: 0.90, heightFraction: 0.70);
+        // Apply the selected mode's dimensions once the monitor DPI is known.
+        Load += (_, _) => ApplyViewMode(resize: true);
+        DpiChanged += (_, _) =>
+        {
+            if (IsHandleCreated && !IsDisposed && !Disposing)
+                BeginInvoke((MethodInvoker)(() =>
+                {
+                    if (!IsDisposed && !Disposing) ApplyViewMode(resize: false);
+                }));
+        };
 
         // A scrollable Panel owns viewport scrolling. TableLayoutPanel's own
         // AutoScroll + mixed AutoSize/percent rows can clip the bottom at high DPI
@@ -217,7 +243,14 @@ internal sealed class MainForm : Form
         top.Controls.Add(title, 1, 0);
         settings.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         settings.Margin = new Padding(18, 0, 0, 0);
-        top.Controls.Add(settings, 2, 0);
+        var headerActions = new FlowLayoutPanel
+        {
+            AutoSize = true, WrapContents = false, Dock = DockStyle.Fill,
+            Margin = Padding.Empty
+        };
+        headerActions.Controls.Add(settings);
+        headerActions.Controls.Add(backToSimple);
+        top.Controls.Add(headerActions, 2, 0);
 
         language.Items.AddRange(["English", "Русский", "עברית"]);
         language.SelectedIndex = UiStrings.Language switch { "ru" => 1, "he" => 2, _ => 0 };
@@ -250,7 +283,7 @@ internal sealed class MainForm : Form
         top.SizeChanged += (_, _) =>
         {
             int available = Math.Max(150, top.ClientSize.Width -
-                settings.GetPreferredSize(Size.Empty).Width - 105);
+                headerActions.GetPreferredSize(Size.Empty).Width - 105);
             title.MaximumSize = new Size(available, 0);
         };
         subline.SizeChanged += (_, _) =>
@@ -332,6 +365,7 @@ internal sealed class MainForm : Form
         banner.Controls.Add(status);
         banner.Controls.Add(diagnosticToggle);
         banner.Controls.Add(activityLink);
+        banner.Controls.Add(comparisonLink);
         root.Controls.Add(banner, 0, 6);
 
         // WAM and Office evidence belong together and appear directly after
@@ -354,6 +388,7 @@ internal sealed class MainForm : Form
             AutoSize = true, Dock = DockStyle.Fill, WrapContents = true
         };
         recommendationRow.Controls.Add(applyRecommendation);
+        recommendationRow.Controls.Add(signInSymptoms);
         smartPanel.Controls.Add(recommendationRow, 0, 3);
         smartPanel.Controls.Add(entraReview, 0, 4);
         root.Controls.Add(smartPanel, 0, 10);
@@ -382,7 +417,13 @@ internal sealed class MainForm : Form
             verificationSummary.MaximumSize = new Size(available, 0);
         };
         viewport.Controls.Add(root);
-        Controls.Add(ResponsiveLayout.Center(this, viewport, 1340));
+        advancedHost = ResponsiveLayout.Center(this, viewport, 1340);
+        Controls.Add(advancedHost);
+        BuildSimpleView();
+        // Explicit administrator handoff into the All users wizard is the
+        // one exception to the default compact current-user view.
+        advancedMode = preferAllUsers && elevated;
+        ApplyViewMode(resize: true);
 
         // Fit vertically when actual results change. Preserve user-selected
         // sizes and maximized windows; never alter window width.
@@ -439,6 +480,12 @@ internal sealed class MainForm : Form
                 scrollViewport?.ScrollControlIntoView(detail);
         };
         diagnosticToggle.LinkClicked += (_, _) => SetDiagnosticsCollapsed(!diagnosticsCollapsed);
+        comparisonLink.LinkClicked += (_, _) =>
+        {
+            if (busy || elevated || scope.SelectedIndex != 0 || lastComparison is null) return;
+            using var viewer = new RepairComparisonForm(lastComparison);
+            viewer.ShowDialog(this);
+        };
         officeVolumeLink.LinkClicked += (_, _) =>
         {
             using var licensing = new OfficeVolumeLicenseForm();
@@ -470,6 +517,14 @@ internal sealed class MainForm : Form
         scope.SelectedIndexChanged += async (_, _) =>
         {
             if (suppressScopeWizard) return;
+            lastComparison = null;
+            reportCodeBeforeDirectRepair = "";
+            comparisonHistorySaved = true;
+            lastComparisonSnapshot = null;
+            UpdateComparisonLink();
+            signInScenario = SignInScenarioEvidence.Empty;
+            lastDirectRepair = null;
+            appSignInReportedWorking = appSignInReportedFailed = awaitingAppSignInCheck = false;
             if (scope.SelectedIndex == 1 && !allUsersWizardOpen)
             {
                 bool confirmed = await ShowAllUsersWizardAsync();
@@ -487,6 +542,7 @@ internal sealed class MainForm : Form
             UpdateScopeExplanation();
             if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
         };
+        backToSimple.LinkClicked += (_, _) => SwitchView(false);
         settings.LinkClicked += async (_, _) =>
         {
             if (busy || scope.SelectedIndex != 1) return;
@@ -506,15 +562,7 @@ internal sealed class MainForm : Form
         };
         activityJournal.CancelRequested += (_, _) =>
         {
-            if (diagnosticCancellation is null || diagnosticCancellation.IsCancellationRequested)
-                return;
-            diagnosticCancellation.Cancel();
-            activityJournal.SetCancellationAvailable(false);
-            diagnosticTimer.Stop();
-            ShowStatus(UpdateUiText.T(
-                "Stopping read-only checks. No changes were made.",
-                "Останавливаю ожидание диагностики. Изменений нет.",
-                "עצירת האבחון לקריאה בלבד. לא נעשו שינויים."), UiGlyph.Info);
+            CancelReadOnlyCheck();
         };
         FormClosed += (_, _) =>
         {
@@ -528,11 +576,22 @@ internal sealed class MainForm : Form
         diagnose.Click += async (_, _) => await RunDiagnoseAsync();
         applyRecommendation.Click += async (_, _) =>
         {
-            if (!busy && scope.SelectedIndex == 0 &&
-                lastSmartDecision?.Action == SmartRepairAction.ReRegisterWam &&
-                lastSmartDecision.SafeToOfferRepair)
+            if (busy || scope.SelectedIndex != 0 || !lastDiagnosticComplete ||
+                appSignInReportedWorking || lastSmartDecision is null ||
+                (elevated && !desktopUser.SameAsProcess)) return;
+            if (lastSmartDecision.Action == SmartRepairAction.ReviewOutlook)
+            {
+                using var toolsWindow = new OutlookToolsForm(desktopUser, elevated);
+                toolsWindow.ShowDialog(this);
+                return;
+            }
+            if (!lastSmartDecision.SafeToOfferRepair) return;
+            if (lastSmartDecision.Action == SmartRepairAction.ReRegisterWam)
                 await RunRepairAsync(false);
+            else if (lastSmartDecision.Action == SmartRepairAction.ConsiderDeepWamRepair)
+                await RunRepairAsync(true, reinstall: true, guided: true);
         };
+        signInSymptoms.LinkClicked += (_, _) => EditSignInSymptoms();
         entraReview.LinkClicked += (_, _) =>
         {
             if (busy) return;
@@ -570,17 +629,36 @@ internal sealed class MainForm : Form
         };
         signInWorks.Click += (_, _) =>
         {
-            if (busy || lastRawDiagnostic is null) return;
+            if (busy || lastRawDiagnostic is null || scope.SelectedIndex != 0 ||
+                (elevated && !desktopUser.SameAsProcess)) return;
             appSignInReportedWorking = true;
             appSignInReportedFailed = false;
-            UpdateVerificationSummary();
+            if (lastComparison is not null)
+            {
+                lastComparison = lastComparison with { AppSignIn = SignInTrial.Works };
+                PersistComparison();
+            }
+            signInScenario = SignInScenarioEvidence.Empty;
+            lastDirectRepair = null;
+            DisplayDiagnosis(lastRawDiagnostic);
         };
         signInFailed.Click += (_, _) =>
         {
-            if (busy || lastRawDiagnostic is null) return;
+            if (busy || lastRawDiagnostic is null || scope.SelectedIndex != 0 ||
+                (elevated && !desktopUser.SameAsProcess)) return;
             appSignInReportedFailed = true;
             appSignInReportedWorking = false;
-            UpdateVerificationSummary();
+            if (lastComparison is not null)
+            {
+                lastComparison = lastComparison with { AppSignIn = SignInTrial.Fails };
+                PersistComparison();
+            }
+            if (scope.SelectedIndex == 0 && lastDirectRepair is GuidedRepairKind kind &&
+                signInScenario.Outcome(kind) == RepairAttempt.AwaitingSignIn)
+                signInScenario = signInScenario.WithOutcome(kind, RepairAttempt.StillFails);
+            lastDirectRepair = null;
+            DisplayDiagnosis(lastRawDiagnostic);
+            EditSignInSymptoms();
         };
         signInErrors.LinkClicked += (_, _) =>
         {
@@ -593,13 +671,20 @@ internal sealed class MainForm : Form
             using var viewer = new OutlookToolsForm(desktopUser, elevated);
             viewer.ShowDialog(this);
         };
-        diagnostics.Click += (_, _) => new DiagnosticsCenter().ShowDialog(this);
-        updates.Click += async (_, _) =>
+        diagnostics.Click += (_, _) =>
         {
-            using var window = new UpdateCenter();
+            if (busy) return;
+            // Never read another profile's case or reuse persisted history.
+            var ownContext = scope.SelectedIndex == 0 && !elevated;
+            var context = ownContext
+                ? DiagnosticCaseMetadata.FromCase(
+                    lastComparison is null ? signInScenario.ErrorCode : reportCodeBeforeDirectRepair,
+                    lastComparison)
+                : DiagnosticCaseMetadata.Default;
+            using var window = new DiagnosticsCenter(caseMetadata: context);
             window.ShowDialog(this);
-            await CheckForUpdatesAsync();
         };
+        updates.Click += async (_, _) => await OpenUpdateCenterAsync();
         language.SelectedIndexChanged += (_, _) =>
         {
             var index = language.SelectedIndex;
@@ -701,7 +786,9 @@ internal sealed class MainForm : Form
     internal bool HeaderLayoutSelfTest()
     {
         if (headerRow is null || subtitleRow is null) return false;
-        return settings.Parent == headerRow &&
+        return settings.Parent is FlowLayoutPanel headerActions &&
+            headerActions.Parent == headerRow &&
+            backToSimple.Parent == headerActions &&
             headerRow.Controls.Contains(title) &&
             !headerRow.Controls.Contains(language) &&
             subtitleRow.Controls.Contains(subtitle) &&
@@ -765,12 +852,15 @@ internal sealed class MainForm : Form
         applyRecommendation.Text = UpdateUiText.T(
             "Re-register WAM (confirm first)", "Восстановить WAM (с подтверждением)",
             "תיקון WAM באישור");
+        signInSymptoms.Text = UpdateUiText.T("Sign-in symptoms & attempts", "Симптомы и попытки входа", "תסמינים וניסיונות כניסה");
+        signInSymptoms.AccessibleName = signInSymptoms.Text;
         entraReview.Text = UpdateUiText.T(
             "Entra sign-in log (optional)", "Журнал входов Entra (необязательно)",
             "יומן כניסה ל-Entra (אופציונלי)");
         entraReview.AccessibleName = entraReview.Text;
         deviceSecurityCard.UpdateLanguage();
         UpdateActivityLink();
+        UpdateComparisonLink();
         signInWorks.Text = UpdateUiText.T(
             "App sign-in works", "Вход в приложение работает", "הכניסה לאפליקציה פועלת");
         signInFailed.Text = UpdateUiText.T(
@@ -789,18 +879,8 @@ internal sealed class MainForm : Form
             "Проверка, восстановление и переключение Outlook для текущего пользователя.",
             "בדיקה, תיקון והחלפה של Outlook למשתמש הנוכחי.");
         diagnostics.Text = UiStrings.T("debug");
-        updates.Text = availableUpdate is null ? UiStrings.T("updater") :
-            $"{UiStrings.T("updater")}  •  v{availableUpdate.Version}";
-        updates.AccessibleDescription = availableUpdate is null
-            ? "Check for Stable and Preview updates"
-            : $"Update available: {availableUpdate.Version}";
-        if (!SystemInformation.HighContrast && updates is ModernButton modern)
-        {
-            // Soft green notification is visible without garish badge colors.
-            modern.BackColor = availableUpdate is null
-                ? Color.White : Color.FromArgb(221, 245, 230);
-            modern.Invalidate();
-        }
+        UpdateUpdateLabels();
+        RefreshSimpleText();
         foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, outlookTools, diagnostics, updates, settings,
             applyRecommendation, signInWorks, signInFailed })
             button.AccessibleName = button.Text;
@@ -809,6 +889,20 @@ internal sealed class MainForm : Form
         RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
         RightToLeftLayout = UiStrings.Language == "he";
         if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+        RefreshSimpleState();
+    }
+
+    private void EditSignInSymptoms()
+    {
+        if (busy || scope.SelectedIndex != 0 || lastRawDiagnostic is null ||
+            (elevated && !desktopUser.SameAsProcess)) return;
+        using var dialog = new SignInSymptomsDialog(signInScenario);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        signInScenario = dialog.Evidence;
+        appSignInReportedWorking = false;
+        appSignInReportedFailed = signInScenario.NewOutlook == SignInTrial.Fails ||
+            signInScenario.ClassicOutlook == SignInTrial.Fails || appSignInReportedFailed;
+        DisplayDiagnosis(lastRawDiagnostic);
     }
 
     private void UpdateVerificationSummary()
@@ -837,8 +931,9 @@ internal sealed class MainForm : Form
                         "Office app sign-in has NOT been tested. Try a real sign-in before resetting caches.",
                         "Вход в приложения Office НЕ проверен. Попробуйте войти до сброса кешей.",
                         "כניסה ל-Office טרם אומתה.");
-        signInWorks.Enabled = signInFailed.Enabled = !busy;
-        verificationPanel.Visible = !diagnosticsCollapsed;
+        bool ownAccount = scope.SelectedIndex == 0 && (!elevated || desktopUser.SameAsProcess);
+        signInWorks.Enabled = signInFailed.Enabled = !busy && ownAccount;
+        verificationPanel.Visible = !diagnosticsCollapsed && ownAccount;
     }
 
     private void UpdateTechnicalLink()
@@ -881,8 +976,10 @@ internal sealed class MainForm : Form
                 "ЛИЦЕНЗИРОВАНИЕ OFFICE · Не проверено. Откройте инструменты лицензирования.",
                 "רישוי OFFICE · לא אומת. פתח את כלי הרישוי לפרטים.");
         var ownSession = !elevated || desktopUser.SameAsProcess;
-        lastSmartDecision = SmartRepairEngine.Evaluate(report, lastOfficeLicense,
-            lastPreflight, ownSession, lastDeviceProtection);
+        lastSmartDecision = SmartRepairEngine.EvaluateScenario(report, lastOfficeLicense,
+            lastPreflight, ownSession, lastDeviceProtection,
+            scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
+            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking);
         smartHeading.Text = UpdateUiText.T(
             "SMART RECOMMENDATION: ", "РЕКОМЕНДАЦИЯ: ", "המלצה חכמה: ") +
             lastSmartDecision.Heading;
@@ -890,10 +987,26 @@ internal sealed class MainForm : Form
             Environment.NewLine + UpdateUiText.T("Next: ", "Дальше: ", "הבא: ") +
             lastSmartDecision.NextAction;
         preflightSummary.Text = FormatPreflight(lastPreflight);
+        if (lastPreflight?.Services is { } services)
+            detail.Text += Environment.NewLine + Environment.NewLine + services.Format();
+        if (lastPreflight?.LoginTransport is { } transport)
+            detail.Text += Environment.NewLine + Environment.NewLine + transport.Summary();
         deviceSecurityCard.ShowResult(lastDeviceProtection);
-        applyRecommendation.Visible = lastSmartDecision.SafeToOfferRepair &&
-            lastSmartDecision.Action == SmartRepairAction.ReRegisterWam &&
-            scope.SelectedIndex == 0 && ownSession;
+        applyRecommendation.Text = lastSmartDecision.Action switch
+        {
+            SmartRepairAction.ConsiderDeepWamRepair => UpdateUiText.T(
+                "Review Deep WAM Repair", "Рассмотреть Deep WAM Repair", "בדוק תיקון WAM מעמיק"),
+            SmartRepairAction.ReviewOutlook => UpdateUiText.T(
+                "Open Outlook tools", "Открыть Outlook Tools", "פתח כלי Outlook"),
+            _ => UpdateUiText.T("Re-register WAM (confirm first)",
+                "Восстановить WAM (с подтверждением)", "תיקון WAM באישור")
+        };
+        applyRecommendation.AccessibleName = applyRecommendation.Text;
+        applyRecommendation.Visible = lastDiagnosticComplete &&
+            !appSignInReportedWorking && scope.SelectedIndex == 0 && ownSession &&
+            (lastSmartDecision.SafeToOfferRepair ||
+             lastSmartDecision.Action == SmartRepairAction.ReviewOutlook);
+        signInSymptoms.Visible = scope.SelectedIndex == 0 && ownSession;
         smartPanel.Visible = !diagnosticsCollapsed;
         activationDetail.Text = lastOfficeActivation is null ? string.Empty :
             lastOfficeActivation.Summary + Environment.NewLine + lastOfficeActivation.Evidence;
@@ -936,6 +1049,7 @@ internal sealed class MainForm : Form
         UpdateTechnicalLink();
         UpdateDiagnosticsToggle();
         SetWamResultsVisible(!diagnosticsCollapsed);
+        RefreshSimpleDiagnosis();
     }
 
     private static string FormatPreflight(RepairPreflight? check)
@@ -962,8 +1076,21 @@ internal sealed class MainForm : Form
             false => UpdateUiText.T("clock requires review", "проверьте время", "יש לבדוק את השעון"),
             _ => UpdateUiText.T("clock unverified", "время не проверено", "השעון לא נבדק")
         };
+        if (check.LoginTransport is { Reachable: false } transport)
+            network = UpdateUiText.T("Login endpoint requires review: ",
+                "Сервер входа требует проверки: ", "שרת הכניסה דורש בדיקה: ") + transport.Outcome;
+        string services = check.Services switch
+        {
+            { NeedsCoreReview: true } => UpdateUiText.T("WAM services need review",
+                "Службы WAM требуют проверки", "יש לבדוק שירותי WAM"),
+            { CoreReadyForReview: true } => UpdateUiText.T("Core WAM services: no blocking configuration found",
+                "Основные службы WAM: блокирующая конфигурация не обнаружена", "שירותי WAM: לא זוהתה תצורה חוסמת"),
+            _ => UpdateUiText.T("WAM services not fully verified",
+                "Службы WAM проверены не полностью", "שירותי WAM לא אומתו במלואם")
+        };
         return UpdateUiText.T("PREFLIGHT", "ПРЕДВАРИТЕЛЬНАЯ ПРОВЕРКА", "בדיקה מוקדמת") +
             ": " + network + " · " + clock + Environment.NewLine + apps +
+            Environment.NewLine + services +
             (check.AppxDeploymentRestricted == true
                 ? Environment.NewLine + UpdateUiText.T(
                     "AppX enterprise deployment restriction detected (advisory only).",
@@ -1013,7 +1140,8 @@ internal sealed class MainForm : Form
             SetContentRow(officeVolumeLink, show && lastOfficeLicense is not null);
             SetContentRow(smartPanel, show);
             SetContentRow(activationDetail, show && lastOfficeActivation is not null);
-            SetContentRow(verificationPanel, show);
+            SetContentRow(verificationPanel, show && scope.SelectedIndex == 0 &&
+                (!elevated || desktopUser.SameAsProcess));
             SetContentRow(technicalToggle, showTechnicalDetails);
             SetContentRow(detail, showTechnicalDetails && technicalWasOpen);
         }
@@ -1055,6 +1183,24 @@ internal sealed class MainForm : Form
             technicalWasOpen = savedOpen;
             SetWamResultsVisible(false);
         }
+    }
+
+    private void PersistComparison()
+    {
+        if (!elevated && scope.SelectedIndex == 0 && lastComparison is not null)
+            comparisonHistorySaved = LocalRepairHistory.TrySave(lastComparison);
+        UpdateComparisonLink();
+    }
+
+    private void UpdateComparisonLink()
+    {
+        comparisonLink.Text = comparisonHistorySaved
+            ? UpdateUiText.T("Before / After", "До / После", "לפני / אחרי")
+            : UpdateUiText.T("Before / After (history not saved)",
+                "До / После (история не сохранена)", "לפני / אחרי (היסטוריה לא נשמרה)");
+        comparisonLink.AccessibleName = comparisonLink.Text;
+        comparisonLink.Visible = !elevated && scope.SelectedIndex == 0 && lastComparison is not null;
+        QueueAutoHeight();
     }
 
     private void UpdateActivityLink()
@@ -1131,10 +1277,13 @@ internal sealed class MainForm : Form
         autoHeightApplying = true;
         try
         {
-            mainLayout.PerformLayout();
-            scrollViewport.PerformLayout();
-            int contentHeight = mainLayout.Height;
-            int viewHeight = scrollViewport.ClientSize.Height;
+            var layout = advancedMode ? mainLayout : simpleLayout;
+            var viewport = advancedMode ? scrollViewport : simpleViewport;
+            if (layout is null || viewport is null) return;
+            layout.PerformLayout();
+            viewport.PerformLayout();
+            int contentHeight = layout.Height;
+            int viewHeight = viewport.ClientSize.Height;
             if (contentHeight < 50 || viewHeight <= 0) return;
 
             var work = Screen.FromControl(this).WorkingArea;
@@ -1191,6 +1340,8 @@ internal sealed class MainForm : Form
     {
         status.Text = message;
         UiIcons.SetStatus(statusGlyph, glyph, message);
+        simpleStatus.Text = message;
+        UiIcons.SetStatus(simpleStatusGlyph, glyph, message);
     }
 
     private void SetBusy(bool isBusy)
@@ -1198,7 +1349,7 @@ internal sealed class MainForm : Form
         busy = isBusy;
         repair.Enabled = reset.Enabled = reinstallTokenBroker.Enabled = diagnose.Enabled = outlookTools.Enabled = diagnostics.Enabled =
             updates.Enabled = settings.Enabled = taskStatusLink.Enabled =
-            applyRecommendation.Enabled = entraReview.Enabled =
+            applyRecommendation.Enabled = entraReview.Enabled = signInSymptoms.Enabled = comparisonLink.Enabled =
             signInWorks.Enabled = signInFailed.Enabled = !isBusy;
         // Read-only device details remain accessible while checking.
         scope.Enabled = !isBusy;
@@ -1206,6 +1357,7 @@ internal sealed class MainForm : Form
             diagnosticCancellation is not null &&
             !diagnosticCancellation.IsCancellationRequested);
         progress.Visible = isBusy;
+        RefreshSimpleState();
     }
 
     private string CurrentUserOption() =>
@@ -1289,7 +1441,7 @@ internal sealed class MainForm : Form
         !ShouldRecheckAfterRepair(false, true, false) &&
         !ShouldRecheckAfterRepair(false, false, true);
 
-    private async Task RunRepairAsync(bool full, bool reinstall = false)
+    private async Task RunRepairAsync(bool full, bool reinstall = false, bool guided = false)
     {
         if (busy) return;
         if (reinstall && !full) throw new ArgumentException("Reinstall requires destructive repair confirmation.");
@@ -1366,6 +1518,18 @@ internal sealed class MainForm : Form
         finally { if (!IsDisposed && !Disposing) SetBusy(false); }
         if (IsDisposed || Disposing) return;
         lastPreflight = beforeRepair;
+        if (guided && (everyone || (full && !reinstall) || !lastDiagnosticComplete ||
+            beforeRepair is not { CurrentUserContext: true, MicrosoftLoginReachable: true,
+                ClockAcceptable: true, OfficeAppsRunning: false } ||
+            beforeRepair.AppxDeploymentRestricted == true ||
+            beforeRepair.Services?.CoreReadyForReview != true))
+        {
+            ShowStatus(UpdateUiText.T(
+                "Guided repair paused: close Office apps and verify the network, time, service and user checks again.",
+                "Восстановление приостановлено: закройте Office и повторите проверку сети, времени, служб и пользователя.",
+                "התיקון נעצר: סגור Office ובדוק שוב רשת, שעה, שירותים ומשתמש."), UiGlyph.Info);
+            return;
+        }
         if (full && beforeRepair is { } check &&
             (check.OfficeAppsRunning && (!everyone || !onlySchedule) ||
              check.ClockAcceptable == false && !everyone))
@@ -1470,6 +1634,21 @@ internal sealed class MainForm : Form
                 return;
         }
 
+        var attemptKind = reinstall ? GuidedRepairKind.Deep :
+            full ? GuidedRepairKind.Reset : GuidedRepairKind.Reregister;
+        // Only compare an actual direct operation, not an administrator's
+        // registration of a task that may run later under a different token.
+        string? directRunId = !everyone && !elevated ? Guid.NewGuid().ToString("N") : null;
+        reportCodeBeforeDirectRepair = directRunId is not null
+            ? DiagnosticCaseMetadata.SafeCode(signInScenario.ErrorCode) : "";
+        lastComparison = directRunId is not null
+            ? RepairComparison.Start(attemptKind, directRunId, lastComparisonSnapshot, DateTimeOffset.UtcNow)
+            : null;
+        comparisonHistorySaved = true;
+        lastComparisonSnapshot = null;
+        PersistComparison();
+        lastDirectRepair = null;
+        signInScenario = everyone ? SignInScenarioEvidence.Empty : signInScenario.InvalidateTrialResults();
         // Capture WinForms checkbox state on UI thread before Task.Run.
         // Repair invalidates the previous device snapshot. Never show a
         // stale green TPM or BitLocker status after changing sign-in state.
@@ -1477,6 +1656,7 @@ internal sealed class MainForm : Form
         deviceSecurityCard.ClearResult();
         activityLink.Visible = false;
         lastRawDiagnostic = null;
+        lastDiagnosticComplete = false;
         lastOfficeLicense = null;
         lastOfficeActivation = null;
         lastSmartDecision = null;
@@ -1504,7 +1684,7 @@ internal sealed class MainForm : Form
             {
                 if (!elevated)
                 {
-                    var runId = Guid.NewGuid().ToString("N");
+                    var runId = directRunId ?? throw new InvalidOperationException("Missing direct repair run ID.");
                     try
                     {
                         int exitCode = reinstall ? Repair.ReinstallTokenBroker(quiet: true, runId: runId) :
@@ -1529,6 +1709,18 @@ internal sealed class MainForm : Form
             SetWamResultsVisible(false);
             UpdateTechnicalLink();
             var failed = result.Failed;
+            if (lastComparison is not null && directRunId == lastComparison.RunId)
+            {
+                lastComparison = lastComparison.Finish(failed, DateTimeOffset.UtcNow);
+                PersistComparison();
+            }
+            if (!everyone)
+            {
+                var outcome = elevated ? (failed ? RepairAttempt.CommandFailed : RepairAttempt.Queued) :
+                    failed ? RepairAttempt.CommandFailed : RepairAttempt.AwaitingSignIn;
+                signInScenario = signInScenario.WithOutcome(attemptKind, outcome);
+                if (!elevated && !failed) lastDirectRepair = attemptKind;
+            }
             activityJournal.Add(operationStep, failed ? ActivityOutcome.Failed :
                 result.RequiresAttention ? ActivityOutcome.Partial :
                 elevated ? ActivityOutcome.Scheduled : ActivityOutcome.Finished);
@@ -1561,6 +1753,12 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
+            if (lastComparison is not null && directRunId == lastComparison.RunId)
+            {
+                lastComparison = lastComparison.Finish(true, DateTimeOffset.UtcNow);
+                PersistComparison();
+            }
+            if (!everyone) signInScenario = signInScenario.WithOutcome(attemptKind, RepairAttempt.CommandFailed);
             activityJournal.Add(operationStep, ActivityOutcome.Failed);
             // Only the exception type goes in the banner; profile paths and
             // user identities, if any, remain in separately opened local detail.
@@ -1734,7 +1932,9 @@ internal sealed class MainForm : Form
     private async Task RunDiagnoseAsync()
     {
         if (busy) return;
+        lastComparisonSnapshot = null;
         lastRawDiagnostic = null;
+        lastDiagnosticComplete = false;
         lastOfficeLicense = null;
         lastOfficeActivation = null;
         lastSmartDecision = null;
@@ -1862,10 +2062,26 @@ internal sealed class MainForm : Form
             }
 
             lastRawDiagnostic = data.WamReport;
+            lastDiagnosticComplete = data.UnverifiedSections.Length == 0 && !data.ReachedDeadline;
             lastOfficeLicense = data.OfficeLicense;
             lastOfficeActivation = data.OfficeActivation;
             lastPreflight = data.Preflight;
             lastDeviceProtection = data.DeviceProtection;
+            if (!elevated && scope.SelectedIndex == 0 && ownAccount)
+            {
+                var captured = RepairComparisonSnapshot.Capture(data, DateTimeOffset.UtcNow);
+                lastComparisonSnapshot = captured.Complete ? captured : null;
+                if (lastComparison is not null)
+                {
+                    var observed = lastComparison.Observe(captured, diagnosticStartedUtc);
+                    if (!ReferenceEquals(observed, lastComparison))
+                    {
+                        lastComparison = observed;
+                        PersistComparison();
+                    }
+                }
+            }
+            UpdateComparisonLink();
             detail.Visible = false;
             DisplayDiagnosis(data.WamReport);
 
@@ -1925,6 +2141,7 @@ internal sealed class MainForm : Form
             deviceSecurityCard.ShowResult(liveDevice);
             activityJournal.Add(ActivityStep.ReadOnlyCheck, ActivityOutcome.Failed);
             lastRawDiagnostic = null;
+            lastDiagnosticComplete = false;
             lastOfficeLicense = null;
             lastOfficeActivation = null;
             lastSmartDecision = null;
@@ -1958,20 +2175,24 @@ internal sealed class MainForm : Form
 
     private async Task CheckForUpdatesAsync()
     {
-        if (busy || IsDisposed || Disposing) return;
+        if (busy || checkingForUpdates || IsDisposed || Disposing) return;
+        checkingForUpdates = true;
         try
         {
             // Stable by default; preview remains opt-in inside Update Center.
             availableUpdate = await UpdaterIntegration.FindAsync(
                 withPreview: UpdaterIntegration.InstalledIsPreview);
             if (IsDisposed || Disposing) return;
-            ApplyText();
+            // Checking for releases must not rebuild the interface or
+            // overwrite live repair/check progress after an await.
+            UpdateUpdateLabels();
         }
         catch
         {
             // A transient GitHub failure must not block sign-in repair.
             // Retain a previously confirmed update, if any.
         }
+        finally { checkingForUpdates = false; }
     }
 
 }

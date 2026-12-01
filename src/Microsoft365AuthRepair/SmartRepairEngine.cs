@@ -6,7 +6,9 @@ internal enum SmartRepairAction
 {
     None, ReviewDeviceTrust, ReviewSession, ReviewNetwork,
     ReRegisterWam, ReviewOfficeLicensing, VerifyAppSignIn, ReviewPolicy,
-    ReviewTpmState, ReviewTpmAttestation, ReviewWritableDc, ReviewBitLocker
+    ReviewTpmState, ReviewTpmAttestation, ReviewWritableDc, ReviewBitLocker,
+    ReviewOutlook, ReviewSignInError, ReviewRepairHistory, ConsiderDeepWamRepair,
+    ReviewWamServices
 }
 
 internal sealed record SmartRepairDecision(
@@ -133,6 +135,16 @@ internal static class SmartRepairEngine
                   "Проверьте сеть/VPN и повторите диагностику до сброса кешей.",
                   "בדוק רשת או VPN והפעל שוב את הבדיקה."), false, false);
 
+        if (preflight?.Services?.NeedsCoreReview == true)
+            return new(SmartRepairAction.ReviewWamServices,
+                T("WAM or AppX services need review", "Проверьте службы WAM и AppX", "יש לבדוק שירותי WAM ו-AppX"),
+                T("A relevant machine service is disabled, missing or stopped despite automatic startup. This is a local service finding, not proof of the sign-in cause.",
+                    "Связанная системная служба отключена, отсутствует либо остановлена при автоматическом типе запуска. Это локальный признак, а не доказательство причины ошибки.",
+                    "שירות מערכת רלוונטי מושבת, חסר או עצור למרות הפעלה אוטומטית. זהו ממצא מקומי ולא הוכחה לסיבת הכשל."),
+                T("Review WAM services in Diagnostics & reports and ask IT to check the intended configuration. Do not reset identity caches before reviewing the service issue.",
+                    "Откройте WAM services в Diagnostics & reports и проверьте с IT требуемую конфигурацию. Не очищайте кеши до проверки службы.",
+                    "פתח שירותי WAM באבחון ודוחות ובדוק את התצורה עם IT לפני ניקוי מטמונים."), false, true);
+
         if (SignalIs(wam, "BrokerPlugin", WamSignalState.Attention))
         {
             var blocked = preflight?.OfficeAppsRunning == true;
@@ -206,6 +218,156 @@ internal static class SmartRepairEngine
             T("Review the technical details and relevant sign-in error, then ask IT if needed.",
               "Изучите технические подробности и код ошибки, при необходимости обратитесь к IT.",
               "בדוק את פרטי השגיאה ופנה לתמיכה."), false, false);
+    }
+
+    // The symptom report is user evidence, not a cloud authentication probe.
+    // Keep device, account and network safety gates. No repair is started here.
+    internal static SmartRepairDecision EvaluateScenario(
+        WamHealthResult wam, OfficeLicenseSnapshot? office,
+        RepairPreflight? preflight, bool ownDesktopAccount,
+        TpmBitLockerSnapshot? deviceProtection, SignInScenarioEvidence evidence,
+        bool completeScan, bool reportedWorking = false)
+    {
+        var basic = Evaluate(wam, office, preflight, ownDesktopAccount, deviceProtection);
+        if (!completeScan || !ownDesktopAccount || preflight?.CurrentUserContext == false)
+            return basic with { SafeToOfferRepair = false };
+        if (preflight?.AppxDeploymentRestricted == true)
+            return new(SmartRepairAction.ReviewPolicy,
+                T("Review AppX deployment policy", "Проверьте политику AppX", "בדוק מדיניות AppX"),
+                T("An explicit local restriction was detected; it is not proof of the root cause.",
+                    "Найдено ограничение установки приложений; оно не доказывает причину ошибки.",
+                    "זוהתה מגבלת התקנה מקומית; אין זו הוכחה לסיבת הכשל."),
+                T("Review Windows event logs and enterprise policy before WAM repair.",
+                    "Проверьте журналы Windows и корпоративную политику перед восстановлением WAM.",
+                    "בדוק יומני Windows ומדיניות הארגון לפני תיקון WAM."), false, true);
+        if (basic.Action is SmartRepairAction.ReviewDeviceTrust or SmartRepairAction.ReviewTpmState
+            or SmartRepairAction.ReviewTpmAttestation or SmartRepairAction.ReviewWritableDc
+            or SmartRepairAction.ReviewBitLocker or SmartRepairAction.ReviewNetwork
+            or SmartRepairAction.ReviewPolicy or SmartRepairAction.ReviewWamServices)
+            return basic;
+        if (reportedWorking)
+            return new(SmartRepairAction.None,
+                T("App sign-in reported working", "Пользователь подтвердил вход", "המשתמש אישר כניסה"),
+                T("Actual application sign-in was reported successful; this is not an independent cloud test.",
+                    "Пользователь подтвердил вход в приложение. Это не независимая проверка облака.",
+                    "המשתמש דיווח על כניסה מוצלחת; אין זה אימות ענן עצמאי."),
+                T("No further identity repair is recommended for this case.",
+                    "Дальнейший сброс авторизации для этого случая не рекомендуется.",
+                    "לא מומלץ תיקון זהות נוסף במקרה זה."), false, false);
+
+        var code = SignInScenarioEvidence.NormalizeCode(evidence.ErrorCode);
+        var issue = code.Length == 0 ? null : SignInIssueAdvisor.Explain(code);
+        if (issue is not null && (issue.Scope == SignInIssueScope.Administrator ||
+            (issue.Scope == SignInIssueScope.UserAction && code != "AADSTS70008")))
+            return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep,
+                false, issue.Scope == SignInIssueScope.Administrator);
+
+        if (evidence.Browser == SignInTrial.Fails)
+            return new(SmartRepairAction.ReviewSignInError,
+                T("Browser sign-in also fails", "Вход в браузере тоже не работает", "גם הכניסה בדפדפן נכשלת"),
+                T("Browser failure does not establish local WAM corruption.",
+                    "Сбой входа в браузере не доказывает повреждение WAM.",
+                    "כשל בדפדפן אינו מוכיח תקלה ב-WAM."),
+                T("Review the error, account and service; check Entra logs if authorized.",
+                    "Проверьте ошибку, аккаунт и сервис; при наличии прав — журналы Entra.",
+                    "בדוק שגיאה, חשבון ושירות; עיין ביומני Entra אם מורשה."), false, false);
+
+        if (evidence.HasPendingOrFailedCommand || evidence.Deep == RepairAttempt.StillFails ||
+            (basic.Action == SmartRepairAction.ReRegisterWam && evidence.Reregister == RepairAttempt.StillFails))
+            return new(SmartRepairAction.ReviewRepairHistory,
+                T("Review the previous repair first", "Сначала проверьте предыдущее восстановление", "בדוק תחילה את התיקון הקודם"),
+                T("A queued task, failed command and completed repair with failed app sign-in are different outcomes. Do not repeat unsuccessful cleanup automatically.",
+                    "Назначенное задание, ошибка команды и сохранение ошибки входа после завершённой операции — разные результаты. Не повторяйте неудачную очистку автоматически.",
+                    "משימה בתור, כשל פקודה ותיקון שהושלם אך הכניסה נכשלת הם תוצאות שונות. אין לחזור על ניקוי כושל אוטומטית."),
+                T("Review the local log or Task status & user logs; verify sign-in and update the symptoms before further changes.",
+                    "Проверьте локальный журнал или Task status & user logs, вход и симптомы перед дальнейшими изменениями.",
+                    "בדוק יומן מקומי או מצב משימות, אמת כניסה ועדכן תסמינים לפני שינויים נוספים."), false, false);
+
+        if (evidence.Browser == SignInTrial.Works && evidence.NewOutlook == SignInTrial.Fails &&
+            evidence.ClassicOutlook is (SignInTrial.Works or SignInTrial.NotAvailable) &&
+            SignalIs(wam, "BrokerPlugin", WamSignalState.Good))
+            return new(SmartRepairAction.ReviewOutlook,
+                T("Investigate New Outlook separately", "Проверьте отдельно New Outlook", "בדוק את New Outlook בנפרד"),
+                T("The reported symptoms point toward app-specific investigation, not a blanket Office reset.",
+                    "Симптомы указывают на необходимость проверки самого приложения, а не общего сброса Office.",
+                    "התסמינים מצביעים על בדיקת היישום ולא איפוס Office כולל."),
+                T("Open Outlook tools. Check the package and WebView2; consider Windows Repair before app Reset.",
+                    "Откройте Outlook Tools, проверьте пакет и WebView2; сначала рассмотрите штатный Repair.",
+                    "פתח כלי Outlook, בדוק את החבילה ו-WebView2 ושקול Repair לפני איפוס."), false, false);
+
+        bool matchesReportedCase = evidence.Browser == SignInTrial.Works &&
+            evidence.NewOutlook == SignInTrial.Fails && evidence.ClassicOutlook == SignInTrial.Fails &&
+            code is ("AADSTS70008" or "CAA20003") &&
+            evidence.Reregister == RepairAttempt.StillFails &&
+            evidence.Reset == RepairAttempt.StillFails &&
+            evidence.Deep is (RepairAttempt.Unknown or RepairAttempt.NotTried);
+        if (matchesReportedCase)
+        {
+            bool safe = preflight is { CurrentUserContext: true, MicrosoftLoginReachable: true,
+                ClockAcceptable: true, OfficeAppsRunning: false } &&
+                preflight.AppxDeploymentRestricted != true &&
+                preflight.Services?.CoreReadyForReview == true &&
+                SignalIs(wam, "BrokerPlugin", WamSignalState.Good) &&
+                !SignalIs(wam, "AzureAdPrt", WamSignalState.Attention) &&
+                !SignalIs(wam, "WamDefaultSet", WamSignalState.Attention);
+            return new(SmartRepairAction.ConsiderDeepWamRepair,
+                T("Consider Deep WAM Repair", "Рассмотрите Deep WAM Repair", "שקול תיקון WAM מעמיק"),
+                T("The reported symptoms and unsuccessful ordinary repairs match a documented cleanup-first recovery case. The code alone does not establish the cause.",
+                    "Симптомы и неудачные обычные методы совпадают с зафиксированным случаем восстановления с предварительной очисткой. Код сам по себе не определяет причину.",
+                    "התסמינים והתיקונים הרגילים שלא עזרו תואמים למקרה מתועד של תיקון עם ניקוי מקדים. הקוד לבדו אינו קובע את הסיבה."),
+                safe
+                    ? T("Review and explicitly confirm Deep WAM Repair for this user only. Identity caches and matching Microsoft generic credentials will be removed; sign in again afterwards.",
+                        "Проверьте и отдельно подтвердите Deep WAM Repair только для этого пользователя. Кеши и подходящие Microsoft generic credentials будут удалены; потребуется повторный вход.",
+                        "בדוק ואשר תיקון WAM מעמיק למשתמש זה בלבד. מטמוני זהות ואישורי Microsoft כלליים תואמים יימחקו; נדרשת כניסה מחדש.")
+                    : T("Close Office, Outlook and Teams; verify the broker, clock, connectivity, account context and AppX policy using Check & Diagnose before cleanup.",
+                        "Закройте Office, Outlook и Teams. Проверьте BrokerPlugin, часы, сеть, контекст пользователя и политики AppX перед очисткой.",
+                        "סגור Office, Outlook ו-Teams ובדוק Broker, שעון, רשת, משתמש ומדיניות AppX לפני ניקוי."),
+                safe, preflight?.AppxDeploymentRestricted == true);
+        }
+
+        if (issue is not null && basic.Action != SmartRepairAction.ReRegisterWam)
+            return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep,
+                false, issue.Scope == SignInIssueScope.Administrator);
+        return basic;
+    }
+
+    internal static bool ScenarioSelfTest()
+    {
+        const string raw = "BrokerPlugin: PRESENT\nAzureAdJoined: YES\nDomainJoined: YES\n" +
+            "DeviceAuthStatus: SUCCESS\nAzureAdPrt: YES\nWamDefaultSet: YES";
+        var wam = WamHealthAnalysis.Evaluate(raw, true);
+        var pre = new RepairPreflight(true, true, true, false, "", null, "OK")
+        { Services = WamServiceSnapshot.Sample() };
+        var e = SignInScenarioEvidence.Empty with {
+            Browser = SignInTrial.Works, NewOutlook = SignInTrial.Fails,
+            ClassicOutlook = SignInTrial.Fails, ErrorCode = "AADSTS70008",
+            Reregister = RepairAttempt.StillFails, Reset = RepairAttempt.StillFails };
+        SmartRepairDecision Check(SignInScenarioEvidence input, RepairPreflight? p = null,
+            bool complete = true, bool own = true, bool working = false) =>
+            EvaluateScenario(wam, null, p ?? pre, own, null, input, complete, working);
+        return Check(e).Action == SmartRepairAction.ConsiderDeepWamRepair && Check(e).SafeToOfferRepair &&
+            Check(e with { ErrorCode = "-895352829" }).SafeToOfferRepair &&
+            !Check(e, complete: false).SafeToOfferRepair &&
+            !Check(e, own: false).SafeToOfferRepair &&
+            !Check(e, working: true).SafeToOfferRepair &&
+            !Check(e with { Browser = SignInTrial.Unknown }).SafeToOfferRepair &&
+            !Check(e with { Browser = SignInTrial.Fails }).SafeToOfferRepair &&
+            !Check(e with { Reset = RepairAttempt.Unknown }).SafeToOfferRepair &&
+            Check(e with { Reset = RepairAttempt.CommandFailed }).Action == SmartRepairAction.ReviewRepairHistory &&
+            Check(e with { Reset = RepairAttempt.Queued }).Action == SmartRepairAction.ReviewRepairHistory &&
+            Check(e with { Reset = RepairAttempt.AwaitingSignIn }).Action == SmartRepairAction.ReviewRepairHistory &&
+            Check(e with { Deep = RepairAttempt.StillFails }).Action == SmartRepairAction.ReviewRepairHistory &&
+            Check(e with { ClassicOutlook = SignInTrial.Works }).Action == SmartRepairAction.ReviewOutlook &&
+            Check(e with { ErrorCode = "AADSTS53003" }).Action == SmartRepairAction.ReviewSignInError &&
+            !Check(e, pre with { OfficeAppsRunning = true }).SafeToOfferRepair &&
+            !Check(e, pre with { AppxDeploymentRestricted = true }).SafeToOfferRepair &&
+            !Check(e, pre with { MicrosoftLoginReachable = false }).SafeToOfferRepair &&
+            !Check(e, pre with { ClockAcceptable = null }).SafeToOfferRepair &&
+            !Check(e, pre with { Services = null }).SafeToOfferRepair &&
+            Check(e, pre with { Services = WamServiceSnapshot.Sample(disabledCore: true) }).Action ==
+                SmartRepairAction.ReviewWamServices &&
+            !Check(e, pre with { Services = WamServiceSnapshot.Sample(disabledCore: true) }).SafeToOfferRepair &&
+            SignInScenarioEvidence.SelfTest();
     }
 
     internal static bool SelfTest()

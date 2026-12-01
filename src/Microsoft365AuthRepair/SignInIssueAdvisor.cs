@@ -184,6 +184,8 @@ internal static class SignInIssueAdvisor
         "AADSTS70008", "AADSTS700082", "AADSTS700084", "AADSTS70046"
     ];
 
+    internal static bool IsKnownCode(string code) => KnownCodes.Contains(code, StringComparer.Ordinal);
+
     internal static IReadOnlyList<string> MatchingCodes(string? input)
     {
         if (string.IsNullOrWhiteSpace(input)) return [];

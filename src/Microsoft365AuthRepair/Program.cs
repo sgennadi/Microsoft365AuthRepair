@@ -16,6 +16,8 @@ internal static class Program
                 return UpdateHandoff.RunHelper(args[1]);
             // Internal only. Fixed, read-only stages for bounded native
             // Windows WMI/TPM providers; no identity or account changes.
+            if (args.Length == 1 && args[0] == "--read-only-wam-services")
+                return WamServiceProbe.RunReadOnlyWorker();
             if (args.Length == 2 && args[0] == "--read-only-device-probe")
                 return IsolatedDeviceProbe.RunReadOnlyWorker(args[1]);
             // First-logon auto-repair was removed: users without an existing
@@ -56,8 +58,10 @@ internal static class Program
                 // Record boolean test names only; never log user identities.
                 var tests = new (string Name, Func<bool> Run)[]
                 {
-                    ("Main minimum size", () => form.MinimumSize.Width >= 600),
+                    ("Compact main minimum size", () => form.MinimumSize.Width >= 480 &&
+                        form.MinimumSize.Height >= 300),
                     ("Responsive Setup and Language header", form.HeaderLayoutSelfTest),
+                    ("Compact default mode, update access and shared repair guards", form.SimpleModeSelfTest),
                     ("Direct current-user / wizard-only all-users mode", form.ScopeWorkflowSelfTest),
                     ("Main icon", () => UiIcons.Verify(form)),
                     ("Updater icon", () => UiIcons.Verify(updater)),
@@ -90,7 +94,19 @@ internal static class Program
                     ("Task history reconciliation", TaskRunHistory.SelfTest),
                     ("Failed WAM selected retry guards", TaskRetryService.SelfTest),
                     ("Smart repair evidence priority", SmartRepairEngine.SelfTest),
+                    ("Smart Repair 2.0 scenario routing and guarded escalation", SmartRepairEngine.ScenarioSelfTest),
+                    ("Sign-in symptoms input and local-only evidence", SignInSymptomsDialog.SelfTest),
+                    ("Windows event log bounded query, redaction and status parsing", WindowsEventLogProbe.SelfTest),
+                    ("Windows event log viewer and controls", WindowsEventLogForm.SelfTest),
+                    ("Before/after typed evidence, timing and correlation", RepairComparison.SelfTest),
+                    ("Before/after comparison viewer", RepairComparisonForm.SelfTest),
+                    ("Local repair history schema, bounds and timeline validation", LocalRepairHistory.SelfTest),
+                    ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
+                    ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),
+                    ("WAM services viewer", WamServiceForm.SelfTest),
+                    ("Microsoft network classification and fixed destinations", MicrosoftNetworkProbe.SelfTest),
+                    ("Network and time viewer", MicrosoftNetworkForm.SelfTest),
                     ("Office subscription activation parser", OfficeActivationProbe.SelfTest),
                     ("BitKeyBridge-style Graph session policy", GraphSignInSession.SelfTest),
                     ("Optional Entra review UI", entraReview.SelfTest),
@@ -121,6 +137,8 @@ internal static class Program
                         form.HasLiveDeviceSecurityAndCompactCancel),
                     ("What's New format", UpdateUiText.SelfTest),
                     ("Diagnostic payload", M365DiagnosticPayload.SelfTest),
+                    ("Anonymous case metadata compatibility and privacy", DiagnosticCaseMetadata.SelfTest),
+                    ("Optional anonymous case metadata selection", DiagnosticsCenter.CaseSelectionSelfTest),
                     ("Updater helper", UpdateHandoff.SelfTest),
                     ("Advanced security commands and recovery-key restrictions",
                         DeviceSecurityAdvancedActions.SelfTest),

@@ -1,0 +1,203 @@
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace Microsoft365AuthRepair;
+
+// Session-local typed evidence. No credentials, full error logs or uploads.
+internal enum SignInTrial { Unknown, Works, Fails, NotAvailable }
+internal enum RepairAttempt { Unknown, NotTried, StillFails, CommandFailed, AwaitingSignIn, Queued }
+internal enum GuidedRepairKind { Reregister, Reset, Deep }
+
+internal sealed record SignInScenarioEvidence(
+    SignInTrial Browser, SignInTrial ClassicOutlook, SignInTrial NewOutlook,
+    string ErrorCode, RepairAttempt Reregister, RepairAttempt Reset, RepairAttempt Deep)
+{
+    internal static SignInScenarioEvidence Empty => new(SignInTrial.Unknown,
+        SignInTrial.Unknown, SignInTrial.Unknown, "", RepairAttempt.Unknown,
+        RepairAttempt.Unknown, RepairAttempt.Unknown);
+
+    internal static string NormalizeCode(string? input) =>
+        input is { Length: <= 64 } ? SignInIssueAdvisor.ExtractCode(input) : "";
+
+    internal bool HasPendingOrFailedCommand =>
+        new[] { Reregister, Reset, Deep }.Any(x =>
+            x is RepairAttempt.CommandFailed or RepairAttempt.AwaitingSignIn or RepairAttempt.Queued);
+
+    internal RepairAttempt Outcome(GuidedRepairKind kind) => kind switch
+    {
+        GuidedRepairKind.Reregister => Reregister,
+        GuidedRepairKind.Reset => Reset,
+        GuidedRepairKind.Deep => Deep,
+        _ => throw new ArgumentException("Invalid repair kind.")
+    };
+    internal SignInScenarioEvidence WithOutcome(GuidedRepairKind kind, RepairAttempt result) => kind switch
+    {
+        GuidedRepairKind.Reregister => this with { Reregister = result },
+        GuidedRepairKind.Reset => this with { Reset = result },
+        GuidedRepairKind.Deep => this with { Deep = result },
+        _ => throw new ArgumentException("Invalid repair kind.")
+    };
+    internal SignInScenarioEvidence InvalidateTrialResults() => this with
+    {
+        Browser = SignInTrial.Unknown, ClassicOutlook = SignInTrial.Unknown,
+        NewOutlook = SignInTrial.Unknown, ErrorCode = ""
+    };
+
+    internal static bool SelfTest()
+    {
+        var e = Empty with { Browser = SignInTrial.Works, ErrorCode = "CAA20003" };
+        e = e.WithOutcome(GuidedRepairKind.Reset, RepairAttempt.AwaitingSignIn);
+        var next = e.InvalidateTrialResults();
+        return next.Browser == SignInTrial.Unknown && next.ErrorCode.Length == 0 &&
+            next.Reset == RepairAttempt.AwaitingSignIn && next.HasPendingOrFailedCommand &&
+            !next.WithOutcome(GuidedRepairKind.Reset, RepairAttempt.StillFails).HasPendingOrFailedCommand &&
+            next.WithOutcome(GuidedRepairKind.Deep, RepairAttempt.CommandFailed).HasPendingOrFailedCommand &&
+            NormalizeCode("0xCAA20003") == "CAA20003" &&
+            NormalizeCode("AADSTS70008") == "AADSTS70008" &&
+            NormalizeCode("somebody@example.test") == "" &&
+            NormalizeCode(new string('x', 100) + "AADSTS70008") == "";
+    }
+}
+
+internal sealed class SignInSymptomsDialog : Form
+{
+    private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
+    private readonly ComboBox browser = TrialChoice(), classic = TrialChoice(), modern = TrialChoice();
+    private readonly ComboBox reregister = AttemptChoice(), reset = AttemptChoice(), deep = AttemptChoice();
+    private readonly TextBox code = new() { Dock = DockStyle.Fill, MaxLength = 64 };
+    private readonly Label explanation = UiTheme.Caption(string.Empty);
+    private readonly Label error = UiTheme.Caption(string.Empty);
+    private readonly Button apply = UiTheme.CreateActionButton(T("Update recommendation", "Обновить рекомендацию", "עדכן המלצה"), primary: true);
+    private readonly Button cancel = UiTheme.CreateActionButton(T("Cancel", "Отмена", "ביטול"));
+    internal SignInScenarioEvidence Evidence { get; private set; }
+
+    private static ComboBox Choice(string[] options)
+    {
+        var combo = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList,
+            IntegralHeight = false, DropDownHeight = 240, Margin = new Padding(0, 5, 0, 6) };
+        combo.Items.AddRange(options);
+        combo.SelectedIndex = 0;
+        return combo;
+    }
+    private static ComboBox TrialChoice() => Choice([
+        T("Not checked", "Не проверено", "לא נבדק"), T("Works", "Работает", "עובד"),
+        T("Fails", "Не работает", "נכשל"), T("Not available", "Недоступно", "לא זמין")]);
+    private static ComboBox AttemptChoice() => Choice([
+        T("Unknown", "Неизвестно", "לא ידוע"), T("Not tried", "Не выполнялось", "לא נוסה"),
+        T("Completed; sign-in still fails", "Выполнено, вход всё ещё не работает", "הושלם אך הכניסה עדיין נכשלת"),
+        T("Command failed", "Команда завершилась ошибкой", "הפקודה נכשלה"),
+        T("Completed; sign-in not checked", "Выполнено, вход не проверен", "הושלם, כניסה לא נבדקה"),
+        T("Task queued / not verified", "Задание назначено / не проверено", "משימה בתור / לא אומתה")]);
+
+    internal SignInSymptomsDialog(SignInScenarioEvidence initial)
+    {
+        Evidence = initial;
+        Text = T("Sign-in symptoms & attempts", "Симптомы и попытки входа", "תסמינים וניסיונות כניסה");
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Font = UiTheme.BodyFont();
+        BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
+        StartPosition = FormStartPosition.CenterParent;
+        MinimumSize = new Size(460, 360);
+        ResponsiveLayout.FitInitialWindow(this, new Size(780, 610),
+            new Size(1020, 760), widthFraction: 0.78, heightFraction: 0.78);
+        explanation.Text = T(
+            "Use the same affected account for all checks. Mark a repair completed but unsuccessful only after actual app sign-in was tested. Enter an error code, not a full message. Answers stay in this session; no repair starts.",
+            "Проверяйте одну проблемную учётную запись. Отмечайте неудачный результат завершённой операции только после проверки входа. Введите код, а не полный текст ошибки. Ответы остаются в этом сеансе; восстановление не запускается.",
+            "בדוק אותו חשבון בכל היישומים. בחר כשל לאחר תיקון רק לאחר בדיקת כניסה בפועל. הזן קוד שגיאה ולא הודעה מלאה. התשובות נשארות בהפעלה זו; לא יופעל תיקון.");
+        var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
+        var root = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 9 };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+        for (int i = 0; i < 9; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.Controls.Add(explanation, 0, 0);
+        root.SetColumnSpan(explanation, 2);
+        void Add(int row, string name, Control control)
+        {
+            var label = UiTheme.Caption(name);
+            control.AccessibleName = name;
+            root.Controls.Add(label, 0, row);
+            root.Controls.Add(control, 1, row);
+        }
+        Add(1, T("Outlook on the web", "Outlook Online", "Outlook בדפדפן"), browser);
+        Add(2, "Classic Outlook", classic);
+        Add(3, "New Outlook", modern);
+        Add(4, T("Error code (optional)", "Код ошибки (необязательно)", "קוד שגיאה (לא חובה)"), code);
+        Add(5, "Re-register WAM", reregister);
+        Add(6, "Reset Office sign-in", reset);
+        Add(7, "Deep WAM Repair", deep);
+        root.Controls.Add(error, 0, 8);
+        root.SetColumnSpan(error, 2);
+        viewport.Controls.Add(root);
+        var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true,
+            WrapContents = true, Padding = new Padding(16, 5, 16, 9) };
+        footer.Controls.AddRange([apply, cancel]);
+        Controls.Add(viewport);
+        Controls.Add(footer);
+        void Wrap()
+        {
+            int width = Math.Max(200, viewport.ClientSize.Width - viewport.Padding.Horizontal - 22);
+            explanation.MaximumSize = error.MaximumSize = new Size(width, 0);
+            foreach (Control child in root.Controls)
+                if (child is Label label && child != explanation && child != error)
+                    label.MaximumSize = new Size(Math.Max(100, width * 40 / 100 - 12), 0);
+        }
+        viewport.SizeChanged += (_, _) => Wrap();
+        Wrap();
+        browser.SelectedIndex = (int)initial.Browser;
+        classic.SelectedIndex = (int)initial.ClassicOutlook;
+        modern.SelectedIndex = (int)initial.NewOutlook;
+        code.Text = SignInScenarioEvidence.NormalizeCode(initial.ErrorCode);
+        reregister.SelectedIndex = (int)initial.Reregister;
+        reset.SelectedIndex = (int)initial.Reset;
+        deep.SelectedIndex = (int)initial.Deep;
+        apply.Click += (_, _) =>
+        {
+            if (!TryCapture()) return;
+            DialogResult = DialogResult.OK;
+            Close();
+        };
+        cancel.DialogResult = DialogResult.Cancel;
+        CancelButton = cancel;
+        AcceptButton = apply;
+        UiIcons.SetWindowIcon(this);
+        UiIcons.Assign(apply, UiGlyph.Save, primary: true);
+        UiIcons.TrackDpi(this);
+        RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
+        RightToLeftLayout = UiStrings.Language == "he";
+    }
+
+    private bool TryCapture()
+    {
+        var normalized = SignInScenarioEvidence.NormalizeCode(code.Text);
+        if (code.Text.Trim().Length != 0 && normalized.Length == 0)
+        {
+            error.Text = T("Enter a recognized code only, or leave it blank.",
+                "Введите распознаваемый код или оставьте поле пустым.", "הזן קוד מוכר בלבד או השאר ריק.");
+            return false;
+        }
+        Evidence = new((SignInTrial)browser.SelectedIndex, (SignInTrial)classic.SelectedIndex,
+            (SignInTrial)modern.SelectedIndex, normalized, (RepairAttempt)reregister.SelectedIndex,
+            (RepairAttempt)reset.SelectedIndex, (RepairAttempt)deep.SelectedIndex);
+        error.Text = "";
+        return true;
+    }
+
+    internal static bool SelfTest()
+    {
+        using var form = new SignInSymptomsDialog(SignInScenarioEvidence.Empty);
+        form.CreateControl();
+        form.code.Text = "somebody@example.test";
+        if (form.TryCapture() || form.Evidence != SignInScenarioEvidence.Empty) return false;
+        form.code.Text = "-895352829";
+        form.browser.SelectedIndex = (int)SignInTrial.Works;
+        form.classic.SelectedIndex = form.modern.SelectedIndex = (int)SignInTrial.Fails;
+        form.reregister.SelectedIndex = form.reset.SelectedIndex = (int)RepairAttempt.StillFails;
+        return form.TryCapture() && form.Evidence.ErrorCode == "CAA20003" &&
+            form.Evidence.Browser == SignInTrial.Works &&
+            form.Evidence.ClassicOutlook == SignInTrial.Fails &&
+            form.Evidence.Reset == RepairAttempt.StillFails &&
+            form.deep.SelectedIndex == (int)RepairAttempt.Unknown &&
+            UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 2);
+    }
+}
