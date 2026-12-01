@@ -247,15 +247,14 @@ internal static class Repair
         {
             var dsregPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "dsregcmd.exe");
             var dsreg = ExternalCommand.Run(dsregPath, ["/status"], 30);
-            foreach (var line in dsreg.StdOut.Split('\n'))
+            if (dsreg.ExitCode == 0)
             {
-                if (new[] { "DomainJoined", "AzureAdJoined", "DeviceAuthStatus", "AzureAdPrt", "WamDefaultSet",
-                    "TpmProtected", "KeySignTest", "AadRecoveryEnabled", "NgcSet" }
-                    .Any(x => line.TrimStart().StartsWith(x + " ", StringComparison.Ordinal)))
-                    output.AppendLine(line.Trim());
+                // Strictly allowlisted local state fields. Do not copy tenant,
+                // device, user, authority URLs or previous sign-in diagnostics.
+                output.AppendLine(WindowsJoinEvidence.FilterDsregStatus(dsreg.StdOut));
             }
-            if (dsreg.StdOut.Contains("AADSTS50155", StringComparison.OrdinalIgnoreCase))
-                output.AppendLine("WARNING: AADSTS50155 - Entra device authentication rejected. WAM reset cannot repair Entra device registration.");
+            else
+                output.AppendLine("Entra registration: check failed (HRESULT=0x" + dsreg.ExitCode.ToString("X8") + ")");
         }
         catch (Exception ex) { output.AppendLine("Entra registration: check failed (" + ex.GetType().Name + ")"); }
         try

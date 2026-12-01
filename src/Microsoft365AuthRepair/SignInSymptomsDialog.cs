@@ -4,7 +4,7 @@ using System.Windows.Forms;
 namespace Microsoft365AuthRepair;
 
 // Session-local typed evidence. No credentials, full error logs or uploads.
-internal enum SignInTrial { Unknown, Works, Fails, NotAvailable }
+internal enum SignInTrial { Unknown, Works, Fails, NotAvailable, RedirectedToNew }
 internal enum RepairAttempt { Unknown, NotTried, StillFails, CommandFailed, AwaitingSignIn, Queued }
 internal enum GuidedRepairKind { Reregister, Reset, Deep }
 
@@ -62,7 +62,7 @@ internal sealed record SignInScenarioEvidence(
 internal sealed class SignInSymptomsDialog : Form
 {
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
-    private readonly ComboBox browser = TrialChoice(), classic = TrialChoice(), modern = TrialChoice();
+    private readonly ComboBox browser = TrialChoice(), classic = ClassicTrialChoice(), modern = TrialChoice();
     private readonly ComboBox reregister = AttemptChoice(), reset = AttemptChoice(), deep = AttemptChoice();
     private readonly TextBox code = new() { Dock = DockStyle.Fill, MaxLength = 64 };
     private readonly Label explanation = UiTheme.Caption(string.Empty);
@@ -82,6 +82,13 @@ internal sealed class SignInSymptomsDialog : Form
     private static ComboBox TrialChoice() => Choice([
         T("Not checked", "Не проверено", "לא נבדק"), T("Works", "Работает", "עובד"),
         T("Fails", "Не работает", "נכשל"), T("Not available", "Недоступно", "לא זמין")]);
+    private static ComboBox ClassicTrialChoice()
+    {
+        var choice = TrialChoice();
+        choice.Items.Add(T("Redirects to New Outlook", "Перенаправляет в New Outlook", "מעביר ל-New Outlook"));
+        return choice;
+    }
+
     private static ComboBox AttemptChoice() => Choice([
         T("Unknown", "Неизвестно", "לא ידוע"), T("Not tried", "Не выполнялось", "לא נוסה"),
         T("Completed; sign-in still fails", "Выполнено, вход всё ещё не работает", "הושלם אך הכניסה עדיין נכשלת"),
@@ -144,9 +151,11 @@ internal sealed class SignInSymptomsDialog : Form
         }
         viewport.SizeChanged += (_, _) => Wrap();
         Wrap();
-        browser.SelectedIndex = (int)initial.Browser;
-        classic.SelectedIndex = (int)initial.ClassicOutlook;
-        modern.SelectedIndex = (int)initial.NewOutlook;
+        static int TrialIndex(SignInTrial trial, ComboBox box) =>
+            (int)trial >= 0 && (int)trial < box.Items.Count ? (int)trial : 0;
+        browser.SelectedIndex = TrialIndex(initial.Browser, browser);
+        classic.SelectedIndex = TrialIndex(initial.ClassicOutlook, classic);
+        modern.SelectedIndex = TrialIndex(initial.NewOutlook, modern);
         code.Text = SignInScenarioEvidence.NormalizeCode(initial.ErrorCode);
         reregister.SelectedIndex = (int)initial.Reregister;
         reset.SelectedIndex = (int)initial.Reset;
@@ -193,9 +202,12 @@ internal sealed class SignInSymptomsDialog : Form
         form.browser.SelectedIndex = (int)SignInTrial.Works;
         form.classic.SelectedIndex = form.modern.SelectedIndex = (int)SignInTrial.Fails;
         form.reregister.SelectedIndex = form.reset.SelectedIndex = (int)RepairAttempt.StillFails;
-        return form.TryCapture() && form.Evidence.ErrorCode == "CAA20003" &&
+        if (!form.TryCapture() || form.Evidence.ClassicOutlook != SignInTrial.Fails) return false;
+        form.classic.SelectedIndex = (int)SignInTrial.RedirectedToNew;
+        return form.TryCapture() &&
+            form.browser.Items.Count == 4 && form.modern.Items.Count == 4 && form.classic.Items.Count == 5 && form.Evidence.ErrorCode == "CAA20003" &&
             form.Evidence.Browser == SignInTrial.Works &&
-            form.Evidence.ClassicOutlook == SignInTrial.Fails &&
+            form.Evidence.ClassicOutlook == SignInTrial.RedirectedToNew &&
             form.Evidence.Reset == RepairAttempt.StillFails &&
             form.deep.SelectedIndex == (int)RepairAttempt.Unknown &&
             UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 2);

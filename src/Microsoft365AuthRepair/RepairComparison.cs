@@ -31,10 +31,7 @@ internal sealed record RepairComparisonSnapshot(DateTimeOffset CapturedUtc,
     private static string Field(string report, string name, params string[] allowed)
     {
         // Only exact one-line states. Do not retain arbitrary error text.
-        var match = Regex.Match(report, @"(?im)^\s*" + Regex.Escape(name) + @"\s*:\s*([^\r\n]*)",
-            RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
-        if (!match.Success) return "UNKNOWN";
-        return Known(match.Groups[1].Value.Trim().ToUpperInvariant(), allowed);
+        return Known(WindowsJoinEvidence.ReadField(report, name), allowed);
     }
 
     internal static RepairComparisonSnapshot Capture(ReadOnlyDiagnosticResult result, DateTimeOffset utc)
@@ -57,7 +54,9 @@ internal sealed record RepairComparisonSnapshot(DateTimeOffset CapturedUtc,
             states["AzureAdJoined"] = Signal("AzureAdJoined", "YES", "UNKNOWN", "NO");
             states["DomainJoined"] = Signal("DomainJoined", "YES", "UNKNOWN", "NO");
             states["DeviceAuthStatus"] = Signal("DeviceAuthStatus", "SUCCESS", "FAILED");
-            states["AzureAdPrt"] = Signal("AzureAdPrt", "YES", "NO");
+            // Preserve the actual observed NO even when it is normal for
+            // an unregistered PC. Do not equate severity with measurement.
+            states["AzureAdPrt"] = Field(result.WamReport, "AzureAdPrt", "YES", "NO");
             states["WamDefaultSet"] = Signal("WamDefaultSet", "YES", "NO");
             states["EntraDeviceKey"] = Signal("EntraDeviceKey", "VERIFIED", "REVIEW");
             states["NgcSet"] = Signal("NgcSet", "YES", "UNKNOWN", "NO");

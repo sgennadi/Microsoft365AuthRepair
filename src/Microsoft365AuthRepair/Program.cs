@@ -137,6 +137,7 @@ internal static class Program
                     ("Office report evidence privacy", OfficeDiagnosticEvidence.SelfTest),
                     ("Volume licensing UI", OfficeVolumeLicenseForm.SelfTest),
                     ("WAM health analysis", WamHealthAnalysis.SelfTest),
+                    ("Windows join classification, PRT applicability and sanitized dsreg fields", WindowsJoinEvidence.SelfTest),
                     ("Outlook tools user context and safe plans", OutlookToolsService.SelfTest),
                     ("Outlook tools responsive controls and disabled wrong-user actions", outlookTools.SelfTest),
                     ("Deep WAM Repair plan and safety guards", Repair.TokenBrokerReinstallSelfTest),

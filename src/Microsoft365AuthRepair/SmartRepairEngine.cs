@@ -283,8 +283,20 @@ internal static class SmartRepairEngine
                     "Проверьте локальный журнал или Task status & user logs, вход и симптомы перед дальнейшими изменениями.",
                     "בדוק יומן מקומי או מצב משימות, אמת כניסה ועדכן תסמינים לפני שינויים נוספים."), false, false);
 
-        if (evidence.Browser == SignInTrial.Works && evidence.NewOutlook == SignInTrial.Fails &&
-            evidence.ClassicOutlook is (SignInTrial.Works or SignInTrial.NotAvailable) &&
+        // Classic redirection is not evidence that two separate Outlook
+        // clients failed. Offer app-specific review first unless the exact
+        // documented cleanup-first case and completed failed repairs match.
+        bool matchesReportedCase = evidence.Browser == SignInTrial.Works &&
+            evidence.NewOutlook == SignInTrial.Fails &&
+            evidence.ClassicOutlook is (SignInTrial.Fails or SignInTrial.RedirectedToNew) &&
+            code is ("AADSTS70008" or "CAA20003") &&
+            evidence.Reregister == RepairAttempt.StillFails &&
+            evidence.Reset == RepairAttempt.StillFails &&
+            evidence.Deep is (RepairAttempt.Unknown or RepairAttempt.NotTried);
+
+        if (!matchesReportedCase && evidence.Browser == SignInTrial.Works &&
+            evidence.NewOutlook == SignInTrial.Fails &&
+            evidence.ClassicOutlook is (SignInTrial.Works or SignInTrial.NotAvailable or SignInTrial.RedirectedToNew) &&
             SignalIs(wam, "BrokerPlugin", WamSignalState.Good))
             return new(SmartRepairAction.ReviewOutlook,
                 T("Investigate New Outlook separately", "Проверьте отдельно New Outlook", "בדוק את New Outlook בנפרד"),
@@ -295,12 +307,7 @@ internal static class SmartRepairEngine
                     "Откройте Outlook Tools, проверьте пакет и WebView2; сначала рассмотрите штатный Repair.",
                     "פתח כלי Outlook, בדוק את החבילה ו-WebView2 ושקול Repair לפני איפוס."), false, false);
 
-        bool matchesReportedCase = evidence.Browser == SignInTrial.Works &&
-            evidence.NewOutlook == SignInTrial.Fails && evidence.ClassicOutlook == SignInTrial.Fails &&
-            code is ("AADSTS70008" or "CAA20003") &&
-            evidence.Reregister == RepairAttempt.StillFails &&
-            evidence.Reset == RepairAttempt.StillFails &&
-            evidence.Deep is (RepairAttempt.Unknown or RepairAttempt.NotTried);
+
         if (matchesReportedCase)
         {
             bool safe = preflight is { CurrentUserContext: true, MicrosoftLoginReachable: true,
@@ -308,13 +315,18 @@ internal static class SmartRepairEngine
                 preflight.AppxDeploymentRestricted != true &&
                 preflight.Services?.CoreReadyForReview == true &&
                 SignalIs(wam, "BrokerPlugin", WamSignalState.Good) &&
-                !SignalIs(wam, "AzureAdPrt", WamSignalState.Attention) &&
-                !SignalIs(wam, "WamDefaultSet", WamSignalState.Attention);
+                (SignalIs(wam, "AzureAdPrt", WamSignalState.Good) ||
+                 SignalIs(wam, "AzureAdPrt", WamSignalState.Neutral)) &&
+                SignalIs(wam, "WamDefaultSet", WamSignalState.Good);
             return new(SmartRepairAction.ConsiderDeepWamRepair,
                 T("Consider Deep WAM Repair", "Рассмотрите Deep WAM Repair", "שקול תיקון WAM מעמיק"),
-                T("The reported symptoms and unsuccessful ordinary repairs match a documented cleanup-first recovery case. The code alone does not establish the cause.",
-                    "Симптомы и неудачные обычные методы совпадают с зафиксированным случаем восстановления с предварительной очисткой. Код сам по себе не определяет причину.",
-                    "התסמינים והתיקונים הרגילים שלא עזרו תואמים למקרה מתועד של תיקון עם ניקוי מקדים. הקוד לבדו אינו קובע את הסיבה."),
+                evidence.ClassicOutlook == SignInTrial.RedirectedToNew
+                    ? T("Classic redirects to New Outlook; this is not an independent Classic sign-in failure. The reported error and unsuccessful ordinary repairs match a documented cleanup-first recovery case, not proof of its root cause.",
+                        "Classic перенаправляет в New Outlook: это не отдельный сбой входа Classic. Код и неудачные обычные ремонты совпадают с известным случаем очистки, но не доказывают причину.",
+                        "Classic מעביר ל-New Outlook; אין זה כשל עצמאי ב-Classic. השגיאה והתיקונים הקודמים תואמים מקרה מתועד, אך אינם מוכיחים סיבה.")
+                    : T("The reported symptoms and unsuccessful ordinary repairs match a documented cleanup-first recovery case. The code alone does not establish the cause.",
+                        "Симптомы и неудачные обычные методы совпадают с зафиксированным случаем восстановления с предварительной очисткой. Код сам по себе не определяет причину.",
+                        "התסמינים והתיקונים הרגילים שלא עזרו תואמים למקרה מתועד של תיקון עם ניקוי מקדים. הקוד לבדו אינו קובע את הסיבה."),
                 safe
                     ? T("Review and explicitly confirm Deep WAM Repair for this user only. Identity caches and matching Microsoft generic credentials will be removed; sign in again afterwards.",
                         "Проверьте и отдельно подтвердите Deep WAM Repair только для этого пользователя. Кеши и подходящие Microsoft generic credentials будут удалены; потребуется повторный вход.",
@@ -358,6 +370,11 @@ internal static class SmartRepairEngine
             Check(e with { Reset = RepairAttempt.AwaitingSignIn }).Action == SmartRepairAction.ReviewRepairHistory &&
             Check(e with { Deep = RepairAttempt.StillFails }).Action == SmartRepairAction.ReviewRepairHistory &&
             Check(e with { ClassicOutlook = SignInTrial.Works }).Action == SmartRepairAction.ReviewOutlook &&
+            Check(e with { ClassicOutlook = SignInTrial.RedirectedToNew }).Action == SmartRepairAction.ConsiderDeepWamRepair &&
+            Check(e with { ClassicOutlook = SignInTrial.RedirectedToNew, Reset = RepairAttempt.NotTried }).Action == SmartRepairAction.ReviewOutlook &&
+            !Check(e with { ClassicOutlook = SignInTrial.RedirectedToNew, Reset = RepairAttempt.NotTried }).SafeToOfferRepair &&
+            !EvaluateScenario(WamHealthAnalysis.Evaluate(raw.Replace("AzureAdPrt: YES", "AzureAdPrt: UNKNOWN"), true),
+                null, pre, true, null, e, true).SafeToOfferRepair &&
             Check(e with { ErrorCode = "AADSTS53003" }).Action == SmartRepairAction.ReviewSignInError &&
             !Check(e, pre with { OfficeAppsRunning = true }).SafeToOfferRepair &&
             !Check(e, pre with { AppxDeploymentRestricted = true }).SafeToOfferRepair &&

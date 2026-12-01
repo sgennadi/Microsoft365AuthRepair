@@ -20,12 +20,8 @@ internal static class WamHealthAnalysis
     private static string T(string en, string ru, string he) =>
         UpdateUiText.T(en, ru, he);
 
-    private static string ReadValue(string report, string key)
-    {
-        var match = Regex.Match(report, @"(?im)^\s*" + Regex.Escape(key) +
-            @"\s*:\s*([^\r\n]*)", RegexOptions.CultureInvariant);
-        return match.Success ? match.Groups[1].Value.Trim().ToUpperInvariant() : "UNKNOWN";
-    }
+    private static string ReadValue(string report, string key) =>
+        WindowsJoinEvidence.ReadField(report, key);
 
     private static bool Begins(string value, string prefix) =>
         value.Equals(prefix, StringComparison.Ordinal) ||
@@ -42,6 +38,9 @@ internal static class WamHealthAnalysis
         var auth = ReadValue(raw, "DeviceAuthStatus");
         var prt = ReadValue(raw, "AzureAdPrt");
         var wam = ReadValue(raw, "WamDefaultSet");
+        var join = WindowsJoinEvidence.FromReport(raw, currentDesktopContext);
+        var prtOptional = join.NoEntraRegistration;
+        var deviceAuthOptional = join.NoEntraDeviceJoin;
         var outlook = currentDesktopContext ? ReadValue(raw, "NewOutlook") : "UNKNOWN";
         var outlookStatus = currentDesktopContext ? ReadValue(raw, "NewOutlookPackageStatus") : "UNKNOWN";
         var webView = currentDesktopContext ? ReadValue(raw, "WebView2Runtime") : "UNKNOWN";
@@ -68,7 +67,7 @@ internal static class WamHealthAnalysis
         var missingData = !brokerPresent && !brokerMissing ||
             (brokerPresent && brokerStatusReported && brokerStatus != "OK") ||
             joined is not ("YES" or "NO") ||
-            prt is not ("YES" or "NO") ||
+            (!prtOptional && prt is not ("YES" or "NO")) ||
             wam is not ("YES" or "NO") ||
             (joined == "YES" && auth != "SUCCESS" && !cloudFailure);
 
@@ -149,7 +148,14 @@ internal static class WamHealthAnalysis
                 "בדוק את מצב החבילה ואת יומן AppX לפני איפוס מטמון הזהות."));
         }
 
-        if (prt == "NO")
+        if (prt == "NO" && prtOptional)
+        {
+            findings.Add(T(
+                "No Entra PRT is present, and no Entra join or work-account registration was detected for this session. This is not by itself a fault.",
+                "Entra PRT отсутствует; для этого сеанса не обнаружено Entra Join или регистрации рабочей учётной записи. Само по себе это не неисправность.",
+                "אין PRT של Entra ולא זוהה צירוף או רישום חשבון עבודה בהפעלה זו. אין זו תקלה כשלעצמה."));
+        }
+        else if (prt == "NO")
         {
             findings.Add(T(
                 "The checked session has no Azure AD Primary Refresh Token (PRT). This does not prove WAM is broken.",
@@ -201,9 +207,11 @@ internal static class WamHealthAnalysis
         WamHealthLevel level;
         if (currentDesktopContext && brokerMissing && !cloudFailure && !deviceKeys.NeedsReview)
             level = WamHealthLevel.RepairRecommended;
-        else if (currentDesktopContext && brokerReady && joined == "YES" &&
-            auth == "SUCCESS" && prt == "YES" && wam == "YES" && !hasCloudRejection &&
-            !deviceKeys.NeedsReview)
+        else if (currentDesktopContext && brokerReady && wam == "YES" &&
+            !cloudFailure && !deviceKeys.NeedsReview &&
+            ((joined == "YES" && join.EnterpriseJoined != "YES" &&
+              auth == "SUCCESS" && prt == "YES") ||
+             (prtOptional && prt is "YES" or "NO")))
             level = WamHealthLevel.Healthy;
         else
             level = WamHealthLevel.AttentionRequired;
@@ -259,6 +267,9 @@ internal static class WamHealthAnalysis
         sb.AppendLine(T("WHAT WE FOUND", "РЕЗУЛЬТАТЫ", "תוצאות"));
         sb.AppendLine("  AAD BrokerPlugin: " + broker);
         sb.AppendLine("  BrokerPluginPackageStatus: " + brokerStatus);
+        sb.AppendLine("  Windows join: " + join.DisplayName);
+        sb.AppendLine("  WorkplaceJoined (current user): " + join.WorkplaceJoined);
+        sb.AppendLine("  WAM default authority: " + join.WamAuthority);
         sb.AppendLine("  AzureAdJoined: " + joined);
         sb.AppendLine("  DomainJoined: " + domain);
         sb.AppendLine("  DeviceAuthStatus: " + auth);
@@ -305,11 +316,15 @@ internal static class WamHealthAnalysis
                 domain == "YES" ? WamSignalState.Good : domain == "NO" ? WamSignalState.Neutral : WamSignalState.Unknown),
             new("DeviceAuthStatus", T("Device auth", "Доверие устройства", "אימות מכשיר"),
                 auth == "SUCCESS" ? T("Success", "Успешно", "תקין") :
-                Begins(auth, "FAILED") ? T("Failed", "Ошибка", "נכשל") : unknown,
-                auth == "SUCCESS" ? WamSignalState.Good : Begins(auth, "FAILED") ? WamSignalState.Attention : WamSignalState.Unknown),
+                Begins(auth, "FAILED") ? T("Failed", "Ошибка", "נכשל") :
+                deviceAuthOptional && !cloudFailure ? T("Not applicable", "Не применимо", "לא רלוונטי") : unknown,
+                auth == "SUCCESS" ? WamSignalState.Good : Begins(auth, "FAILED") || hasCloudRejection ? WamSignalState.Attention :
+                deviceAuthOptional ? WamSignalState.Neutral : WamSignalState.Unknown),
             new("AzureAdPrt", "Azure AD PRT",
-                prt == "YES" ? yes : prt == "NO" ? no : unknown,
-                prt == "YES" ? WamSignalState.Good : prt == "NO" ? WamSignalState.Attention : WamSignalState.Unknown),
+                prt == "YES" ? yes : prt == "NO" && prtOptional
+                    ? T("No; not required", "Нет; не требуется", "לא; אינו נדרש") : prt == "NO" ? no : unknown,
+                prt == "YES" ? WamSignalState.Good : prt == "NO" ?
+                    (prtOptional ? WamSignalState.Neutral : WamSignalState.Attention) : WamSignalState.Unknown),
             new("WamDefaultSet", T("WAM account", "Учётная запись WAM", "חשבון WAM"),
                 wam == "YES" ? T("Set", "Настроена", "מוגדר") :
                 wam == "NO" ? T("Not set", "Не настроена", "לא מוגדר") : unknown,
@@ -335,6 +350,24 @@ internal static class WamHealthAnalysis
         };
     }
 
+    // Completeness is coverage, not health. A missing broker or a known
+    // device-auth failure is valid evidence; unknown/partial results are not.
+    // Do not use this check to infer successful Microsoft 365 sign-in.
+    internal static bool HasCompleteCoreEvidence(string report)
+    {
+        var join = WindowsJoinEvidence.FromReport(report, true);
+        var broker = ReadValue(report, "BrokerPlugin");
+        var status = ReadValue(report, "BrokerPluginPackageStatus");
+        var prt = ReadValue(report, "AzureAdPrt");
+        var wam = ReadValue(report, "WamDefaultSet");
+        var auth = ReadValue(report, "DeviceAuthStatus");
+        return join.Kind != WindowsJoinKind.Unknown &&
+            (Begins(broker, "MISSING") || Begins(broker, "PRESENT") && status is "OK" or "ATTENTION") &&
+            wam is "YES" or "NO" &&
+            (prt is "YES" or "NO" || join.NoEntraRegistration) &&
+            (join.NoEntraDeviceJoin || auth == "SUCCESS" || Begins(auth, "FAILED"));
+    }
+
     internal static bool SelfTest()
     {
         const string healthy = "BrokerPlugin: PRESENT (1.0)\nAzureAdJoined : YES\n" +
@@ -353,7 +386,7 @@ internal static class WamHealthAnalysis
             "NewOutlookPackageStatus: OK\nWebView2Runtime: PRESENT\nWebView2Version: 142.0.3595.1";
         var outlookLocal = Evaluate(healthy + outlookEvidence, true);
         var outlookOtherUser = Evaluate(healthy + outlookEvidence, false);
-        return NewOutlookProbe.SelfTest() &&
+        return WindowsJoinEvidence.SelfTest() && NewOutlookProbe.SelfTest() &&
             outlookLocal.Details.Contains("NewOutlookVersion: 1.2026.101.100", StringComparison.Ordinal) &&
             outlookLocal.Details.Contains("WebView2Version: 142.0.3595.1", StringComparison.Ordinal) &&
             outlookOtherUser.Details.Contains("NewOutlook: UNKNOWN", StringComparison.Ordinal) &&
