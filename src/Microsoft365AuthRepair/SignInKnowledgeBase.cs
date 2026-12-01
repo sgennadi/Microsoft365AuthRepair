@@ -156,6 +156,24 @@ internal static class SignInKnowledgeBase
               "התחבר מחדש והשלים MFA. אל תנקה TPM או תאפס Office בשל אסימון שפג תוקפו. בדוק יומני Entra אם התקלה נמשכת. אם Outlook בדפדפן עובד ורישום ואיפוס רגילים נכשלו, ניתן לשקול תיקון WAM מעמיק באישור נפרד וכניסה מחדש."),
             "Microsoft Learn — Entra authentication error codes",
             ErrorCodes),
+        new("outlook-caa20003",
+            T("New and Classic Outlook: documented TokenBroker recovery",
+              "New и Classic Outlook: зафиксированное восстановление TokenBroker",
+              "New ו-Classic Outlook: מקרה מתועד של תיקון TokenBroker"),
+            T("Reported on 2026-12-01: Outlook Online worked; New Outlook and Classic Outlook failed. Error -895352829 (0xCAA20003, unsigned 3399614467), with AADSTS70008 / invalid_grant.",
+              "Зафиксировано 01.12.2026: Outlook Online работал, New Outlook и Classic Outlook не выполняли вход. Ошибка -895352829 (0xCAA20003, беззнаковый код 3399614467), AADSTS70008 / invalid_grant.",
+              "תועד ב-01.12.2026: Outlook בדפדפן עבד, אך New Outlook ו-Classic Outlook נכשלו. שגיאה -895352829 (0xCAA20003, 3399614467), עם AADSTS70008 / invalid_grant."),
+            T("Check the accompanying Entra error and try interactive sign-in. Review local repair logs; for an elevated launch use Task status & user logs. In the reported case Re-register WAM and Reset Office sign-in did not help.",
+              "Проверьте сопутствующий код Entra и повторный интерактивный вход. Проверьте локальные журналы; при запуске от администратора — Task status & user logs. В этом случае Re-register WAM и Reset Office sign-in не помогли.",
+              "בדוק את קוד Entra הנלווה ונסה להתחבר מחדש. בדוק יומנים מקומיים; בהפעלת מנהל השתמש ב-Task status & user logs. במקרה זה רישום WAM ואיפוס Office לא עזרו."),
+            T("AADSTS70008 indicates an expired grant; the outer HRESULT alone is not a unique diagnosis. The user reported that TokenBrokerReinstall_AllUsers.ps1 resolved the failure.",
+              "AADSTS70008 означает истечение токена; внешний HRESULT сам по себе не определяет причину. Пользователь подтвердил, что TokenBrokerReinstall_AllUsers.ps1 устранил ошибку.",
+              "AADSTS70008 מציין הרשאה שפג תוקפה; HRESULT לבדו אינו אבחון חד-משמעי. המשתמש דיווח ש-TokenBrokerReinstall_AllUsers.ps1 פתר את התקלה."),
+            T("For matching symptoms consider Deep WAM Repair, an adaptation of the reported successful method. Close Office, New and Classic Outlook, and Teams; explicitly approve repair of the affected profile. Sign in again and verify actual mail access. Do not clear TPM, disable BitLocker or disconnect Entra. The new EXE must still be validated on an affected workstation.",
+              "При совпадении симптомов рассмотрите Deep WAM Repair — адаптацию рабочего метода. Закройте Office, New и Classic Outlook, Teams; подтвердите восстановление проблемного профиля. Повторите вход и проверьте почту. Не очищайте TPM, не отключайте BitLocker и Entra. Новый EXE ещё нужно проверить на проблемном компьютере.",
+              "אם התסמינים תואמים, שקול Deep WAM Repair, המבוסס על השיטה שדווח כי הצליחה. סגור Office, New ו-Classic Outlook ו-Teams; אשר תיקון לפרופיל המתאים. התחבר מחדש ובדוק דואר. אין לנקות TPM, לכבות BitLocker או לנתק Entra. עדיין נדרשת בדיקה של ה-EXE במחשב מושפע."),
+            "Microsoft Learn — Entra authentication error codes",
+            ErrorCodes),
         new("session",
             T("Incomplete or expired session", "Незавершённый вход или истёкшая сессия", "הפעלה לא הושלמה או שפג תוקפה"),
             T("AADSTS50058 or 70046 while silently signing in.",
@@ -338,6 +356,7 @@ internal static class SignInKnowledgeBase
                 => Get("mfa"),
             "AADSTS50126" or "AADSTS50055" or "AADSTS50057" or "AADSTS50034"
                 => Get("account"),
+            "CAA20003" => Get("outlook-caa20003"),
             "AADSTS70008" or "AADSTS700082" or "AADSTS700084" =>
                 Get("expired-grant"),
             "AADSTS50058" or "AADSTS70046" => Get("session"),
@@ -398,6 +417,9 @@ internal static class SignInKnowledgeBase
             ByCode("AADSTS53003")?.Key == "conditional-access" &&
             ByCode("AADSTS50076")?.Key == "mfa" &&
             ByCode("AADSTS70008")?.Key == "expired-grant" &&
+            ByCode("CAA20003")?.Key == "outlook-caa20003" &&
+            Get("outlook-caa20003").Symptom.Contains("New Outlook", StringComparison.Ordinal) &&
+            Get("outlook-caa20003").SafeAction.Contains("Deep WAM Repair", StringComparison.Ordinal) &&
             ByCode("AADSTS700082")?.Key == "expired-grant" &&
             ByCode("AADSTS50155")?.Key == "device-trust" &&
             ByCode("80090031")?.Key == "tpm-lockout" &&
