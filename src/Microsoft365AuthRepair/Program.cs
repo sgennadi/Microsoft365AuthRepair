@@ -16,6 +16,12 @@ internal static class Program
                 return UpdateHandoff.RunHelper(args[1]);
             // Internal only. Fixed, read-only stages for bounded native
             // Windows WMI/TPM providers; no identity or account changes.
+            if (args.Length == 6 && args[0] == "--native-task-register")
+                return NativeTaskScheduler.RunRegisterWorker(args[1], args[2], args[3], args[4], args[5]);
+            if (args.Length == 4 && args[0] == "--native-task-delete-own")
+                return NativeTaskScheduler.RunDeleteOwnWorker(args[1], args[2], args[3]);
+            if (args.Length == 1 && args[0] == "--read-only-task-scheduler")
+                return NativeTaskScheduler.RunReadOnlyProbe();
             if (args.Length == 1 && args[0] == "--read-only-wam-services")
                 return WamServiceProbe.RunReadOnlyWorker();
             if (args.Length == 3 && args[0] == "--read-only-event-log")
@@ -148,6 +154,7 @@ internal static class Program
                         advancedSecurity.SelfTest),
                     ("User scope", UserScopeSupport.SelfTest),
                     ("Scheduled worker resource", Scheduling.SelfTest),
+                    ("Native scheduler fixed plan, bounded protocol and own-task guards", NativeTaskScheduler.SelfTest),
                     ("Protected worker maintenance rules", ScheduledWorkerMaintenance.SelfTest),
                     ("Legacy logon cleanup", FirstLogonDeployment.SelfTest),
                     ("Main buttons", () => UiTheme.VerifyButtons(form, 5)),

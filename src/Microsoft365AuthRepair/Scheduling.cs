@@ -16,6 +16,8 @@ internal static class Scheduling
     private static readonly string SharedScript = System.IO.Path.Combine(SharedRoot, "WamReregisterWorker.ps1");
 
     internal static string ProtectedRoot => SharedRoot;
+    internal static string ProtectedExe => SharedExe;
+    internal static string ProtectedScript => SharedScript;
 
     internal static void EnsureProtectedRoot()
     {
@@ -124,54 +126,25 @@ internal static class Scheduling
             throw new NotSupportedException("Unsupported repair action or engine. Full Office sign-in reset requires EXE.");
         var runId = Guid.NewGuid().ToString("N");
         var taskName = "WAM_" + profile.Sid.Replace('-', '_') + "_" + runId[..8];
-        var targetExe = mode == ScheduledWorkerMode.PowerShell ? ExternalCommand.PowerShellPath() : SharedExe;
-        var args = mode == ScheduledWorkerMode.PowerShell
-            ? $"-NoLogo -NoProfile -NonInteractive -File \"{SharedScript}\" -RunId {runId} -ExpectedSid {profile.Sid} -TaskName {taskName} -Action {repairAction}"
-            : $"--worker {runId} {profile.Sid} {taskName} {repairAction}";
         var startImmediately = userOnline && !scheduleOnly;
-        static string Q(string value) => value.Replace("'", "''", StringComparison.Ordinal);
-
-        // Register a fixed-action EXE or standalone PowerShell worker.
-        var script = $$"""
-            $ErrorActionPreference = 'Stop'
-            $service = New-Object -ComObject Schedule.Service
-            $service.Connect()
-            try { $folder = $service.GetFolder('\Microsoft365AuthRepair') }
-            catch { $folder = $service.GetFolder('\').CreateFolder('Microsoft365AuthRepair', $null) }
-            $d = $service.NewTask(0)
-            $d.RegistrationInfo.Description = '{{(mode == ScheduledWorkerMode.PowerShell ? "One-time WAM repair via protected PowerShell script" : "One-time WAM repair by protected Microsoft365AuthRepair.exe")}}'
-            $d.Principal.UserId = '{{Q(profile.Sid)}}'
-            $d.Principal.LogonType = 3
-            $d.Principal.RunLevel = 0
-            $d.Settings.Enabled = $true
-            $d.Settings.AllowDemandStart = $true
-            $d.Settings.StartWhenAvailable = $true
-            $d.Settings.ExecutionTimeLimit = 'PT15M'
-            $d.Settings.DeleteExpiredTaskAfter = 'PT15M'
-            $d.Settings.MultipleInstances = 2
-            $tr = $d.Triggers.Create(9)
-            $tr.UserId = '{{Q(profile.Sid)}}'
-            $tr.StartBoundary = (Get-Date).AddMinutes(-1).ToString('s')
-            $tr.EndBoundary = (Get-Date).AddDays(90).ToString('s')
-            $a = $d.Actions.Create(0)
-            $a.Path = '{{Q(targetExe)}}'
-            $a.Arguments = '{{Q(args)}}'
-            $t = $folder.RegisterTaskDefinition('{{Q(taskName)}}', $d, 6, '{{Q(profile.Sid)}}', $null, 3, $null)
-            $startState = 'QUEUED'
-            if ({{(startImmediately ? "$true" : "$false")}}) {
-                try { $null = $t.Run($null); $startState = 'START_REQUESTED' }
-                catch {
-                    $startState = 'START_REJECTED'
-                    [Console]::Error.WriteLine(('Immediate start rejected (0x{0:X8}): {1}' -f $_.Exception.HResult, $_.Exception.Message))
-                }
-            }
-            Write-Output ('TASK_REGISTERED:' + $startState)
-            """;
-        var response = ExternalCommand.RunPowerShell(script, 60);
-        var registration = ParseRegistrationState(response.StdOut);
-        if (response.ExitCode != 0 || registration is null)
-            throw new IOException("Task Scheduler did not confirm registration for " + profile.Account +
-                ". " + RegistrationFailureDetail(response.ExitCode, response.StdErr, response.StdOut));
+        // The fixed native worker has a bounded wait. A lost response is
+        // ambiguous: Task Scheduler could have registered the task already.
+        // Include the exact local Run ID and task name for manual inspection;
+        // never automatically repeat a timed-out registration.
+        var plan = NativeTaskPlan.Create(profile.Sid, runId, repairAction, mode, startImmediately);
+        NativeTaskRegistration response;
+        try { response = NativeTaskScheduler.Register(plan); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            throw new IOException("Task registration not verified. Inspect Task status & user logs before retrying." +
+                Environment.NewLine + "Task: " + taskName + " | Run ID: " + runId +
+                Environment.NewLine + RepairLog.ExceptionDetail(ex), ex);
+        }
+        var registration = response.State;
+        if (registration == "NOT_VERIFIED")
+            throw new IOException("Task registration not verified. Inspect Task status & user logs before retrying." +
+                Environment.NewLine + "Task: " + taskName + " | Run ID: " + runId +
+                Environment.NewLine + response.Detail);
         var launchRequested = registration == "START_REQUESTED";
         var immediateRejected = registration == "START_REJECTED" ||
             (startImmediately && !launchRequested);
@@ -196,34 +169,8 @@ internal static class Scheduling
         var details = $"{profile.Account}: {state} [{engine}] | {taskName}" +
             Environment.NewLine + "Run ID: " + runId + historyWarning;
         if (immediateRejected)
-            details += Environment.NewLine + RegistrationFailureDetail(response.ExitCode, response.StdErr, response.StdOut);
+            details += Environment.NewLine + response.Detail;
         return new TaskQueueResult(details, immediateRejected || historyWarning.Length != 0);
-    }
-
-    private static string? ParseRegistrationState(string stdout)
-    {
-        var markers = stdout.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .Where(x => x.StartsWith("TASK_REGISTERED:", StringComparison.Ordinal)).ToArray();
-        if (markers.Length != 1) return null;
-        var state = markers[0]["TASK_REGISTERED:".Length..];
-        return state is "QUEUED" or "START_REQUESTED" or "START_REJECTED" ? state : null;
-    }
-
-    // The caller displays this only in local technical details. Never add
-    // command output, profile names or scheduler paths to anonymous reports.
-    private static string RegistrationFailureDetail(int exitCode, string stderr, string stdout)
-    {
-        static string Bound(string value)
-        {
-            const int limit = 1500;
-            value = value.Trim();
-            if (value.Length == 0) return "(empty)";
-            return value.Length <= limit ? value : value[..limit] + " [truncated]";
-        }
-
-        return $"PowerShell exit code: {exitCode} (0x{exitCode:X8})" +
-            Environment.NewLine + "stderr: " + Bound(stderr) +
-            Environment.NewLine + "stdout: " + Bound(stdout);
     }
 
     internal static bool SelfTest()
@@ -235,17 +182,7 @@ internal static class Scheduling
         if (stream is null) return false;
         using var reader = new StreamReader(stream, Encoding.UTF8);
         var script = reader.ReadToEnd();
-        var failureDetail = RegistrationFailureDetail(5, "Access is denied (0x80070005)", "");
-        var boundedDetail = RegistrationFailureDetail(1, new string('x', 3000), new string('y', 3000));
-        return ParseRegistrationState("TASK_REGISTERED:START_REJECTED\r\n") == "START_REJECTED"
-            && ParseRegistrationState("TASK_REGISTERED:START_REQUESTED\nTASK_REGISTERED:QUEUED") is null
-            && ParseRegistrationState("TASK_REGISTERED:UNKNOWN") is null
-            && failureDetail.Contains("0x00000005", StringComparison.Ordinal)
-            && failureDetail.Contains("Access is denied (0x80070005)", StringComparison.Ordinal)
-            && failureDetail.Contains("stdout: (empty)", StringComparison.Ordinal)
-            && boundedDetail.Contains("[truncated]", StringComparison.Ordinal)
-            && boundedDetail.Length < 3200
-            && script.Length is > 1000 and < 100_000
+        return script.Length is > 1000 and < 100_000
             && script.Contains("Add-AppxPackage @arguments", StringComparison.Ordinal)
             && script.Contains("ExpectedSid", StringComparison.Ordinal)
             && script.Contains("[ValidateSet('reregister', 'reinstall')]", StringComparison.Ordinal)
@@ -288,7 +225,7 @@ internal static class Scheduling
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             RepairLog.TryRecordRunFailure(runId, "Worker receipt setup", ex);
-            TryDeleteOwnTask(taskName);
+            NativeTaskScheduler.TryDeleteOwnTask(expectedSid, runId, repairAction);
             return 2;
         }
 
@@ -321,18 +258,8 @@ internal static class Scheduling
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 { RepairLog.TryRecordRunFailure(runId, "Failure receipt could not be saved", ex); }
             }
-            TryDeleteOwnTask(taskName);
+            NativeTaskScheduler.TryDeleteOwnTask(expectedSid, runId, repairAction);
         }
     }
 
-    private static void TryDeleteOwnTask(string taskName)
-    {
-        try
-        {
-            var script = "$s=New-Object -ComObject Schedule.Service; $s.Connect();" +
-                "$s.GetFolder('\\Microsoft365AuthRepair').DeleteTask('" + taskName.Replace("'", "''", StringComparison.Ordinal) + "',0)";
-            _ = ExternalCommand.RunPowerShell(script, 20);
-        }
-        catch { /* Limited users might not have rights: expiry + .attempted marker prevents replay. */ }
-    }
 }

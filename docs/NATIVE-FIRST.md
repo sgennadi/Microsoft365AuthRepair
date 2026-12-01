@@ -8,9 +8,13 @@ The main process starts the same EXE with a fixed read-only worker command. The 
 
 CI checks pure query and privacy behavior, rejects invalid worker arguments, and exercises the actual worker on the Windows runner without printing event contents. ARM64 is compiled but runtime verification and actual affected-user permissions remain field tests.
 
+## Phase 2a — native task registration and EXE self-removal
+
+Task creation and immediate start use local Task Scheduler COM in a bounded child of the same executable. The registration plan derives the exact protected EXE or explicit PowerShell fallback path, fixed arguments, run ID, SID and task name. Interactive-token logon type 3, limited run level 0, 90-day logon trigger, 15-minute execution/expiry cleanup and ignore-new policy are retained. New random tasks are created without overwriting an existing name. Access errors are not treated as missing folders. No supplied password, remote server, arbitrary command or automatic elevation. A lost or rejected registration response is not proof that no task exists: the GUI exposes the exact run ID/task name and does not automatically retry. Immediate-start rejection retains the queued-task history and HRESULT. The EXE worker checks its own SID and exact registered action before attempting removal. Existing attempt receipts/expiry remain when ACL prevents removal. CI validates pure plans, response classification, invalid arguments and a read-only COM connection; no repair tasks are registered or deleted by CI. Actual scheduling and self-removal require a pilot account.
+
 ## Remaining phases
 
-- Audit and replace PowerShell-based Task Scheduler operations with COM, preserving ownership, interactive token, and cleanup guards.
+- Phase 2b: replace scheduled task inventory and stale-task maintenance with native COM. Preserve legacy PowerShell task recognition, distinguish missing from inaccessible folders, and recheck ownership before cleanup.
 - Replace AppX queries/registration/reset with equivalent Windows deployment APIs, including actual supported Windows builds and worker security context.
 - Retain the independent PowerShell scheduled-worker option only as an explicit Advanced fallback until deployment parity and existing-task migration are verified.
 
