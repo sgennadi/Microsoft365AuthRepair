@@ -191,8 +191,8 @@ internal sealed partial class MainForm : Form
         Size = new Size(1120, 760);
         Font = UiTheme.BodyFont();
         BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
-        ResponsiveLayout.FitInitialWindow(this, new Size(1120, 760),
-            new Size(1460, 920), widthFraction: 0.90, heightFraction: 0.70);
+        // Apply the selected mode's dimensions once the monitor DPI is known.
+        Load += (_, _) => ApplyViewMode(resize: true);
 
         // A scrollable Panel owns viewport scrolling. TableLayoutPanel's own
         // AutoScroll + mixed AutoSize/percent rows can clip the bottom at high DPI

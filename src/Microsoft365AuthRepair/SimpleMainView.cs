@@ -90,7 +90,7 @@ internal sealed partial class MainForm
         };
         // Only two main action buttons. Additional functions stay behind
         // Advanced; Update is a compact link independent of repair status.
-        simpleCheck.MinimumSize = simpleRepair.MinimumSize = new Size(125, 36);
+        simpleCheck.MinimumSize = simpleRepair.MinimumSize = new Size(125, 42);
         actions.Controls.Add(simpleCheck);
         actions.Controls.Add(simpleRepair);
         root.Controls.Add(actions, 0, 4);
@@ -360,8 +360,10 @@ internal sealed partial class MainForm
                 true, true, false, now, now) &&
             !CanSimpleRepair(decision with { SafeToOfferRepair = false }, true, true, false, now, now);
         SwitchView(true);
-        bool advanced = advancedMode && backToSimple.Parent is not null;
+        bool advanced = advancedMode && backToSimple.Parent is not null &&
+            MinimumSize.Width >= 820;
         SwitchView(false);
-        return guards && advanced && !advancedMode && scope.SelectedIndex == 0;
+        return guards && advanced && !advancedMode && scope.SelectedIndex == 0 &&
+            MinimumSize.Width >= 480 && MinimumSize.Height >= 300;
     }
 }

@@ -58,7 +58,8 @@ internal static class Program
                 // Record boolean test names only; never log user identities.
                 var tests = new (string Name, Func<bool> Run)[]
                 {
-                    ("Main minimum size", () => form.MinimumSize.Width >= 600),
+                    ("Compact main minimum size", () => form.MinimumSize.Width >= 480 &&
+                        form.MinimumSize.Height >= 300),
                     ("Responsive Setup and Language header", form.HeaderLayoutSelfTest),
                     ("Compact default mode, update access and shared repair guards", form.SimpleModeSelfTest),
                     ("Direct current-user / wizard-only all-users mode", form.ScopeWorkflowSelfTest),
