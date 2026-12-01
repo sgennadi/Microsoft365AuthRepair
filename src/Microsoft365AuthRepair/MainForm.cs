@@ -1244,10 +1244,10 @@ internal sealed class MainForm : Form
         reinstallTokenBroker.AccessibleName = reinstallTokenBroker.Text;
         allUsersSettingsSummary.Visible = everyone;
         allUsersSettingsSummary.Text = UpdateUiText.T(
-            $"All users: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell (WAM only)" : "EXE")} · " +
+            $"All users: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell" : "EXE")} · " +
                 (allUsersScheduleOnly ? "at next sign-in" : "now for online users") +
                 ". Configure in All users setup. Sign-in diagnostics below check this account only.",
-            $"Все пользователи: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell (только WAM)" : "EXE")} · " +
+            $"Все пользователи: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell" : "EXE")} · " +
                 (allUsersScheduleOnly ? "при следующем входе" : "сейчас для активных") +
                 ". Настройка — в мастере. Диагностика ниже относится только к текущей учётной записи.",
             $"כל המשתמשים: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell" : "EXE")} · " +
@@ -1298,12 +1298,12 @@ internal sealed class MainForm : Form
         var onlySchedule = everyone && allUsersScheduleOnly;
         bool verifyCurrentUserAfterSuccess = false;
 
-        if (everyone && full && selectedMode == ScheduledWorkerMode.PowerShell)
+        if (everyone && full && !reinstall && selectedMode == ScheduledWorkerMode.PowerShell)
         {
             ShowStatus(UpdateUiText.T(
-                "Full identity reset requires EXE mode. PowerShell mode only re-registers WAM.",
-                "Полный сброс требует режим EXE. PowerShell только регистрирует WAM.",
-                "איפוס מלא דורש EXE. מצב PowerShell רושם רק WAM."), UiGlyph.Error);
+                "Full Office identity reset requires EXE mode. PowerShell supports WAM registration and Deep WAM Repair.",
+                "Полный сброс Office требует EXE. PowerShell поддерживает регистрацию WAM и Deep WAM Repair.",
+                "איפוס Office מלא דורש EXE. PowerShell תומך ברישום ובתיקון WAM מעמיק."), UiGlyph.Error);
             return;
         }
 

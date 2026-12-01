@@ -47,7 +47,7 @@ internal static class Scheduling
         Console.WriteLine("Verified protected worker EXE: " + SharedExe);
     }
 
-    // A real standalone PowerShell fallback for WAM re-registration only.
+    // Standalone PowerShell worker for WAM registration and Deep WAM Repair.
     // The embedded script is materialized under administrator-owned ProgramData.
     // It does NOT call the EXE, so it remains usable if someone deletes the
     // protected worker binary. Machine/group policy still governs PS execution.
@@ -113,26 +113,25 @@ internal static class Scheduling
     }
 
     internal static bool IsSupportedAction(string action, ScheduledWorkerMode mode) =>
-        Enum.IsDefined(mode) && (action == "reregister" ||
-            mode == ScheduledWorkerMode.Exe && action is ("full" or "reinstall"));
+        Enum.IsDefined(mode) && (action is "reregister" or "reinstall" ||
+            mode == ScheduledWorkerMode.Exe && action == "full");
 
     internal static TaskQueueResult QueueForSid(WindowsProfile profile, bool userOnline, string repairAction,
         ScheduledWorkerMode mode = ScheduledWorkerMode.Exe, bool scheduleOnly = false)
     {
         if (!SidPattern.IsMatch(profile.Sid)) throw new ArgumentException("Invalid profile SID.");
         if (!IsSupportedAction(repairAction, mode))
-            throw new NotSupportedException("Unsupported repair action or engine. PowerShell supports only WAM re-registration.");
+            throw new NotSupportedException("Unsupported repair action or engine. Full Office sign-in reset requires EXE.");
         var runId = Guid.NewGuid().ToString("N");
         var taskName = "WAM_" + profile.Sid.Replace('-', '_') + "_" + runId[..8];
         var targetExe = mode == ScheduledWorkerMode.PowerShell ? ExternalCommand.PowerShellPath() : SharedExe;
         var args = mode == ScheduledWorkerMode.PowerShell
-            ? $"-NoLogo -NoProfile -NonInteractive -File \"{SharedScript}\" -RunId {runId} -ExpectedSid {profile.Sid} -TaskName {taskName}"
+            ? $"-NoLogo -NoProfile -NonInteractive -File \"{SharedScript}\" -RunId {runId} -ExpectedSid {profile.Sid} -TaskName {taskName} -Action {repairAction}"
             : $"--worker {runId} {profile.Sid} {taskName} {repairAction}";
         var startImmediately = userOnline && !scheduleOnly;
         static string Q(string value) => value.Replace("'", "''", StringComparison.Ordinal);
 
-        // PowerShell is only used as a COM bridge to Windows Task Scheduler.
-        // The repair itself is entirely implemented by this .NET executable.
+        // Register a fixed-action EXE or standalone PowerShell worker.
         var script = $$"""
             $ErrorActionPreference = 'Stop'
             $service = New-Object -ComObject Schedule.Service
@@ -140,7 +139,7 @@ internal static class Scheduling
             try { $folder = $service.GetFolder('\Microsoft365AuthRepair') }
             catch { $folder = $service.GetFolder('\').CreateFolder('Microsoft365AuthRepair', $null) }
             $d = $service.NewTask(0)
-            $d.RegistrationInfo.Description = '{{(mode == ScheduledWorkerMode.PowerShell ? "One-time WAM re-register via protected PowerShell script" : "One-time WAM repair by protected Microsoft365AuthRepair.exe")}}'
+            $d.RegistrationInfo.Description = '{{(mode == ScheduledWorkerMode.PowerShell ? "One-time WAM repair via protected PowerShell script" : "One-time WAM repair by protected Microsoft365AuthRepair.exe")}}'
             $d.Principal.UserId = '{{Q(profile.Sid)}}'
             $d.Principal.LogonType = 3
             $d.Principal.RunLevel = 0
@@ -249,6 +248,11 @@ internal static class Scheduling
             && script.Length is > 1000 and < 100_000
             && script.Contains("Add-AppxPackage @arguments", StringComparison.Ordinal)
             && script.Contains("ExpectedSid", StringComparison.Ordinal)
+            && script.Contains("[ValidateSet('reregister', 'reinstall')]", StringComparison.Ordinal)
+            && script.Contains("ForceApplicationShutdown", StringComparison.Ordinal)
+            && script.Contains("GetFolderPath", StringComparison.Ordinal)
+            && IsSupportedAction("reinstall", ScheduledWorkerMode.PowerShell)
+            && !IsSupportedAction("full", ScheduledWorkerMode.PowerShell)
             && !script.Contains("ExecutionPolicy Bypass", StringComparison.OrdinalIgnoreCase)
             && Enum.IsDefined(ScheduledWorkerMode.Exe)
             && Enum.IsDefined(ScheduledWorkerMode.PowerShell);

@@ -71,12 +71,16 @@ internal static class ScheduledWorkerMaintenance
                         $matches[1].Substring(0,8) -ceq $name.Substring($name.Length-8)
                 }
                 $validPs1 = $false
-                if ($path -match '(?i)\\powershell\.exe$' -and
-                    $arguments.Contains('-File "' + $expectedPs1 + '"') -and
-                    $arguments.Contains('-ExpectedSid ' + $principalSid) -and
-                    $arguments.EndsWith('-TaskName ' + $name) -and
-                    $arguments -cmatch '-RunId ([a-f0-9]{32})') {
+                $psAction = 'reregister'
+                $expectedPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $psPattern = '^-NoLogo -NoProfile -NonInteractive -File "' +
+                    [regex]::Escape($expectedPs1) +
+                    '" -RunId ([a-f0-9]{32}) -ExpectedSid ' +
+                    [regex]::Escape($principalSid) + ' -TaskName ' +
+                    [regex]::Escape($name) + '(?: -Action (reregister|reinstall))?$'
+                if ($path -ieq $expectedPowerShell -and $arguments -cmatch $psPattern) {
                     $validPs1 = $matches[1].Substring(0,8) -ceq $name.Substring($name.Length-8)
+                    if ($matches.ContainsKey(2)) { $psAction = $matches[2] }
                 }
                 if (-not ($validExe -or $validPs1)) {
                     $foreign++
@@ -104,7 +108,7 @@ internal static class ScheduledWorkerMaintenance
                     elseif ($expired) { 'Expired' }
                     else { 'Pending' }
                 $workerMode = if ($validPs1) { 'PowerShell' } else { 'EXE' }
-                $workerAction = if ($validPs1) { 'reregister' }
+                $workerAction = if ($validPs1) { $psAction }
                     elseif ($arguments.EndsWith(' full')) { 'full' }
                     elseif ($arguments.EndsWith(' reinstall')) { 'reinstall' }
                     else { 'reregister' }
@@ -175,7 +179,7 @@ internal static class ScheduledWorkerMaintenance
                 kind is not ("Pending" or "Running" or "Completed" or "Expired" or "Attention") ||
                 mode is not ("EXE" or "PowerShell") ||
                 action is not ("reregister" or "full" or "reinstall") ||
-                (mode == "PowerShell" && action != "reregister"))
+                (mode == "PowerShell" && action == "full"))
                 continue;
             results.Add(new ScheduledTaskRuntime(name, sid, kind, mode, action, code));
         }

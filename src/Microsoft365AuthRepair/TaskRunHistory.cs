@@ -37,7 +37,7 @@ internal static class TaskRunHistory
         run.TaskName == "WAM_" + run.UserSid.Replace('-', '_') + "_" + run.RunId[..8] &&
         run.Mode is "EXE" or "PowerShell" &&
         run.Action is "reregister" or "full" or "reinstall" &&
-        !(run.Mode == "PowerShell" && run.Action != "reregister") &&
+        !(run.Mode == "PowerShell" && run.Action == "full") &&
         !(run.ImmediateStartRequested && run.ImmediateStartRejected) &&
         run.SubmittedUtc != default &&
         run.SubmittedUtc <= DateTimeOffset.UtcNow.AddMinutes(5);
@@ -291,7 +291,7 @@ internal static class TaskRunHistory
         return Valid(entry) && !Valid(entry with { TaskName = "unrelated" }) &&
             !Valid(entry with { Mode = "PowerShell", Action = "full" }) &&
             Valid(entry with { Action = "reinstall" }) &&
-            !Valid(entry with { Mode = "PowerShell", Action = "reinstall" }) &&
+            Valid(entry with { Mode = "PowerShell", Action = "reinstall" }) &&
             !Valid(entry with { ImmediateStartRequested = true, ImmediateStartRejected = true }) &&
             Classify(queued, false, false, false) == "Queued" &&
             Classify(running, true, false, false) == "Running" &&

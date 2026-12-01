@@ -177,7 +177,7 @@ internal static class Program
                     or "--review-wam" or "--review-reset" or "--review-tokenbroker")
                 && allOptions.Distinct(StringComparer.Ordinal).Count() == allOptions.Length
                 && new[] { hasWamReview, hasResetReview, hasReinstallReview }.Count(x => x) <= 1
-                && !((hasResetReview || hasReinstallReview) && allOptions.Contains("--powershell-tasks", StringComparer.Ordinal));
+                && !(hasResetReview && allOptions.Contains("--powershell-tasks", StringComparer.Ordinal));
             bool usePsTask = adminAll && allOptions.Contains("--powershell-tasks", StringComparer.Ordinal);
             bool onlySchedule = adminAll && allOptions.Contains("--schedule-only", StringComparer.Ordinal);
             bool privilegedUpdate = args.Length == 1 && args[0] is

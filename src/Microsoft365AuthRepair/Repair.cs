@@ -197,7 +197,8 @@ internal static class Repair
             script.Contains("$p.Status", StringComparison.Ordinal) &&
             Native.CredentialSelectionSelfTest() &&
             Scheduling.IsSupportedAction("reinstall", ScheduledWorkerMode.Exe) &&
-            !Scheduling.IsSupportedAction("reinstall", ScheduledWorkerMode.PowerShell);
+            Scheduling.IsSupportedAction("reinstall", ScheduledWorkerMode.PowerShell) &&
+            !Scheduling.IsSupportedAction("full", ScheduledWorkerMode.PowerShell);
     }
 
     internal static int ReRegister(bool quiet, string? runId = null)
