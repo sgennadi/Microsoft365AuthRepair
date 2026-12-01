@@ -94,6 +94,8 @@ internal static class Program
                     ("Sign-in symptoms input and local-only evidence", SignInSymptomsDialog.SelfTest),
                     ("Windows event log bounded query, redaction and status parsing", WindowsEventLogProbe.SelfTest),
                     ("Windows event log viewer and controls", WindowsEventLogForm.SelfTest),
+                    ("Before/after typed evidence, timing and correlation", RepairComparison.SelfTest),
+                    ("Before/after comparison viewer", RepairComparisonForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("Office subscription activation parser", OfficeActivationProbe.SelfTest),
                     ("BitKeyBridge-style Graph session policy", GraphSignInSession.SelfTest),

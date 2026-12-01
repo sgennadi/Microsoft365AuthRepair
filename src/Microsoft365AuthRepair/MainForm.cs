@@ -38,6 +38,8 @@ internal sealed class MainForm : Form
     };
     private SmartRepairDecision? lastSmartDecision;
     private bool lastDiagnosticComplete;
+    private RepairComparisonSnapshot? lastComparisonSnapshot;
+    private RepairComparison? lastComparison;
     private SignInScenarioEvidence signInScenario = SignInScenarioEvidence.Empty;
     private GuidedRepairKind? lastDirectRepair;
     private bool awaitingAppSignInCheck;
@@ -81,6 +83,12 @@ internal sealed class MainForm : Form
         Margin = new Padding(4, 5, 0, 4),
         Visible = false,
         TabStop = true
+    };
+    private readonly LinkLabel comparisonLink = new()
+    {
+        AutoSize = true, Visible = false, TabStop = true,
+        LinkBehavior = LinkBehavior.HoverUnderline,
+        Margin = new Padding(12, 5, 0, 5)
     };
     private readonly LinkLabel diagnosticToggle = new()
     {
@@ -340,6 +348,7 @@ internal sealed class MainForm : Form
         banner.Controls.Add(status);
         banner.Controls.Add(diagnosticToggle);
         banner.Controls.Add(activityLink);
+        banner.Controls.Add(comparisonLink);
         root.Controls.Add(banner, 0, 6);
 
         // WAM and Office evidence belong together and appear directly after
@@ -448,6 +457,12 @@ internal sealed class MainForm : Form
                 scrollViewport?.ScrollControlIntoView(detail);
         };
         diagnosticToggle.LinkClicked += (_, _) => SetDiagnosticsCollapsed(!diagnosticsCollapsed);
+        comparisonLink.LinkClicked += (_, _) =>
+        {
+            if (busy || elevated || scope.SelectedIndex != 0 || lastComparison is null) return;
+            using var viewer = new RepairComparisonForm(lastComparison);
+            viewer.ShowDialog(this);
+        };
         officeVolumeLink.LinkClicked += (_, _) =>
         {
             using var licensing = new OfficeVolumeLicenseForm();
@@ -479,6 +494,9 @@ internal sealed class MainForm : Form
         scope.SelectedIndexChanged += async (_, _) =>
         {
             if (suppressScopeWizard) return;
+            lastComparison = null;
+            lastComparisonSnapshot = null;
+            UpdateComparisonLink();
             signInScenario = SignInScenarioEvidence.Empty;
             lastDirectRepair = null;
             appSignInReportedWorking = appSignInReportedFailed = awaitingAppSignInCheck = false;
@@ -597,6 +615,8 @@ internal sealed class MainForm : Form
                 (elevated && !desktopUser.SameAsProcess)) return;
             appSignInReportedWorking = true;
             appSignInReportedFailed = false;
+            if (lastComparison is not null)
+                lastComparison = lastComparison with { AppSignIn = SignInTrial.Works };
             signInScenario = SignInScenarioEvidence.Empty;
             lastDirectRepair = null;
             DisplayDiagnosis(lastRawDiagnostic);
@@ -607,6 +627,8 @@ internal sealed class MainForm : Form
                 (elevated && !desktopUser.SameAsProcess)) return;
             appSignInReportedFailed = true;
             appSignInReportedWorking = false;
+            if (lastComparison is not null)
+                lastComparison = lastComparison with { AppSignIn = SignInTrial.Fails };
             if (scope.SelectedIndex == 0 && lastDirectRepair is GuidedRepairKind kind &&
                 signInScenario.Outcome(kind) == RepairAttempt.AwaitingSignIn)
                 signInScenario = signInScenario.WithOutcome(kind, RepairAttempt.StillFails);
@@ -805,6 +827,7 @@ internal sealed class MainForm : Form
         entraReview.AccessibleName = entraReview.Text;
         deviceSecurityCard.UpdateLanguage();
         UpdateActivityLink();
+        UpdateComparisonLink();
         signInWorks.Text = UpdateUiText.T(
             "App sign-in works", "Вход в приложение работает", "הכניסה לאפליקציה פועלת");
         signInFailed.Text = UpdateUiText.T(
@@ -1075,7 +1098,8 @@ internal sealed class MainForm : Form
             SetContentRow(officeVolumeLink, show && lastOfficeLicense is not null);
             SetContentRow(smartPanel, show);
             SetContentRow(activationDetail, show && lastOfficeActivation is not null);
-            SetContentRow(verificationPanel, show);
+            SetContentRow(verificationPanel, show && scope.SelectedIndex == 0 &&
+                (!elevated || desktopUser.SameAsProcess));
             SetContentRow(technicalToggle, showTechnicalDetails);
             SetContentRow(detail, showTechnicalDetails && technicalWasOpen);
         }
@@ -1117,6 +1141,14 @@ internal sealed class MainForm : Form
             technicalWasOpen = savedOpen;
             SetWamResultsVisible(false);
         }
+    }
+
+    private void UpdateComparisonLink()
+    {
+        comparisonLink.Text = UpdateUiText.T("Before / After", "До / После", "לפני / אחרי");
+        comparisonLink.AccessibleName = comparisonLink.Text;
+        comparisonLink.Visible = !elevated && scope.SelectedIndex == 0 && lastComparison is not null;
+        QueueAutoHeight();
     }
 
     private void UpdateActivityLink()
@@ -1260,7 +1292,7 @@ internal sealed class MainForm : Form
         busy = isBusy;
         repair.Enabled = reset.Enabled = reinstallTokenBroker.Enabled = diagnose.Enabled = outlookTools.Enabled = diagnostics.Enabled =
             updates.Enabled = settings.Enabled = taskStatusLink.Enabled =
-            applyRecommendation.Enabled = entraReview.Enabled = signInSymptoms.Enabled =
+            applyRecommendation.Enabled = entraReview.Enabled = signInSymptoms.Enabled = comparisonLink.Enabled =
             signInWorks.Enabled = signInFailed.Enabled = !isBusy;
         // Read-only device details remain accessible while checking.
         scope.Enabled = !isBusy;
@@ -1545,6 +1577,14 @@ internal sealed class MainForm : Form
 
         var attemptKind = reinstall ? GuidedRepairKind.Deep :
             full ? GuidedRepairKind.Reset : GuidedRepairKind.Reregister;
+        // Only compare an actual direct operation, not an administrator's
+        // registration of a task that may run later under a different token.
+        string? directRunId = !everyone && !elevated ? Guid.NewGuid().ToString("N") : null;
+        lastComparison = directRunId is not null
+            ? RepairComparison.Start(attemptKind, directRunId, lastComparisonSnapshot, DateTimeOffset.UtcNow)
+            : null;
+        lastComparisonSnapshot = null;
+        UpdateComparisonLink();
         lastDirectRepair = null;
         signInScenario = everyone ? SignInScenarioEvidence.Empty : signInScenario.InvalidateTrialResults();
         // Capture WinForms checkbox state on UI thread before Task.Run.
@@ -1582,7 +1622,7 @@ internal sealed class MainForm : Form
             {
                 if (!elevated)
                 {
-                    var runId = Guid.NewGuid().ToString("N");
+                    var runId = directRunId ?? throw new InvalidOperationException("Missing direct repair run ID.");
                     try
                     {
                         int exitCode = reinstall ? Repair.ReinstallTokenBroker(quiet: true, runId: runId) :
@@ -1607,6 +1647,8 @@ internal sealed class MainForm : Form
             SetWamResultsVisible(false);
             UpdateTechnicalLink();
             var failed = result.Failed;
+            if (lastComparison is not null && directRunId == lastComparison.RunId)
+                lastComparison = lastComparison.Finish(failed, DateTimeOffset.UtcNow);
             if (!everyone)
             {
                 var outcome = elevated ? (failed ? RepairAttempt.CommandFailed : RepairAttempt.Queued) :
@@ -1646,6 +1688,8 @@ internal sealed class MainForm : Form
         }
         catch (Exception ex)
         {
+            if (lastComparison is not null && directRunId == lastComparison.RunId)
+                lastComparison = lastComparison.Finish(true, DateTimeOffset.UtcNow);
             if (!everyone) signInScenario = signInScenario.WithOutcome(attemptKind, RepairAttempt.CommandFailed);
             activityJournal.Add(operationStep, ActivityOutcome.Failed);
             // Only the exception type goes in the banner; profile paths and
@@ -1820,6 +1864,7 @@ internal sealed class MainForm : Form
     private async Task RunDiagnoseAsync()
     {
         if (busy) return;
+        lastComparisonSnapshot = null;
         lastRawDiagnostic = null;
         lastDiagnosticComplete = false;
         lastOfficeLicense = null;
@@ -1954,6 +1999,14 @@ internal sealed class MainForm : Form
             lastOfficeActivation = data.OfficeActivation;
             lastPreflight = data.Preflight;
             lastDeviceProtection = data.DeviceProtection;
+            if (!elevated && scope.SelectedIndex == 0 && ownAccount)
+            {
+                var captured = RepairComparisonSnapshot.Capture(data, DateTimeOffset.UtcNow);
+                lastComparisonSnapshot = captured.Complete ? captured : null;
+                if (lastComparison is not null)
+                    lastComparison = lastComparison.Observe(captured, diagnosticStartedUtc);
+            }
+            UpdateComparisonLink();
             detail.Visible = false;
             DisplayDiagnosis(data.WamReport);
 
