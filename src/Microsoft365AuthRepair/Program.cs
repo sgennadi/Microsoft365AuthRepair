@@ -28,6 +28,8 @@ internal static class Program
                 return NativeWamDeployment.RunWorker(args[1], args[2]);
             if (args.Length == 2 && args[0] == "--read-only-appx")
                 return NativeAppxProbe.RunWorker(args[1]);
+            if (args.Length == 1 && args[0] == "--read-only-profile-health")
+                return UserProfileHealth.RunWorker();
             if (args.Length == 1 && args[0] == "--read-only-wam-services")
                 return WamServiceProbe.RunReadOnlyWorker();
             if (args.Length == 3 && args[0] == "--read-only-event-log")
@@ -138,6 +140,7 @@ internal static class Program
                     ("Volume licensing UI", OfficeVolumeLicenseForm.SelfTest),
                     ("WAM health analysis", WamHealthAnalysis.SelfTest),
                     ("Windows join classification, PRT applicability and sanitized dsreg fields", WindowsJoinEvidence.SelfTest),
+                    ("Current-user profile health, fixed cache paths and cleanup guards", UserProfileHealth.SelfTest),
                     ("Outlook tools user context and safe plans", OutlookToolsService.SelfTest),
                     ("Outlook tools responsive controls and disabled wrong-user actions", outlookTools.SelfTest),
                     ("Deep WAM Repair plan and safety guards", Repair.TokenBrokerReinstallSelfTest),

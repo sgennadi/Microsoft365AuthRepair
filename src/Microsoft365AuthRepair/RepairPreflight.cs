@@ -12,9 +12,11 @@ internal sealed record RepairPreflight(
     bool? AppxDeploymentRestricted, string NetworkStatus)
 {
     internal WamServiceSnapshot? Services { get; init; }
+    internal UserProfileHealthSnapshot? ProfileHealth { get; init; }
     internal NetworkEndpointResult? LoginTransport { get; init; }
     internal bool BlocksFullReset =>
-        !CurrentUserContext || ClockAcceptable == false || OfficeAppsRunning;
+        !CurrentUserContext || ClockAcceptable == false || OfficeAppsRunning ||
+        ProfileHealth is { ReadyForCleanup: false };
     internal bool NeedsNetworkReview => MicrosoftLoginReachable == false;
 }
 
@@ -60,6 +62,7 @@ internal static class RepairPreflightProbe
         bool currentUserContext, CancellationToken cancellationToken = default)
     {
         var services = WamServiceProbe.CaptureAsync(cancellationToken);
+        var profile = UserProfileHealth.CaptureAsync(currentUserContext, cancellationToken);
         var running = DetectOfficeApps();
         var restriction = ReadAppxRestriction();
         var transport = await MicrosoftNetworkProbe.CheckLoginAsync(cancellationToken)
@@ -68,6 +71,7 @@ internal static class RepairPreflightProbe
             running.Item1, running.Item2, restriction, transport.Summary())
         {
             Services = await services.ConfigureAwait(false),
+            ProfileHealth = await profile.ConfigureAwait(false),
             LoginTransport = transport
         };
     }
@@ -81,6 +85,7 @@ internal static class RepairPreflightProbe
                blocked.BlocksFullReset && network.NeedsNetworkReview &&
                !(network with { MicrosoftLoginReachable = null }).NeedsNetworkReview &&
                (ok with { CurrentUserContext = false }).BlocksFullReset &&
-               (ok with { ClockAcceptable = false }).BlocksFullReset;
+               (ok with { ClockAcceptable = false }).BlocksFullReset &&
+               (ok with { ProfileHealth = UserProfileHealthSnapshot.Unknown }).BlocksFullReset;
     }
 }

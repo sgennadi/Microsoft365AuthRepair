@@ -41,8 +41,20 @@ internal static class Repair
             return 2;
         }
 
+        // Same guard applies to the EXE worker, not only the GUI.
+        try { UserProfileHealth.RequireSafeForCleanup(); }
+        catch (Exception ex)
+        {
+            log.Error("Profile preflight failed; no identity cleanup started: " + RepairLog.ExceptionDetail(ex));
+            return 2;
+        }
         // Force the broker to release resources, as successfully tested in an interactive user session.
-        try { RegisterAppx(manifest); log.Info("Pre-reset WAM registration/shutdown complete."); }
+        try
+        {
+            RegisterAppx(manifest);
+            UserProfileHealth.RequireSafeForCleanup();
+            log.Info("Pre-reset WAM registration/shutdown and profile preflight complete.");
+        }
         catch (Exception ex)
         {
             // Do not remove identity data after an unconfirmed preparation,
@@ -111,6 +123,7 @@ internal static class Repair
                 if (SafeDirectoryExists(path)) VerifyNoReparsePoint(path);
             }
             NativeWamDeployment.CheckBeforeDeepRepair(manifest);
+            UserProfileHealth.RequireSafeForCleanup();
             // A capability query can take time: recheck this session before
             // starting the cleanup-first sequence.
             if (RepairPreflightProbe.DetectOfficeApps(session).Item1)
@@ -134,7 +147,8 @@ internal static class Repair
             try
             {
                 var path = CheckedReinstallCachePath(localRoot, relative);
-                if (!SafeDirectoryExists(path)) { log.Info("Cache not present: " + relative); continue; }
+                if (!UserProfileHealth.RequireLocalCacheDirectory(localRoot, relative))
+                { log.Info("Cache not present: " + relative); continue; }
                 VerifyNoReparsePoint(path);
                 Directory.Delete(path, recursive: true);
                 if (SafeDirectoryExists(path)) throw new IOException("Cache still exists or was recreated by Windows.");
@@ -289,7 +303,9 @@ internal static class Repair
         var target = System.IO.Path.GetFullPath(System.IO.Path.Combine(localRoot, relative));
         if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
             throw new IOException("Unsafe cache path outside LocalAppData.");
-        if (!Directory.Exists(target)) return;
+        // Check ancestors before following any cache path; missing paths
+        // are normal, but inaccessible or redirected paths are not absent.
+        if (!UserProfileHealth.RequireLocalCacheDirectory(root, relative)) return;
         VerifyNoReparsePoint(target);
         Directory.Delete(target, recursive: true);
         if (Directory.Exists(target)) throw new IOException("Folder still exists or was recreated by Windows.");

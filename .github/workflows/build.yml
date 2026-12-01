@@ -322,6 +322,30 @@ jobs:
             Write-Host 'Native WAM deployment API available: PASS (no registration attempted).'
           }
           finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+      - name: Smoke-test current-user profile health (read-only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP ("profile-health-" + [guid]::NewGuid().ToString("N") + ".txt")
+          try {
+            $p = Start-Process -FilePath $exe -ArgumentList '--read-only-profile-health' -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(25000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Native profile health worker exceeded deadline.'
+            }
+            $line = (Get-Content -LiteralPath $out -Raw).Trim()
+            $dir = '(?:ACCESSIBLE|MISSING|DENIED|REDIRECTED|NOT_DIRECTORY|UNKNOWN)'
+            $pattern = '^PROFILE\|(?:CURRENT_USER|UNVERIFIED|WRONG_USER)\|(?:LOCAL|ROAMING|MANDATORY|TEMPORARY|UNKNOWN)\|(?:LOADED|MISSING|DENIED|UNKNOWN)(?:\|' + $dir + '){7}$'
+            if ($p.ExitCode -ne 0 -or $line -notmatch $pattern) { throw 'Invalid profile health worker protocol.' }
+            # Hosted runners may have no affected interactive desktop. An
+            # unavailable context is valid only when all user fields are UNKNOWN.
+            if (-not $line.StartsWith('PROFILE|CURRENT_USER|') -and $line -notmatch '^PROFILE\|(?:UNVERIFIED|WRONG_USER)(?:\|UNKNOWN){9}$') {
+              throw 'Profile worker exposed evidence for an unverified account.'
+            }
+            Write-Host ('Native profile health protocol: PASS (' + ($line.Split('|')[1]) + '; no account or path data)')
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:

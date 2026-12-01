@@ -15,8 +15,14 @@ References:
 - https://learn.microsoft.com/en-us/entra/identity/devices/troubleshoot-device-dsregcmd
 - https://learn.microsoft.com/en-us/entra/identity/devices/concept-primary-refresh-token
 
+## Phase 2 — User Profile Health
+
+The normal Check preflight now captures current-user profile type through GetProfileType, HKCU loaded/read status, profile/LocalAppData directories and the five fixed WAM/Office cache locations. Directory inspection checks local fixed-drive paths and each ancestor for reparse points, then opens the existing directory with list/read-attribute access only. Missing caches are normal; denied, redirected, wrong-type and unknown are distinct. No ACL writes, ownership changes, token reads, path or account strings cross the bounded worker protocol. Temporary/mandatory profiles, unverified contexts, unreadable or redirected roots prevent guided repair and EXE identity cleanup. The EXE rechecks the current profile before destructive operations and rechecks cache paths immediately before deletion; these are point-in-time guards, not a guarantee against concurrent path changes. Roaming local cached profiles can be eligible when all checks pass. FSLogix/reparse-backed and redirected profiles may be legitimate but are conservatively held for IT review. No test-file creation or write/delete permission claim. The independent explicit legacy PowerShell worker is unchanged in this phase. Detailed results appear in existing Advanced diagnostic details and a compact preflight summary; no new main buttons. CI validates protocol/classification and a bounded read-only worker, not live profile mutation.
+
+References: https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-getprofiletype and https://learn.microsoft.com/en-us/windows/win32/fileio/obtaining-a-handle-to-a-directory.
+
 ## Remaining agreed scope
 
-User profile health (read-only, profile/ACL/path safety), enterprise policy diagnostics, bounded error extraction, read-only Enterprise CLI, update authenticity review, and pilot verification across Windows versions. Keep Check / Repair / Advanced layout and local-first data handling. Do not add an automatic destructive operation, upload or security policy bypass.
+Enterprise policy diagnostics, bounded error extraction, read-only Enterprise CLI, update authenticity review, and pilot verification across Windows versions. Keep Check / Repair / Advanced layout and local-first data handling. Do not add an automatic destructive operation, upload or security policy bypass.
 
 CI checks pure classification, stale-query rejection, redirect scenario and existing regression tests. Live login, repair mutations and actual tenant/device configuration require pilot validation.

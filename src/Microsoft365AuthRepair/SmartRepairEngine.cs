@@ -8,7 +8,7 @@ internal enum SmartRepairAction
     ReRegisterWam, ReviewOfficeLicensing, VerifyAppSignIn, ReviewPolicy,
     ReviewTpmState, ReviewTpmAttestation, ReviewWritableDc, ReviewBitLocker,
     ReviewOutlook, ReviewSignInError, ReviewRepairHistory, ConsiderDeepWamRepair,
-    ReviewWamServices
+    ReviewWamServices, ReviewUserProfile
 }
 
 internal sealed record SmartRepairDecision(
@@ -42,6 +42,15 @@ internal static class SmartRepairEngine
                 T("Launch without elevation as the affected user; do not reset another profile.",
                   "Запустите программу без повышения прав от нужного пользователя; не сбрасывайте чужой профиль.",
                   "הפעל כמשתמש הרלוונטי ללא הרשאות מנהל."), false, false);
+
+        if (preflight?.ProfileHealth is { ReadyForCleanup: false } profile)
+            return new(SmartRepairAction.ReviewUserProfile,
+                T("Windows user profile needs review", "Требуется проверка профиля Windows", "יש לבדוק את פרופיל Windows"),
+                profile.Summary(),
+                T("Review User Profile Health in the technical details. Check profile loading, local paths and access under the affected account. Do not take ownership or reset ACLs automatically.",
+                    "Проверьте User Profile Health в технических подробностях: загрузку профиля, локальные пути и доступ под нужным пользователем. Не меняйте владельца и ACL автоматически.",
+                    "בדוק את בריאות הפרופיל בפרטים הטכניים. אין לשנות בעלות או הרשאות באופן אוטומטי."),
+                false, true);
 
         // TPM-not-ready is a local warning, not proof of TPM hardware failure.
         // In this case prioritize diagnosis over blind identity cache resets.
@@ -243,7 +252,8 @@ internal static class SmartRepairEngine
         if (basic.Action is SmartRepairAction.ReviewDeviceTrust or SmartRepairAction.ReviewTpmState
             or SmartRepairAction.ReviewTpmAttestation or SmartRepairAction.ReviewWritableDc
             or SmartRepairAction.ReviewBitLocker or SmartRepairAction.ReviewNetwork
-            or SmartRepairAction.ReviewPolicy or SmartRepairAction.ReviewWamServices)
+            or SmartRepairAction.ReviewPolicy or SmartRepairAction.ReviewWamServices
+            or SmartRepairAction.ReviewUserProfile)
             return basic;
         if (reportedWorking)
             return new(SmartRepairAction.None,
@@ -381,6 +391,8 @@ internal static class SmartRepairEngine
             !Check(e, pre with { MicrosoftLoginReachable = false }).SafeToOfferRepair &&
             !Check(e, pre with { ClockAcceptable = null }).SafeToOfferRepair &&
             !Check(e, pre with { Services = null }).SafeToOfferRepair &&
+            Check(e, pre with { ProfileHealth = UserProfileHealthSnapshot.Unknown }).Action == SmartRepairAction.ReviewUserProfile &&
+            !Check(e, pre with { ProfileHealth = UserProfileHealthSnapshot.Unknown }).SafeToOfferRepair &&
             Check(e, pre with { Services = WamServiceSnapshot.Sample(disabledCore: true) }).Action ==
                 SmartRepairAction.ReviewWamServices &&
             !Check(e, pre with { Services = WamServiceSnapshot.Sample(disabledCore: true) }).SafeToOfferRepair &&

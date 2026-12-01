@@ -989,6 +989,8 @@ internal sealed partial class MainForm : Form
         preflightSummary.Text = FormatPreflight(lastPreflight);
         if (lastPreflight?.Services is { } services)
             detail.Text += Environment.NewLine + Environment.NewLine + services.Format();
+        if (lastPreflight?.ProfileHealth is { } profileHealth)
+            detail.Text += Environment.NewLine + Environment.NewLine + profileHealth.Format();
         if (lastPreflight?.LoginTransport is { } transport)
             detail.Text += Environment.NewLine + Environment.NewLine + transport.Summary();
         deviceSecurityCard.ShowResult(lastDeviceProtection);
@@ -1091,6 +1093,7 @@ internal sealed partial class MainForm : Form
         return UpdateUiText.T("PREFLIGHT", "ПРЕДВАРИТЕЛЬНАЯ ПРОВЕРКА", "בדיקה מוקדמת") +
             ": " + network + " · " + clock + Environment.NewLine + apps +
             Environment.NewLine + services +
+            (check.ProfileHealth is { } profile ? Environment.NewLine + profile.Summary() : "") +
             (check.AppxDeploymentRestricted == true
                 ? Environment.NewLine + UpdateUiText.T(
                     "AppX enterprise deployment restriction detected (advisory only).",
@@ -1522,12 +1525,21 @@ internal sealed partial class MainForm : Form
             beforeRepair is not { CurrentUserContext: true, MicrosoftLoginReachable: true,
                 ClockAcceptable: true, OfficeAppsRunning: false } ||
             beforeRepair.AppxDeploymentRestricted == true ||
-            beforeRepair.Services?.CoreReadyForReview != true))
+            beforeRepair.Services?.CoreReadyForReview != true ||
+            beforeRepair.ProfileHealth?.ReadyForCleanup != true))
         {
             ShowStatus(UpdateUiText.T(
                 "Guided repair paused: close Office apps and verify the network, time, service and user checks again.",
                 "Восстановление приостановлено: закройте Office и повторите проверку сети, времени, служб и пользователя.",
                 "התיקון נעצר: סגור Office ובדוק שוב רשת, שעה, שירותים ומשתמש."), UiGlyph.Info);
+            return;
+        }
+        if (full && !everyone && beforeRepair?.ProfileHealth?.ReadyForCleanup != true)
+        {
+            ShowStatus(UpdateUiText.T(
+                "Identity cleanup paused: current-user profile health was not verified. Check profile loading and local directory access.",
+                "Очистка авторизации остановлена: профиль текущего пользователя не проверен. Проверьте загрузку профиля и доступ к каталогам.",
+                "ניקוי הזהות נעצר: פרופיל המשתמש לא אומת. בדוק טעינת פרופיל וגישה לתיקיות."), UiGlyph.Info);
             return;
         }
         if (full && beforeRepair is { } check &&
