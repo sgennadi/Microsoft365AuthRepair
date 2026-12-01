@@ -30,6 +30,12 @@ internal sealed class DiagnosticsCenter : Form
             "פתח יומני חשבון זה"),
         Margin = new Padding(0, 7, 6, 5)
     };
+    private readonly LinkLabel windowsEvents = new()
+    {
+        AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
+        Text = UpdateUiText.T("Windows event logs", "Журналы событий Windows", "יומני אירועים של Windows"),
+        Margin = new Padding(0, 7, 8, 5)
+    };
     private readonly Button close = UiTheme.CreateActionButton(
         UpdateUiText.T("Close", "Закрыть", "סגור"));
     private bool collecting;
@@ -80,6 +86,13 @@ internal sealed class DiagnosticsCenter : Form
         };
         links.Controls.Add(open);
         links.Controls.Add(repairLogs);
+        links.Controls.Add(windowsEvents);
+        windowsEvents.LinkClicked += (_, _) =>
+        {
+            if (collecting) return;
+            using var viewer = new WindowsEventLogForm();
+            viewer.ShowDialog(this);
+        };
         if (Identity.IsElevated())
         {
             var taskLogs = new LinkLabel
@@ -151,7 +164,8 @@ internal sealed class DiagnosticsCenter : Form
 
     internal bool HasLocalUtilities =>
         open.Parent is FlowLayoutPanel &&
-        repairLogs.Parent == open.Parent &&
+        repairLogs.Parent == open.Parent && windowsEvents.Parent == open.Parent &&
+        !string.IsNullOrWhiteSpace(windowsEvents.Text) &&
         !string.IsNullOrWhiteSpace(open.Text) &&
         !string.IsNullOrWhiteSpace(repairLogs.Text);
 

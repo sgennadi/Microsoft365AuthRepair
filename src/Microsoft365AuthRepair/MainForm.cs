@@ -593,7 +593,8 @@ internal sealed class MainForm : Form
         };
         signInWorks.Click += (_, _) =>
         {
-            if (busy || lastRawDiagnostic is null) return;
+            if (busy || lastRawDiagnostic is null || scope.SelectedIndex != 0 ||
+                (elevated && !desktopUser.SameAsProcess)) return;
             appSignInReportedWorking = true;
             appSignInReportedFailed = false;
             signInScenario = SignInScenarioEvidence.Empty;
@@ -602,7 +603,8 @@ internal sealed class MainForm : Form
         };
         signInFailed.Click += (_, _) =>
         {
-            if (busy || lastRawDiagnostic is null) return;
+            if (busy || lastRawDiagnostic is null || scope.SelectedIndex != 0 ||
+                (elevated && !desktopUser.SameAsProcess)) return;
             appSignInReportedFailed = true;
             appSignInReportedWorking = false;
             if (scope.SelectedIndex == 0 && lastDirectRepair is GuidedRepairKind kind &&
@@ -882,8 +884,9 @@ internal sealed class MainForm : Form
                         "Office app sign-in has NOT been tested. Try a real sign-in before resetting caches.",
                         "Вход в приложения Office НЕ проверен. Попробуйте войти до сброса кешей.",
                         "כניסה ל-Office טרם אומתה.");
-        signInWorks.Enabled = signInFailed.Enabled = !busy;
-        verificationPanel.Visible = !diagnosticsCollapsed;
+        bool ownAccount = scope.SelectedIndex == 0 && (!elevated || desktopUser.SameAsProcess);
+        signInWorks.Enabled = signInFailed.Enabled = !busy && ownAccount;
+        verificationPanel.Visible = !diagnosticsCollapsed && ownAccount;
     }
 
     private void UpdateTechnicalLink()
@@ -2010,7 +2013,7 @@ internal sealed class MainForm : Form
             deviceSecurityCard.ShowResult(liveDevice);
             activityJournal.Add(ActivityStep.ReadOnlyCheck, ActivityOutcome.Failed);
             lastRawDiagnostic = null;
-        lastDiagnosticComplete = false;
+            lastDiagnosticComplete = false;
             lastOfficeLicense = null;
             lastOfficeActivation = null;
             lastSmartDecision = null;

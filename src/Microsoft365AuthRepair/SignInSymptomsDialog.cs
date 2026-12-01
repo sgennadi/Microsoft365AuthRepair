@@ -161,6 +161,7 @@ internal sealed class SignInSymptomsDialog : Form
         CancelButton = cancel;
         AcceptButton = apply;
         UiIcons.SetWindowIcon(this);
+        UiIcons.Assign(apply, UiGlyph.Save, primary: true);
         UiIcons.TrackDpi(this);
         RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
         RightToLeftLayout = UiStrings.Language == "he";

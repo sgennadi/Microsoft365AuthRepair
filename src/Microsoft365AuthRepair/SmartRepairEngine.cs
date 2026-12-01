@@ -220,6 +220,15 @@ internal static class SmartRepairEngine
         var basic = Evaluate(wam, office, preflight, ownDesktopAccount, deviceProtection);
         if (!completeScan || !ownDesktopAccount || preflight?.CurrentUserContext == false)
             return basic with { SafeToOfferRepair = false };
+        if (preflight?.AppxDeploymentRestricted == true)
+            return new(SmartRepairAction.ReviewPolicy,
+                T("Review AppX deployment policy", "Проверьте политику AppX", "בדוק מדיניות AppX"),
+                T("An explicit local restriction was detected; it is not proof of the root cause.",
+                    "Найдено ограничение установки приложений; оно не доказывает причину ошибки.",
+                    "זוהתה מגבלת התקנה מקומית; אין זו הוכחה לסיבת הכשל."),
+                T("Review Windows event logs and enterprise policy before WAM repair.",
+                    "Проверьте журналы Windows и корпоративную политику перед восстановлением WAM.",
+                    "בדוק יומני Windows ומדיניות הארגון לפני תיקון WAM."), false, true);
         if (basic.Action is SmartRepairAction.ReviewDeviceTrust or SmartRepairAction.ReviewTpmState
             or SmartRepairAction.ReviewTpmAttestation or SmartRepairAction.ReviewWritableDc
             or SmartRepairAction.ReviewBitLocker or SmartRepairAction.ReviewNetwork

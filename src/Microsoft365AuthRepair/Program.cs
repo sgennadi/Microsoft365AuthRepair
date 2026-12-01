@@ -92,6 +92,8 @@ internal static class Program
                     ("Smart repair evidence priority", SmartRepairEngine.SelfTest),
                     ("Smart Repair 2.0 scenario routing and guarded escalation", SmartRepairEngine.ScenarioSelfTest),
                     ("Sign-in symptoms input and local-only evidence", SignInSymptomsDialog.SelfTest),
+                    ("Windows event log bounded query, redaction and status parsing", WindowsEventLogProbe.SelfTest),
+                    ("Windows event log viewer and controls", WindowsEventLogForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("Office subscription activation parser", OfficeActivationProbe.SelfTest),
                     ("BitKeyBridge-style Graph session policy", GraphSignInSession.SelfTest),
