@@ -128,7 +128,7 @@ internal static class Native
                 var credential = Marshal.PtrToStructure<Credential>(address);
                 if (credential.Type != CredentialGeneric || credential.TargetName == 0) continue;
                 var target = Marshal.PtrToStringUni(credential.TargetName);
-                if (!ShouldDeleteCredential(credential.Type, target, microsoftOnly)) continue;
+                if (target is null || !ShouldDeleteCredential(credential.Type, target, microsoftOnly)) continue;
                 if (CredDelete(target, credential.Type, 0)) removed++;
                 else failed++;
             }

@@ -189,7 +189,7 @@ internal static class Scheduling
                 { ImmediateStartRejected = immediateRejected });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-                                   or ArgumentException or System.Text.Json.JsonException)
+                                   or ArgumentException or System.Text.Json.JsonException or System.Security.SecurityException)
         {
             // Registration succeeded. Do not cause an accidental duplicate retry.
             historyWarning = " [status history unavailable: " + RepairLog.ExceptionDetail(ex) + "]";

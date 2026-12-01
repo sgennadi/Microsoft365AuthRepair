@@ -212,8 +212,7 @@ internal sealed class AllUsersTaskStatusForm : Form
             "Читаю локальную историю заданий...", "קורא את היסטוריית המשימות...");
         try
         {
-            var snapshot = await Task.Run(TaskRunHistory.Snapshot);
-            var data = snapshot.Where(x => targetSid is null || string.Equals(x.UserSid, targetSid, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var data = await Task.Run(() => TaskRunHistory.Snapshot(targetSid));
             if (IsDisposed || Disposing) return;
             rows.Rows.Clear();
             foreach (var item in data)
@@ -234,11 +233,11 @@ internal sealed class AllUsersTaskStatusForm : Form
             UpdateRetrySelection();
             int successes = data.Count(x => x.State == "WorkerReportedSuccess");
             int pending = data.Count(x => x.State is "Queued" or "Running");
-            int followUp = data.Length - pending - successes;
+            int followUp = data.Count - pending - successes;
             summary.Text = UpdateUiText.T(
-                $"Recent tasks: {data.Length} · waiting/running: {pending} · worker-reported success: {successes} · need review: {followUp}.",
-                $"Последние задания: {data.Length} · ожидают/работают: {pending} · worker сообщил об успехе: {successes} · требуют проверки: {followUp}.",
-                $"משימות אחרונות: {data.Length} · ממתינות/פעילות: {pending} · הצלחה מדווחת: {successes} · דורשות בדיקה: {followUp}.");
+                $"Recent tasks: {data.Count} · waiting/running: {pending} · worker-reported success: {successes} · need review: {followUp}.",
+                $"Последние задания: {data.Count} · ожидают/работают: {pending} · worker сообщил об успехе: {successes} · требуют проверки: {followUp}.",
+                $"משימות אחרונות: {data.Count} · ממתינות/פעילות: {pending} · הצלחה מדווחת: {successes} · דורשות בדיקה: {followUp}.");
         }
         catch (Exception ex)
         {

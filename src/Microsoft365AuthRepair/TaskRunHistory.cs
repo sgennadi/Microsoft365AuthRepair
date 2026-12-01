@@ -87,13 +87,15 @@ internal static class TaskRunHistory
         stream.Flush(flushToDisk: true);
     }
 
-    private static IReadOnlyList<TrackedTaskRun> ReadHistory()
+    private static IReadOnlyList<TrackedTaskRun> ReadHistory(string? targetSid = null)
     {
         RejectReparse(Scheduling.ProtectedRoot);
         RejectReparse(Root);
         if (!Directory.Exists(Root)) return [];
         var output = new List<TrackedTaskRun>();
-        foreach (var path in Directory.EnumerateFiles(Root, "WAM_*.json", SearchOption.TopDirectoryOnly)
+        if (targetSid is not null && !SidFormat.IsMatch(targetSid)) return [];
+        var pattern = targetSid is null ? "WAM_*.json" : "WAM_" + targetSid.Replace('-', '_') + "_*.json";
+        foreach (var path in Directory.EnumerateFiles(Root, pattern, SearchOption.TopDirectoryOnly)
                      .OrderByDescending(File.GetLastWriteTimeUtc).Take(MaxRead))
         {
             try
@@ -103,6 +105,7 @@ internal static class TaskRunHistory
                 using var stream = File.OpenRead(path);
                 var entry = JsonSerializer.Deserialize<TrackedTaskRun>(stream);
                 if (entry is not null && Valid(entry) &&
+                    (targetSid is null || entry.UserSid.Equals(targetSid, StringComparison.OrdinalIgnoreCase)) &&
                     string.Equals(Path.GetFileName(path), entry.TaskName + ".json",
                         StringComparison.Ordinal))
                     output.Add(entry);
@@ -190,7 +193,7 @@ internal static class TaskRunHistory
             SchedulerResult = live?.LastResult };
     }
 
-    internal static IReadOnlyList<TaskStatusRow> Snapshot()
+    internal static IReadOnlyList<TaskStatusRow> Snapshot(string? targetSid = null)
     {
         if (!Identity.IsElevated())
             throw new UnauthorizedAccessException("Administrator rights required to view all-user tasks.");
@@ -198,7 +201,7 @@ internal static class TaskRunHistory
         var byName = live.ToDictionary(x => x.Name, StringComparer.Ordinal);
         var profiles = UserProfiles.Enumerate().ToDictionary(
             x => x.Sid, StringComparer.OrdinalIgnoreCase);
-        var history = ReadHistory();
+        var history = ReadHistory(targetSid);
         var result = new List<TaskStatusRow>();
         var observed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in history.OrderByDescending(x => x.SubmittedUtc))
@@ -210,6 +213,7 @@ internal static class TaskRunHistory
         }
         foreach (var task in live)
         {
+            if (targetSid is not null && !task.UserSid.Equals(targetSid, StringComparison.OrdinalIgnoreCase)) continue;
             // Older tasks cannot be reconciled after self-deletion because the
             // per-profile marker has only the 8-character task-name suffix.
             if (!observed.Add(task.Name)) continue;
@@ -231,7 +235,7 @@ internal static class TaskRunHistory
         if (!Identity.IsElevated()) throw new UnauthorizedAccessException("Administrator rights required.");
         if (selection.RunId is null || !RepairLog.ValidRunId(selection.RunId))
             return "No correlated log is available for this older task. Check the affected user's local Logs folder.";
-        var entry = ReadHistory().SingleOrDefault(x => x.TaskName == selection.TaskName &&
+        var entry = ReadHistory(selection.UserSid).SingleOrDefault(x => x.TaskName == selection.TaskName &&
             x.RunId == selection.RunId && x.UserSid == selection.UserSid);
         if (entry is null) throw new InvalidOperationException("Task history changed; refresh first.");
         var profile = UserProfiles.Enumerate().SingleOrDefault(x =>
