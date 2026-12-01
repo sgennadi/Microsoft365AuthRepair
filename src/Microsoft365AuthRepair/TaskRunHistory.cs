@@ -31,8 +31,8 @@ internal static class TaskRunHistory
         RunFormat.IsMatch(run.RunId) &&
         run.TaskName == "WAM_" + run.UserSid.Replace('-', '_') + "_" + run.RunId[..8] &&
         run.Mode is "EXE" or "PowerShell" &&
-        run.Action is "reregister" or "full" &&
-        !(run.Mode == "PowerShell" && run.Action == "full") &&
+        run.Action is "reregister" or "full" or "reinstall" &&
+        !(run.Mode == "PowerShell" && run.Action != "reregister") &&
         run.SubmittedUtc != default &&
         run.SubmittedUtc <= DateTimeOffset.UtcNow.AddMinutes(5);
 
@@ -226,6 +226,8 @@ internal static class TaskRunHistory
         var attention = queued with { Kind = "Attention", LastResult = 2 };
         return Valid(entry) && !Valid(entry with { TaskName = "unrelated" }) &&
             !Valid(entry with { Mode = "PowerShell", Action = "full" }) &&
+            Valid(entry with { Action = "reinstall" }) &&
+            !Valid(entry with { Mode = "PowerShell", Action = "reinstall" }) &&
             Classify(queued, false, false, false) == "Queued" &&
             Classify(running, true, false, false) == "Running" &&
             Classify(attention, true, false, false) == "SchedulerNeedsAttention" &&

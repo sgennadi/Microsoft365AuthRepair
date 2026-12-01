@@ -113,6 +113,7 @@ internal sealed class MainForm : Form
     private TableLayoutPanel? subtitleRow;
     private readonly Button repair = UiTheme.CreateActionButton(string.Empty, primary: true);
     private readonly Button reset = UiTheme.CreateActionButton(string.Empty, destructive: true);
+    private readonly Button reinstallTokenBroker = UiTheme.CreateActionButton(string.Empty, destructive: true);
     private readonly Button diagnose = UiTheme.CreateActionButton(string.Empty);
     private readonly LinkLabel signInErrors = new()
     {
@@ -293,6 +294,7 @@ internal sealed class MainForm : Form
         actions.Controls.Add(resetExplanation, 0, 2);
         var resetActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
         resetActions.Controls.Add(reset);
+        resetActions.Controls.Add(reinstallTokenBroker);
         actions.Controls.Add(resetActions, 0, 3);
         var tools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
         tools.Controls.Add(diagnostics);
@@ -410,6 +412,7 @@ internal sealed class MainForm : Form
         UiIcons.SetWindowIcon(this);
         UiIcons.Assign(repair, UiGlyph.Repair, primary: true);
         UiIcons.Assign(reset, UiGlyph.Reset, destructive: true);
+        UiIcons.Assign(reinstallTokenBroker, UiGlyph.Reset, destructive: true);
         UiIcons.Assign(diagnose, UiGlyph.Search);
         UiIcons.Assign(applyRecommendation, UiGlyph.Repair, primary: true);
         UiIcons.Assign(signInWorks, UiGlyph.Success, primary: true);
@@ -446,6 +449,7 @@ internal sealed class MainForm : Form
         };
         var hints = new ToolTip { AutoPopDelay = 12000, InitialDelay = 500, ReshowDelay = 200 };
         hints.SetToolTip(repair, "Re-register Microsoft.AAD.BrokerPlugin for the selected user. No credentials or sign-in caches are deleted; apps may briefly close.");
+        hints.SetToolTip(reinstallTokenBroker, "Alternative to Full Reset: clear matching Microsoft generic credentials and three identity caches, then register BrokerPlugin. Requires confirmation and fresh sign-in.");
         hints.SetToolTip(reset, "Destructive: remove Office/WAM identity and sign-in caches for the selected users. Re-authentication required; explicit confirmation.");
         hints.SetToolTip(diagnose, "Read-only check of this application's Windows account and session, NOT every profile. It does not prove Office app sign-in works.");
         hints.SetToolTip(signInErrors, "Offline Microsoft 365 error-code guide: no report is sent and no account is changed.");
@@ -517,6 +521,7 @@ internal sealed class MainForm : Form
         };
         repair.Click += async (_, _) => await RunRepairAsync(false);
         reset.Click += async (_, _) => await RunRepairAsync(true);
+        reinstallTokenBroker.Click += async (_, _) => await RunRepairAsync(true, reinstall: true);
         diagnose.Click += async (_, _) => await RunDiagnoseAsync();
         applyRecommendation.Click += async (_, _) =>
         {
@@ -605,7 +610,8 @@ internal sealed class MainForm : Form
             if (UserScopeSupport.SafePendingAction(pendingAction, elevated,
                 scope.SelectedIndex == 1))
             {
-                await RunRepairAsync(pendingAction == AllUsersWizardAction.ResetOffice);
+                await RunRepairAsync(pendingAction != AllUsersWizardAction.RepairWam,
+                    reinstall: pendingAction == AllUsersWizardAction.ReinstallTokenBroker);
                 if (IsDisposed || Disposing) return;
             }
             await CheckForUpdatesAsync();
@@ -639,7 +645,8 @@ internal sealed class MainForm : Form
 
         UpdateScopeExplanation();
         if (action != AllUsersWizardAction.SaveOnly)
-            await RunRepairAsync(action == AllUsersWizardAction.ResetOffice);
+            await RunRepairAsync(action != AllUsersWizardAction.RepairWam,
+                reinstall: action == AllUsersWizardAction.ReinstallTokenBroker);
         return true;
     }
 
@@ -736,14 +743,15 @@ internal sealed class MainForm : Form
             "שינוי שפת הממשק");
         repair.Text = UiStrings.T("repair");
         reset.Text = UiStrings.T("full");
+        reinstallTokenBroker.Text = UpdateUiText.T("Reinstall TokenBroker", "Переустановить TokenBroker", "התקן מחדש TokenBroker");
         repairExplanation.Text = UpdateUiText.T(
             "Check & Diagnose only checks sign-in health. Re-register WAM fixes broker registration without deleting Office sign-in caches.",
             "Диагностика проверяет авторизацию без изменений. Re-register WAM восстанавливает регистрацию без удаления кеша входа Office.",
             "האבחון בודק את מצב הכניסה ללא שינוי. רישום WAM מחדש אינו מוחק מטמוני כניסה של Office.");
         resetExplanation.Text = UpdateUiText.T(
-            "Last resort: Reset Office sign-in deletes saved identity caches and requires signing in again.",
-            "Крайняя мера: Reset Office sign-in удаляет кеш авторизации и потребует повторного входа.",
-            "מוצא אחרון: איפוס Office מוחק מטמוני זהות ומחייב כניסה מחדש.");
+            "Last resort: Reset Office sign-in or Reinstall TokenBroker. Both delete identity data and require sign-in again. Reinstall uses a cleanup-first sequence.",
+            "Крайняя мера: Reset Office sign-in или Reinstall TokenBroker. Оба удаляют данные входа и требуют повторной авторизации. Reinstall сначала очищает кеши.",
+            "מוצא אחרון: איפוס Office או התקנה מחדש של TokenBroker. שניהם מוחקים נתוני כניסה ומחייבים כניסה מחדש. התקנה מחדש מתחילה בניקוי.");
         diagnose.Text = UpdateUiText.T("Check & Diagnose", "Проверить и объяснить", "בדוק ואבחן");
         applyRecommendation.Text = UpdateUiText.T(
             "Re-register WAM (confirm first)", "Восстановить WAM (с подтверждением)",
@@ -779,7 +787,7 @@ internal sealed class MainForm : Form
                 ? Color.White : Color.FromArgb(221, 245, 230);
             modern.Invalidate();
         }
-        foreach (Control button in new Control[] { repair, reset, diagnose, diagnostics, updates, settings,
+        foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, diagnostics, updates, settings,
             applyRecommendation, signInWorks, signInFailed })
             button.AccessibleName = button.Text;
         UpdateScopeExplanation();
@@ -1174,7 +1182,7 @@ internal sealed class MainForm : Form
     private void SetBusy(bool isBusy)
     {
         busy = isBusy;
-        repair.Enabled = reset.Enabled = diagnose.Enabled = diagnostics.Enabled =
+        repair.Enabled = reset.Enabled = reinstallTokenBroker.Enabled = diagnose.Enabled = diagnostics.Enabled =
             updates.Enabled = settings.Enabled = taskStatusLink.Enabled =
             applyRecommendation.Enabled = entraReview.Enabled =
             signInWorks.Enabled = signInFailed.Enabled = !isBusy;
@@ -1210,14 +1218,16 @@ internal sealed class MainForm : Form
             "Диагностируется только учётная запись этой программы, а не все пользователи.",
             "רק החשבון שמפעיל את התוכנה נבדק.");
         repair.Visible = !everyone;
-        reset.Visible = !everyone;
+        reset.Visible = reinstallTokenBroker.Visible = !everyone;
         if (reset.Parent is not null) reset.Parent.Visible = !everyone;
         repairExplanation.Visible = !everyone;
         resetExplanation.Visible = !everyone;
         repair.Text = UiStrings.T("repair");
         reset.Text = UiStrings.T("full");
+        reinstallTokenBroker.Text = UpdateUiText.T("Reinstall TokenBroker", "Переустановить TokenBroker", "התקן מחדש TokenBroker");
         repair.AccessibleName = repair.Text;
         reset.AccessibleName = reset.Text;
+        reinstallTokenBroker.AccessibleName = reinstallTokenBroker.Text;
         allUsersSettingsSummary.Visible = everyone;
         allUsersSettingsSummary.Text = UpdateUiText.T(
             $"All users: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell (WAM only)" : "EXE")} · " +
@@ -1252,6 +1262,7 @@ internal sealed class MainForm : Form
                 "כל הפרופילים הקיימים במחשב זה")
             : desktopUser.Name;
         reset.AccessibleDescription = $"Full identity reset, target: {target}. {admin}";
+        reinstallTokenBroker.AccessibleDescription = $"TokenBroker reinstall after other repair fails, target: {target}. {admin}";
         repair.AccessibleDescription = $"Re-register WAM, target: {target}. {admin}";
     }
 
@@ -1264,9 +1275,10 @@ internal sealed class MainForm : Form
         !ShouldRecheckAfterRepair(false, true, false) &&
         !ShouldRecheckAfterRepair(false, false, true);
 
-    private async Task RunRepairAsync(bool full)
+    private async Task RunRepairAsync(bool full, bool reinstall = false)
     {
         if (busy) return;
+        if (reinstall && !full) throw new ArgumentException("Reinstall requires destructive repair confirmation.");
         var everyone = scope.SelectedIndex == 1;
         var selectedMode = everyone ? allUsersTaskMethod : ScheduledWorkerMode.Exe;
         var onlySchedule = everyone && allUsersScheduleOnly;
@@ -1295,7 +1307,8 @@ internal sealed class MainForm : Form
                 return;
             if (UserScopeSupport.TryElevateForAll(
                 selectedMode == ScheduledWorkerMode.PowerShell, onlySchedule,
-                full ? AllUsersWizardAction.ResetOffice : AllUsersWizardAction.RepairWam,
+                reinstall ? AllUsersWizardAction.ReinstallTokenBroker :
+                    full ? AllUsersWizardAction.ResetOffice : AllUsersWizardAction.RepairWam,
                 out var reason))
             {
                 Close(); // Only after Windows confirms the new process started.
@@ -1411,6 +1424,11 @@ internal sealed class MainForm : Form
                     "Запустить восстановление WAM у ВСЕХ пользователей с профилями на этом ПК? У активных пользователей могут закрыться приложения Office; у остальных — при следующем входе.",
                     "להריץ תיקון WAM לכל המשתמשים? ייתכן שיישומי Office ייסגרו.")
                 : target;
+            if (reinstall)
+                prompt += Environment.NewLine + Environment.NewLine + UpdateUiText.T(
+                    "Reinstall TokenBroker: clear Microsoft generic credentials and BrokerPlugin, IdentityCache and OneAuth caches, then register the system package. Close Office, both Outlook variants and Teams. This may sign you out of other Microsoft apps; no TPM or Entra device changes. Each worker acts only in its own Windows account.",
+                    "Reinstall TokenBroker: удалить Microsoft generic credentials и кеши BrokerPlugin, IdentityCache, OneAuth, затем зарегистрировать системный пакет. Закройте Office, оба Outlook и Teams. Возможен выход из других приложений Microsoft; без изменений TPM и регистрации Entra. Каждый worker работает только в своём аккаунте.",
+                    "התקנת TokenBroker מחדש: מחיקת אישורי Microsoft כלליים ומטמוני BrokerPlugin, IdentityCache ו-OneAuth ואז רישום החבילה. סגור Office, Outlook ו-Teams. ייתכן צורך בכניסה מחדש; ללא שינוי TPM או רישום Entra. כל עובד פועל בחשבון שלו.");
             if (everyone)
             {
                 prompt += Environment.NewLine + UpdateUiText.T(
@@ -1431,6 +1449,7 @@ internal sealed class MainForm : Form
                     "Selected desktop user: ", "Выбранный пользователь: ", "המשתמש שנבחר: ") + desktopUser.Name;
             var caption = !full && everyone
                 ? UpdateUiText.T("Confirm repair for all users", "Подтвердите восстановление всех пользователей", "אישור תיקון לכל המשתמשים")
+                : reinstall ? UpdateUiText.T("Confirm TokenBroker reinstall", "Подтвердите переустановку TokenBroker", "אשר התקנה מחדש של TokenBroker")
                 : UiStrings.T("confirmTitle");
             if (MessageBox.Show(this, prompt, caption, MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -1461,7 +1480,7 @@ internal sealed class MainForm : Form
         SetWamResultsVisible(false);
         statusBanner!.Visible = true;
         SetBusy(true);
-        var operationStep = full ? ActivityStep.OfficeReset :
+        var operationStep = reinstall ? ActivityStep.TokenBrokerReinstall : full ? ActivityStep.OfficeReset :
             everyone ? ActivityStep.UserTaskScheduling : ActivityStep.WamRegistration;
         activityJournal.Add(operationStep, ActivityOutcome.Started);
         ShowStatus(UiStrings.T("running"), UiGlyph.Working);
@@ -1469,9 +1488,14 @@ internal sealed class MainForm : Form
         {
             var result = await Task.Run(() =>
             {
-                if (!elevated) return full ? Repair.Run(quiet: true) == 0 ? "SUCCESS" : "FAILED" :
-                    Repair.ReRegister(quiet: true) == 0 ? "SUCCESS" : "FAILED";
-                return ScheduleAdminRepair(everyone, full, selectedMode, onlySchedule, reviewedProfiles);
+                if (!elevated)
+                {
+                    int exitCode = reinstall ? Repair.ReinstallTokenBroker(quiet: true) :
+                        full ? Repair.Run(quiet: true) : Repair.ReRegister(quiet: true);
+                    return (reinstall ? "TokenBroker reinstall: " : "") + (exitCode == 0 ? "SUCCESS" : "FAILED");
+                }
+                return ScheduleAdminRepair(everyone, reinstall ? "reinstall" : full ? "full" : "reregister",
+                    selectedMode, onlySchedule, reviewedProfiles);
             });
             detail.Text = result;
             technicalWasOpen = false;
@@ -1493,9 +1517,9 @@ internal sealed class MainForm : Form
                         "Не все задания восстановления подтверждены. Откройте технические подробности и проверьте состояние заданий перед повтором.",
                         "לא כל משימות התיקון אושרו. בדוק פרטים טכניים ומצב משימות לפני ניסיון נוסף.")
                     : UpdateUiText.T(
-                        "WAM re-registration failed. Open technical details and local repair logs.",
-                        "Регистрация WAM не удалась. Откройте технические подробности и локальные журналы.",
-                        "רישום WAM נכשל. בדוק פרטים טכניים ויומנים מקומיים.")
+                        "Identity repair did not complete successfully. Open technical details and local repair logs.",
+                        "Восстановление не завершилось успешно. Откройте технические подробности и локальные журналы.",
+                        "תיקון הזהות לא הושלם בהצלחה. בדוק פרטים טכניים ויומנים מקומיים.")
                 : elevated
                     ? UpdateUiText.T("Per-user tasks queued; check user logs for completion.",
                         "Задачи пользователей назначены. Проверяйте результат в их журналах.",
@@ -1546,7 +1570,7 @@ internal sealed class MainForm : Form
         return $"{ex.GetType().Name} (0x{ex.HResult:X8}): {message}";
     }
 
-    private static string ScheduleAdminRepair(bool everyone, bool full,
+    private static string ScheduleAdminRepair(bool everyone, string repairAction,
         ScheduledWorkerMode mode, bool onlySchedule,
         List<WindowsProfile>? reviewedProfiles = null)
     {
@@ -1587,7 +1611,7 @@ internal sealed class MainForm : Form
             try
             {
                 results.Add(Scheduling.QueueForSid(profile, onlineSids.Contains(profile.Sid),
-                    full ? "full" : "reregister", mode, onlySchedule));
+                    repairAction, mode, onlySchedule));
             }
             catch (Exception ex) { results.Add("FAILED to queue " + profile.Account + ": " + LocalRepairFailureDetail(ex)); }
         }

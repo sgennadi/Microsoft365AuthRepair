@@ -65,7 +65,7 @@ internal static class ScheduledWorkerMaintenance
                 $expectedPs1 = Join-Path $env:ProgramData 'Microsoft365AuthRepair\WamReregisterWorker.ps1'
                 $validExe = $false
                 if ($path -ieq $expectedExe -and
-                    $arguments -cmatch '^--worker ([a-f0-9]{32}) (S-1-5-21-(?:[0-9]+-){3}[0-9]+) (WAM_S_1_5_21_(?:[0-9]+_){3}[0-9]+_[a-f0-9]{8}) (reregister|full)$') {
+                    $arguments -cmatch '^--worker ([a-f0-9]{32}) (S-1-5-21-(?:[0-9]+-){3}[0-9]+) (WAM_S_1_5_21_(?:[0-9]+_){3}[0-9]+_[a-f0-9]{8}) (reregister|full|reinstall)$') {
                     $validExe = $matches[2] -ceq $principalSid -and
                         $matches[3] -ceq $name -and
                         $matches[1].Substring(0,8) -ceq $name.Substring($name.Length-8)
@@ -106,6 +106,7 @@ internal static class ScheduledWorkerMaintenance
                 $workerMode = if ($validPs1) { 'PowerShell' } else { 'EXE' }
                 $workerAction = if ($validPs1) { 'reregister' }
                     elseif ($arguments.EndsWith(' full')) { 'full' }
+                    elseif ($arguments.EndsWith(' reinstall')) { 'reinstall' }
                     else { 'reregister' }
                 $owned += [pscustomobject]@{
                     Name = $name; UserSid = $principalSid; Kind = $kind
@@ -173,7 +174,8 @@ internal static class ScheduledWorkerMaintenance
             if (name.Length < 30 || sid.Length < 15 ||
                 kind is not ("Pending" or "Running" or "Completed" or "Expired" or "Attention") ||
                 mode is not ("EXE" or "PowerShell") ||
-                action is not ("reregister" or "full"))
+                action is not ("reregister" or "full" or "reinstall") ||
+                (mode == "PowerShell" && action != "reregister"))
                 continue;
             results.Add(new ScheduledTaskRuntime(name, sid, kind, mode, action, code));
         }

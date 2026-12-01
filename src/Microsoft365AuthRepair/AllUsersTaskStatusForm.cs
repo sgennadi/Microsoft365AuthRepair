@@ -204,9 +204,12 @@ internal sealed class AllUsersTaskStatusForm : Form
             rows.Rows.Clear();
             foreach (var item in data)
             {
-                var action = item.Action == "full"
-                    ? UpdateUiText.T("Office sign-in reset", "Сброс входа Office", "איפוס כניסה")
-                    : UpdateUiText.T("WAM re-registration", "Восстановление WAM", "רישום WAM");
+                var action = item.Action switch
+                {
+                    "reinstall" => UpdateUiText.T("Reinstall TokenBroker", "Переустановить TokenBroker", "התקנה מחדש של TokenBroker"),
+                    "full" => UpdateUiText.T("Office sign-in reset", "Сброс входа Office", "איפוס כניסה"),
+                    _ => UpdateUiText.T("WAM re-registration", "Восстановление WAM", "רישום WAM")
+                };
                 var local = item.SubmittedUtc?.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
                     ?? UpdateUiText.T("Older task", "Старое задание", "משימה ישנה");
                 int index = rows.Rows.Add(item.User, action + " · " + item.Mode, local,

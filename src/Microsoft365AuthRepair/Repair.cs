@@ -68,6 +68,137 @@ internal static class Repair
         return log.ErrorCount == 0 ? 0 : 2;
     }
 
+    // Separate opt-in recovery: reproduce the cleanup-first sequence of the
+    // successful user report, without blindly traversing every C:\Users folder.
+    private static readonly string[] ReinstallCacheRelativePaths =
+    [
+        @"Packages\Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy",
+        @"Microsoft\IdentityCache",
+        @"Microsoft\OneAuth"
+    ];
+
+    internal static int ReinstallTokenBroker(bool quiet)
+    {
+        Identity.RequireInteractiveUser();
+        var sid = Identity.CurrentSid();
+        var session = Identity.SessionId();
+        var shells = Native.FindExplorerSessions();
+        if (shells.TryGetValue(session, out var owners) && owners.Count > 0 && !owners.Contains(sid))
+            throw new InvalidOperationException("Process account differs from the desktop owner.");
+        using var log = new RepairLog(quiet);
+        log.Warn("TOKENBROKER REINSTALL: Microsoft generic credentials and three identity caches will be removed for this user; sign-in will be required again.");
+        var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            "SystemApps", "Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy", "AppxManifest.xml");
+        var localRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        // Read-only prerequisites first. No registration before cleanup.
+        try
+        {
+            if (!File.Exists(manifest))
+                throw new FileNotFoundException("AAD BrokerPlugin system manifest was not found.");
+            var running = RepairPreflightProbe.DetectOfficeApps(session);
+            if (running.Item1)
+                throw new InvalidOperationException("Close Office, Outlook and Teams first: " + running.Item2);
+            foreach (var relative in ReinstallCacheRelativePaths)
+            {
+                var path = CheckedReinstallCachePath(localRoot, relative);
+                if (SafeDirectoryExists(path)) VerifyNoReparsePoint(path);
+            }
+            var capability = ExternalCommand.RunPowerShell(
+                "$ErrorActionPreference='Stop';$c=Get-Command Add-AppxPackage -ErrorAction Stop;" +
+                "if(-not $c.Parameters.ContainsKey('ForceApplicationShutdown')){throw 'Required AppX shutdown parameter unavailable.'};" +
+                "$null=Get-Command Get-AppxPackage -ErrorAction Stop;'REINSTALL_READY'", 20);
+            if (capability.ExitCode != 0 || !capability.StdOut.Split('\n',
+                StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Contains("REINSTALL_READY"))
+                throw new IOException("AppX capability check failed: " + capability.StdErr.Trim());
+        }
+        catch (Exception ex)
+        {
+            log.Error("Preflight failed; no identity cleanup was started: " + ex.Message);
+            return 2;
+        }
+
+        try { log.Ok($"Microsoft generic credentials removed: {Native.DeleteOfficeGenericCredentials(microsoftOnly: true)}"); }
+        catch (Exception ex) { log.Error("Credential Manager: " + ex.Message); }
+        foreach (var key in RegistryKeys)
+        {
+            try { DeleteRegistryKey(key, log); }
+            catch (Exception ex) { log.Error($"Registry {key}: {ex.Message}"); }
+        }
+        foreach (var relative in ReinstallCacheRelativePaths)
+        {
+            try
+            {
+                var path = CheckedReinstallCachePath(localRoot, relative);
+                if (!SafeDirectoryExists(path)) { log.Info("Cache not present: " + relative); continue; }
+                VerifyNoReparsePoint(path);
+                Directory.Delete(path, recursive: true);
+                if (SafeDirectoryExists(path)) throw new IOException("Cache still exists or was recreated by Windows.");
+                log.Ok("Deleted cache: " + relative);
+            }
+            catch (Exception ex) { log.Error($"Cache {relative}: {ex.Message}"); }
+        }
+        // Recover even after a partial cleanup, but retain a failed result if
+        // ANY stage failed. The system AppX package itself is not uninstalled.
+        try
+        {
+            RegisterAppx(manifest, reinstall: true);
+            log.Ok("AAD BrokerPlugin registration and package status verified.");
+        }
+        catch (Exception ex) { log.Error("Final TokenBroker registration: " + ex.Message); }
+        PrintJoinSummary(log);
+        log.Info($"Completed. Errors={log.ErrorCount}; warnings={log.WarningCount}. Log={log.PathName}");
+        log.Info("Open Word or the affected Outlook app and complete a fresh interactive sign-in. Registration is not proof of successful Microsoft 365 sign-in.");
+        return log.ErrorCount == 0 ? 0 : 2;
+    }
+
+    private static bool SafeDirectoryExists(string path, bool mustExist = false)
+    {
+        try
+        {
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.Directory) == 0 ||
+                (attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Refusing non-directory or redirected cache path: " + path);
+            return true;
+        }
+        catch (FileNotFoundException) when (!mustExist) { return false; }
+        catch (DirectoryNotFoundException) when (!mustExist) { return false; }
+    }
+
+    private static string CheckedReinstallCachePath(string localRoot, string relative)
+    {
+        if (!Path.IsPathFullyQualified(localRoot) ||
+            !ReinstallCacheRelativePaths.Contains(relative, StringComparer.Ordinal))
+            throw new IOException("Invalid LocalAppData root or cache path.");
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(localRoot));
+        var target = Path.GetFullPath(Path.Combine(root, relative));
+        if (!target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Unsafe cache path outside LocalAppData.");
+        SafeDirectoryExists(root, mustExist: true);
+        var cursor = root;
+        // Refuse redirected ancestors (including Packages and Microsoft).
+        foreach (var segment in relative.Split('\\'))
+        {
+            cursor = Path.Combine(cursor, segment);
+            if (!SafeDirectoryExists(cursor)) break;
+        }
+        return target;
+    }
+
+    internal static bool TokenBrokerReinstallSelfTest()
+    {
+        var script = AppxRegistrationScript("C:\\Windows\\SystemApps\\AppxManifest.xml", reinstall: true);
+        return ReinstallCacheRelativePaths.SequenceEqual(CacheRelativePaths.Take(3)) &&
+            RegistryKeys.Length == 2 &&
+            script.Contains("$a.ForceApplicationShutdown=$true", StringComparison.Ordinal) &&
+            !script.Contains("ForceTargetApplicationShutdown", StringComparison.Ordinal) &&
+            script.Contains("Get-AppxPackage", StringComparison.Ordinal) &&
+            script.Contains("$p.Status", StringComparison.Ordinal) &&
+            Native.CredentialSelectionSelfTest() &&
+            Scheduling.IsSupportedAction("reinstall", ScheduledWorkerMode.Exe) &&
+            !Scheduling.IsSupportedAction("reinstall", ScheduledWorkerMode.PowerShell);
+    }
+
     internal static int ReRegister(bool quiet)
     {
         Identity.RequireInteractiveUser();
@@ -133,19 +264,27 @@ internal static class Repair
         return output.ToString();
     }
 
-    private static void RegisterAppx(string manifest)
+    private static string AppxRegistrationScript(string manifest, bool reinstall)
     {
         // Only AppX registration uses the Windows PowerShell AppX cmdlet. All cleanup logic is native .NET.
         var escaped = manifest.Replace("'", "''", StringComparison.Ordinal);
-        var script = "$ErrorActionPreference='Stop';" +
+        var shutdown = reinstall
+            ? "if($c.Parameters.ContainsKey('ForceApplicationShutdown')){$a.ForceApplicationShutdown=$true}else{throw 'Required AppX shutdown parameter unavailable.'};"
+            : "if($c.Parameters.ContainsKey('ForceTargetApplicationShutdown')){$a.ForceTargetApplicationShutdown=$true}" +
+                "elseif($c.Parameters.ContainsKey('ForceApplicationShutdown')){$a.ForceApplicationShutdown=$true};";
+        return "$ErrorActionPreference='Stop';" +
             "$c=Get-Command Add-AppxPackage -ErrorAction Stop;" +
             "$a=@{ Path='" + escaped + "'; Register=$true; DisableDevelopmentMode=$true; ErrorAction='Stop' };" +
-            "if($c.Parameters.ContainsKey('ForceTargetApplicationShutdown')){$a.ForceTargetApplicationShutdown=$true}" +
-            "elseif($c.Parameters.ContainsKey('ForceApplicationShutdown')){$a.ForceApplicationShutdown=$true};" +
-            "Add-AppxPackage @a | Out-Null;" +
+            shutdown + "Add-AppxPackage @a | Out-Null;" +
             "$p=Get-AppxPackage -Name Microsoft.AAD.BrokerPlugin -ErrorAction Stop;" +
-            "if(-not $p){throw 'WAM registration could not be verified.'}";
-        var result = ExternalCommand.RunPowerShell(script, 180);
+            (reinstall ? "$p=$p | Sort-Object Version -Descending | Select-Object -First 1;" : "") +
+            "if(-not $p){throw 'WAM registration could not be verified.'};" +
+            (reinstall ? "if([string]$p.Status -ne 'Ok'){throw 'BrokerPlugin package status not verified as Ok.'};" : "");
+    }
+
+    private static void RegisterAppx(string manifest, bool reinstall = false)
+    {
+        var result = ExternalCommand.RunPowerShell(AppxRegistrationScript(manifest, reinstall), 180);
         if (result.ExitCode != 0) throw new IOException($"Add-AppxPackage failed: {result.StdErr.Trim()} {result.StdOut.Trim()}");
     }
 
@@ -154,7 +293,9 @@ internal static class Repair
         var lastSlash = path.LastIndexOf('\\');
         if (lastSlash < 0) throw new ArgumentException("Invalid registry key path.");
         using var parent = Registry.CurrentUser.OpenSubKey(path[..lastSlash], writable: true);
-        if (parent is null || parent.OpenSubKey(path[(lastSlash + 1)..]) is null) return;
+        if (parent is null) return;
+        using (var child = parent.OpenSubKey(path[(lastSlash + 1)..]))
+            if (child is null) return;
         parent.DeleteSubKeyTree(path[(lastSlash + 1)..], throwOnMissingSubKey: false);
         log.Ok($"Deleted HKCU: {path}");
     }

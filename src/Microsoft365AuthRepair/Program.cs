@@ -101,6 +101,7 @@ internal static class Program
                     ("Office report evidence privacy", OfficeDiagnosticEvidence.SelfTest),
                     ("Volume licensing UI", OfficeVolumeLicenseForm.SelfTest),
                     ("WAM health analysis", WamHealthAnalysis.SelfTest),
+                    ("TokenBroker reinstall plan and safety guards", Repair.TokenBrokerReinstallSelfTest),
                     ("Bounded read-only scan", ReadOnlyDiagnosticScan.SelfTest),
                     ("Isolated provider security and timeout rules", IsolatedDeviceProbe.SelfTest),
                     ("Secure Boot and virtual-guest classification", PlatformSecurityProbe.SelfTest),
@@ -163,13 +164,14 @@ internal static class Program
                 ? args.Skip(1).ToArray() : [];
             bool hasWamReview = allOptions.Contains("--review-wam", StringComparer.Ordinal);
             bool hasResetReview = allOptions.Contains("--review-reset", StringComparer.Ordinal);
+            bool hasReinstallReview = allOptions.Contains("--review-tokenbroker", StringComparer.Ordinal);
             bool adminAll = args.Length >= 1 && args[0] == "--all-users"
                 && allOptions.Length <= 3
                 && allOptions.All(x => x is "--powershell-tasks" or "--schedule-only"
-                    or "--review-wam" or "--review-reset")
+                    or "--review-wam" or "--review-reset" or "--review-tokenbroker")
                 && allOptions.Distinct(StringComparer.Ordinal).Count() == allOptions.Length
-                && !(hasWamReview && hasResetReview)
-                && !(hasResetReview && allOptions.Contains("--powershell-tasks", StringComparer.Ordinal));
+                && new[] { hasWamReview, hasResetReview, hasReinstallReview }.Count(x => x) <= 1
+                && !((hasResetReview || hasReinstallReview) && allOptions.Contains("--powershell-tasks", StringComparer.Ordinal));
             bool usePsTask = adminAll && allOptions.Contains("--powershell-tasks", StringComparer.Ordinal);
             bool onlySchedule = adminAll && allOptions.Contains("--schedule-only", StringComparer.Ordinal);
             bool privilegedUpdate = args.Length == 1 && args[0] is
@@ -189,7 +191,8 @@ internal static class Program
                     usePowerShellTasks: usePsTask,
                     scheduleOnlyAtLogon: onlySchedule,
                     pendingAction: adminAll && Identity.IsElevated()
-                        ? hasResetReview ? AllUsersWizardAction.ResetOffice
+                        ? hasReinstallReview ? AllUsersWizardAction.ReinstallTokenBroker
+                          : hasResetReview ? AllUsersWizardAction.ResetOffice
                           : hasWamReview ? AllUsersWizardAction.RepairWam
                           : AllUsersWizardAction.SaveOnly
                         : AllUsersWizardAction.SaveOnly));

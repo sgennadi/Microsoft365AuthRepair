@@ -5,7 +5,7 @@ namespace Microsoft365AuthRepair;
 
 // Three short steps: how, when, and what to do after finishing.
 // The wizard only returns options. MainForm owns UAC and explicit confirmation.
-internal enum AllUsersWizardAction { SaveOnly, RepairWam, ResetOffice }
+internal enum AllUsersWizardAction { SaveOnly, RepairWam, ResetOffice, ReinstallTokenBroker }
 
 internal sealed class AllUsersWizard : Form
 {
@@ -47,6 +47,11 @@ internal sealed class AllUsersWizard : Form
     private readonly RadioButton resetOffice = new()
     {
         AutoSize = true, AccessibleName = "Continue to Office sign-in reset confirmation",
+        Margin = new Padding(0, 10, 0, 3)
+    };
+    private readonly RadioButton reinstallTokenBroker = new()
+    {
+        AutoSize = true, AccessibleName = "Continue to TokenBroker reinstall confirmation",
         Margin = new Padding(0, 10, 0, 3)
     };
     private readonly Label heading = UiTheme.Caption(string.Empty, heading: true);
@@ -100,6 +105,7 @@ internal sealed class AllUsersWizard : Form
         powershell.Checked ? ScheduledWorkerMode.PowerShell : ScheduledWorkerMode.Exe;
     internal bool ScheduleOnly => nextSignIn.Checked;
     internal AllUsersWizardAction SelectedAction =>
+        reinstallTokenBroker.Enabled && reinstallTokenBroker.Checked ? AllUsersWizardAction.ReinstallTokenBroker :
         resetOffice.Enabled && resetOffice.Checked ? AllUsersWizardAction.ResetOffice :
         repairWam.Checked ? AllUsersWizardAction.RepairWam : AllUsersWizardAction.SaveOnly;
     internal int CurrentStep => step;
@@ -147,9 +153,9 @@ internal sealed class AllUsersWizard : Form
 
         Add(methodPage, exe);
         Add(methodPage, Caption(UpdateUiText.T(
-            "Supports Re-register WAM and Reset Office sign-in. Uses a protected EXE worker with each user's own Windows session.",
-            "Поддерживает Re-register WAM и Reset Office sign-in. Защищённый EXE выполняется в сеансе самого пользователя.",
-            "תומך ברישום WAM מחדש ובאיפוס Office. תוכנית EXE מוגנת רצה בהפעלה של כל משתמש.")));
+            "Supports Re-register WAM, Reset Office sign-in and Reinstall TokenBroker. Uses a protected EXE worker with each user's own Windows session.",
+            "Поддерживает Re-register WAM, Reset Office sign-in и Reinstall TokenBroker. Защищённый EXE выполняется в сеансе самого пользователя.",
+            "תומך ברישום WAM מחדש, איפוס Office והתקנה מחדש של TokenBroker. תוכנית EXE מוגנת רצה בהפעלה של כל משתמש.")));
         Add(methodPage, powershell);
         Add(methodPage, Caption(UpdateUiText.T(
             "Re-register WAM only. Requires PowerShell/AppX to be allowed by policy. Cannot perform full Office sign-in reset.",
@@ -191,6 +197,14 @@ internal sealed class AllUsersWizard : Form
             "Крайняя мера: удаляет кеши входа Office/WAM, требует повторного входа, только EXE. Перед запуском появится предупреждение.",
             "מוצא אחרון: מחיקת מטמון Office/WAM וכניסה מחדש; EXE בלבד. נדרשת אזהרה נוספת.")));
 
+        reinstallTokenBroker.Text = UpdateUiText.T("Continue to Reinstall TokenBroker",
+            "Перейти к переустановке TokenBroker", "המשך להתקנה מחדש של TokenBroker");
+        Add(actionPage, reinstallTokenBroker);
+        Add(actionPage, Caption(UpdateUiText.T(
+            "Alternative after other repairs fail: remove Microsoft generic credentials and three identity caches, then re-register the broker. Existing users only, EXE, separate consent and new sign-in required.",
+            "Альтернатива, если другие способы не помогли: удалить Microsoft generic credentials и три кеша, затем зарегистрировать Broker. Только существующие пользователи, EXE, отдельное подтверждение и повторный вход.",
+            "חלופה כאשר תיקונים אחרים נכשלו: מחיקת אישורי Microsoft כלליים ושלושה מטמונים, ואז רישום Broker. משתמשים קיימים, EXE, אישור נפרד וכניסה מחדש.")));
+
         taskStatusLink.Text = UpdateUiText.T(
             "View recent task statuses (read-only)",
             "Последние задания и их состояние (только просмотр)",
@@ -229,7 +243,7 @@ internal sealed class AllUsersWizard : Form
         runNow.Checked = !initialScheduleOnly;
         nextSignIn.Checked = initialScheduleOnly;
         saveOnly.Checked = true; // Destructive choices must never be preselected.
-        resetOffice.Enabled = exe.Checked;
+        resetOffice.Enabled = reinstallTokenBroker.Enabled = exe.Checked;
         viewport.Controls.Add(methodPage);
         viewport.Controls.Add(timingPage);
         viewport.Controls.Add(actionPage);
@@ -285,6 +299,7 @@ internal sealed class AllUsersWizard : Form
         saveOnly.CheckedChanged += (_, _) => RefreshSummary();
         repairWam.CheckedChanged += (_, _) => RefreshSummary();
         resetOffice.CheckedChanged += (_, _) => RefreshSummary();
+        reinstallTokenBroker.CheckedChanged += (_, _) => RefreshSummary();
         maintenanceLink.LinkClicked += async (_, _) => await InspectMaintenanceAsync();
         taskStatusLink.LinkClicked += (_, _) =>
         {
@@ -442,8 +457,8 @@ internal sealed class AllUsersWizard : Form
 
     private void SyncMethodAndAction()
     {
-        resetOffice.Enabled = exe.Checked;
-        if (!exe.Checked && resetOffice.Checked)
+        resetOffice.Enabled = reinstallTokenBroker.Enabled = exe.Checked;
+        if (!exe.Checked && (resetOffice.Checked || reinstallTokenBroker.Checked))
             saveOnly.Checked = true;
         RefreshSummary();
     }
@@ -455,18 +470,21 @@ internal sealed class AllUsersWizard : Form
         {
             AllUsersWizardAction.RepairWam => "WAM registration",
             AllUsersWizardAction.ResetOffice => "Office sign-in reset",
+            AllUsersWizardAction.ReinstallTokenBroker => "TokenBroker reinstall",
             _ => "no action"
         };
         var actionRu = action switch
         {
             AllUsersWizardAction.RepairWam => "регистрация WAM",
             AllUsersWizardAction.ResetOffice => "сброс входа Office",
+            AllUsersWizardAction.ReinstallTokenBroker => "переустановка TokenBroker",
             _ => "без действий"
         };
         var actionHe = action switch
         {
             AllUsersWizardAction.RepairWam => "רישום WAM",
             AllUsersWizardAction.ResetOffice => "איפוס כניסת Office",
+            AllUsersWizardAction.ReinstallTokenBroker => "התקנה מחדש של TokenBroker",
             _ => "ללא פעולה"
         };
         summary.Text = UpdateUiText.T(
@@ -523,7 +541,8 @@ internal sealed class AllUsersWizard : Form
             UpdateStep();
             return;
         }
-        if (SelectedAction == AllUsersWizardAction.ResetOffice && TaskMethod != ScheduledWorkerMode.Exe)
+        if (SelectedAction is (AllUsersWizardAction.ResetOffice or AllUsersWizardAction.ReinstallTokenBroker) &&
+            TaskMethod != ScheduledWorkerMode.Exe)
             return;
         DialogResult = DialogResult.OK;
         Close();
@@ -544,9 +563,13 @@ internal sealed class AllUsersWizard : Form
         wizard.resetOffice.Checked = true;
         if (wizard.SelectedAction != AllUsersWizardAction.ResetOffice)
             return false;
+        wizard.reinstallTokenBroker.Checked = true;
+        if (wizard.SelectedAction != AllUsersWizardAction.ReinstallTokenBroker)
+            return false;
         wizard.powershell.Checked = true;
         wizard.nextSignIn.Checked = true;
-        if (wizard.resetOffice.Enabled || wizard.SelectedAction != AllUsersWizardAction.SaveOnly)
+        if (wizard.resetOffice.Enabled || wizard.reinstallTokenBroker.Enabled ||
+            wizard.SelectedAction != AllUsersWizardAction.SaveOnly)
             return false;
         wizard.repairWam.Checked = true;
         return wizard.TaskMethod == ScheduledWorkerMode.PowerShell &&

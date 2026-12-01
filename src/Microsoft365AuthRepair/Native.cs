@@ -71,7 +71,27 @@ internal static class Native
         "microsoft", "office", "adal", "oneauth", "msoid", "sso_pop", "tokenbroker"
     ];
 
-    internal static int DeleteOfficeGenericCredentials()
+    // Compatibility mode matches Microsoft target names as in the reported
+    // working script, while keeping generic-only and RDP/domain safeguards.
+    private static bool ShouldDeleteCredential(uint type, string? target, bool microsoftOnly)
+    {
+        if (type != CredentialGeneric || string.IsNullOrWhiteSpace(target)) return false;
+        if (target.StartsWith("TERMSRV/", StringComparison.OrdinalIgnoreCase) ||
+            target.StartsWith("TERMSRV\\", StringComparison.OrdinalIgnoreCase) ||
+            target.StartsWith("Domain:target=", StringComparison.OrdinalIgnoreCase)) return false;
+        return microsoftOnly ? target.Contains("microsoft", StringComparison.OrdinalIgnoreCase) :
+            CredentialParts.Any(part => target.Contains(part, StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool CredentialSelectionSelfTest() =>
+        ShouldDeleteCredential(CredentialGeneric, "MicrosoftOffice16_Data", true) &&
+        !ShouldDeleteCredential(CredentialGeneric, "office-only", true) &&
+        ShouldDeleteCredential(CredentialGeneric, "office-only", false) &&
+        !ShouldDeleteCredential(2, "MicrosoftOffice16_Data", true) &&
+        !ShouldDeleteCredential(CredentialGeneric, "TERMSRV/microsoft-host", true) &&
+        !ShouldDeleteCredential(CredentialGeneric, "Domain:target=microsoft-host", true);
+
+    internal static int DeleteOfficeGenericCredentials(bool microsoftOnly = false)
     {
         if (!CredEnumerate(null, 0, out var count, out var list))
         {
@@ -89,12 +109,7 @@ internal static class Native
                 var credential = Marshal.PtrToStructure<Credential>(address);
                 if (credential.Type != CredentialGeneric || credential.TargetName == 0) continue;
                 var target = Marshal.PtrToStringUni(credential.TargetName);
-                if (string.IsNullOrWhiteSpace(target)) continue;
-                // Do not touch domain, Windows sign-in, or RDP/TERMSRV credentials.
-                if (target.StartsWith("TERMSRV/", StringComparison.OrdinalIgnoreCase) ||
-                    target.StartsWith("TERMSRV\\", StringComparison.OrdinalIgnoreCase) ||
-                    target.StartsWith("Domain:target=", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!CredentialParts.Any(part => target.Contains(part, StringComparison.OrdinalIgnoreCase))) continue;
+                if (!ShouldDeleteCredential(credential.Type, target, microsoftOnly)) continue;
                 if (CredDelete(target, credential.Type, 0)) removed++;
                 else failed++;
             }

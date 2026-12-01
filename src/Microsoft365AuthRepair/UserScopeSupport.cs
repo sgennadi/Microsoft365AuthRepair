@@ -71,6 +71,8 @@ internal static class UserScopeSupport
                 psi.ArgumentList.Add("--review-wam");
             else if (action == AllUsersWizardAction.ResetOffice)
                 psi.ArgumentList.Add("--review-reset");
+            else if (action == AllUsersWizardAction.ReinstallTokenBroker)
+                psi.ArgumentList.Add("--review-tokenbroker");
             using var p = Process.Start(psi) ??
                 throw new InvalidOperationException("Windows did not open the administrator window.");
             return true;
@@ -89,7 +91,7 @@ internal static class UserScopeSupport
 
     internal static bool SafePendingAction(AllUsersWizardAction action, bool elevated,
         bool allUsers) => elevated && allUsers &&
-        action is AllUsersWizardAction.RepairWam or AllUsersWizardAction.ResetOffice;
+        action is AllUsersWizardAction.RepairWam or AllUsersWizardAction.ResetOffice or AllUsersWizardAction.ReinstallTokenBroker;
 
     internal static bool SelfTest() =>
         RequiresUac(true, false) && !RequiresUac(false, false) &&
@@ -99,6 +101,9 @@ internal static class UserScopeSupport
         CanRunCurrent(true, new DesktopUser("DOMAIN\\someone", "S-1-5-21-1-2-3-4", true)) &&
         SafePendingAction(AllUsersWizardAction.RepairWam, true, true) &&
         SafePendingAction(AllUsersWizardAction.ResetOffice, true, true) &&
+        SafePendingAction(AllUsersWizardAction.ReinstallTokenBroker, true, true) &&
+        !SafePendingAction(AllUsersWizardAction.ReinstallTokenBroker, false, true) &&
+        !SafePendingAction(AllUsersWizardAction.ReinstallTokenBroker, true, false) &&
         !SafePendingAction(AllUsersWizardAction.RepairWam, false, true) &&
         !SafePendingAction(AllUsersWizardAction.SaveOnly, true, true) &&
         !SafePendingAction(AllUsersWizardAction.ResetOffice, true, false);

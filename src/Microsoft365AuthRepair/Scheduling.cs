@@ -111,14 +111,16 @@ internal static class Scheduling
         TaskRunHistory.ProtectRootIfPresent();
     }
 
+    internal static bool IsSupportedAction(string action, ScheduledWorkerMode mode) =>
+        Enum.IsDefined(mode) && (action == "reregister" ||
+            mode == ScheduledWorkerMode.Exe && action is ("full" or "reinstall"));
+
     internal static string QueueForSid(WindowsProfile profile, bool userOnline, string repairAction,
         ScheduledWorkerMode mode = ScheduledWorkerMode.Exe, bool scheduleOnly = false)
     {
         if (!SidPattern.IsMatch(profile.Sid)) throw new ArgumentException("Invalid profile SID.");
-        if (repairAction is not ("reregister" or "full")) throw new ArgumentException("Invalid repair action.");
-        if (!Enum.IsDefined(mode)) throw new ArgumentException("Invalid scheduled worker mode.");
-        if (repairAction == "full" && mode == ScheduledWorkerMode.PowerShell)
-            throw new NotSupportedException("PowerShell only supports non-destructive WAM re-registration. Use EXE for full reset.");
+        if (!IsSupportedAction(repairAction, mode))
+            throw new NotSupportedException("Unsupported repair action or engine. PowerShell supports only WAM re-registration.");
         var runId = Guid.NewGuid().ToString("N");
         var taskName = "WAM_" + profile.Sid.Replace('-', '_') + "_" + runId[..8];
         var targetExe = mode == ScheduledWorkerMode.PowerShell ? ExternalCommand.PowerShellPath() : SharedExe;
@@ -232,7 +234,7 @@ internal static class Scheduling
     internal static int Worker(string runId, string expectedSid, string taskName, string repairAction)
     {
         Identity.RequireInteractiveUser();
-        if (!Regex.IsMatch(runId, "^[a-f0-9]{32}$") || !SidPattern.IsMatch(expectedSid) || repairAction is not ("reregister" or "full"))
+        if (!Regex.IsMatch(runId, "^[a-f0-9]{32}$") || !SidPattern.IsMatch(expectedSid) || !IsSupportedAction(repairAction, ScheduledWorkerMode.Exe))
             throw new ArgumentException("Invalid worker arguments.");
         var expectedName = "WAM_" + expectedSid.Replace('-', '_') + "_" + runId[..8];
         if (!string.Equals(taskName, expectedName, StringComparison.Ordinal))
@@ -261,7 +263,12 @@ internal static class Scheduling
         var failed = System.IO.Path.Combine(doneDir, runId + ".failed");
         try
         {
-            exitCode = repairAction == "full" ? Repair.Run(quiet: true) : Repair.ReRegister(quiet: true);
+            exitCode = repairAction switch
+            {
+                "reinstall" => Repair.ReinstallTokenBroker(quiet: true),
+                "full" => Repair.Run(quiet: true),
+                _ => Repair.ReRegister(quiet: true)
+            };
             if (exitCode == 0)
                 File.WriteAllText(complete, DateTimeOffset.UtcNow.ToString("O"));
             return exitCode;
