@@ -14,7 +14,6 @@ internal enum WindowsJoinKind
 internal sealed record WindowsJoinEvidence(WindowsJoinKind Kind, string AzureAdJoined,
     string DomainJoined, string EnterpriseJoined, string WorkplaceJoined, string WamAuthority)
 {
-    internal bool NoEntraRegistration => Kind is WindowsJoinKind.Workgroup or WindowsJoinKind.ActiveDirectory;
     internal bool NoEntraDeviceJoin => Kind is WindowsJoinKind.Workgroup or WindowsJoinKind.ActiveDirectory
         or WindowsJoinKind.EntraRegistered or WindowsJoinKind.ActiveDirectoryAndEntraRegistered
         or WindowsJoinKind.OnPremisesDrs;
@@ -84,14 +83,20 @@ internal sealed record WindowsJoinEvidence(WindowsJoinKind Kind, string AzureAdJ
             text.AppendLine(key + ": " + Flag(ReadField(raw, key)));
         text.AppendLine("WamDefaultAuthority: " + Authority(ReadField(raw, "WamDefaultAuthority")));
         var auth = ReadField(raw, "DeviceAuthStatus");
+        // FAILED. ERROR means the network/system-context test could not
+        // run, not a disabled/deleted Entra device. Classify only the
+        // documented affirmative results and exact legacy FAILED state.
         text.AppendLine("DeviceAuthStatus: " + (auth == "SUCCESS" ? "SUCCESS" :
-            auth == "FAILED" || auth.StartsWith("FAILED ", StringComparison.Ordinal) ||
-            auth.StartsWith("FAILED.", StringComparison.Ordinal) || auth.StartsWith("FAILED(", StringComparison.Ordinal)
+            auth == "FAILED" ||
+            auth.StartsWith("FAILED. DEVICE IS EITHER DISABLED OR DELETED", StringComparison.Ordinal)
                 ? "FAILED" : "UNKNOWN"));
         var keySign = ReadField(raw, "KeySignTest");
         text.AppendLine("KeySignTest: " + (keySign is "PASSED" or "FAILED" ? keySign : "UNKNOWN"));
+        // Prior PRT attempts on a shared PC can belong to another user.
+        // Preserve only an advisory category; do not promote it to a
+        // current-device trust failure or an affected-user error code.
         if (raw.Contains("AADSTS50155", StringComparison.OrdinalIgnoreCase))
-            text.AppendLine("WARNING: AADSTS50155 - Entra device authentication rejected. WAM reset cannot repair Entra device registration.");
+            text.AppendLine("PrtHistory: DEVICE_AUTH_REJECTION_UNSCOPED");
         return text.ToString();
     }
 
@@ -106,7 +111,7 @@ internal sealed record WindowsJoinEvidence(WindowsJoinKind Kind, string AzureAdJ
         string missing = baseReport.Replace("WorkplaceJoined: NO\n", "");
         string conflicting = baseReport + "WorkplaceJoined: YES\n";
         string filtered = FilterDsregStatus(baseReport + "TenantId: PRIVATE\n" +
-            "AzureAdPrtAuthority: https://login.example.test/private\nDeviceAuthStatus: FAILED. Device private\n");
+            "AzureAdPrtAuthority: https://login.example.test/private\nDeviceAuthStatus: FAILED. Device is either disabled or deleted private\n");
         WamSignalState Prt(string report, bool own = true) =>
             WamHealthAnalysis.Evaluate(report, own).Signals.Single(s => s.Key == "AzureAdPrt").State;
         return FromReport(baseReport, true).Kind == WindowsJoinKind.Workgroup &&
@@ -122,7 +127,7 @@ internal sealed record WindowsJoinEvidence(WindowsJoinKind Kind, string AzureAdJ
             FromReport(baseReport, false).Kind == WindowsJoinKind.Unknown &&
             FromReport(baseReport, false).WamAuthority == "UNKNOWN" &&
             Prt(baseReport) == WamSignalState.Neutral && Prt(ad) == WamSignalState.Neutral &&
-            Prt(registered) == WamSignalState.Attention && Prt(hybrid) == WamSignalState.Attention &&
+            Prt(registered) == WamSignalState.Neutral && Prt(hybrid) == WamSignalState.Attention &&
             Prt(missing) == WamSignalState.Attention && Prt(baseReport, false) == WamSignalState.Attention &&
             WamHealthAnalysis.Evaluate(baseReport, true).Level == WamHealthLevel.Healthy &&
             WamHealthAnalysis.Evaluate(baseReport + "AADSTS50155\n", true).Level == WamHealthLevel.AttentionRequired &&
@@ -134,6 +139,10 @@ internal sealed record WindowsJoinEvidence(WindowsJoinKind Kind, string AzureAdJ
             ReadField("AzureAdPrt:\nWamDefaultSet: YES", "AzureAdPrt") == "UNKNOWN" &&
             ReadField("AzureAdPrt: NO\nAzureAdPrt: YES", "AzureAdPrt") == "UNKNOWN" &&
             filtered.Contains("DeviceAuthStatus: FAILED", StringComparison.Ordinal) &&
+            FilterDsregStatus("DeviceAuthStatus: FAILED. ERROR\n").Contains("DeviceAuthStatus: UNKNOWN", StringComparison.Ordinal) &&
+            FilterDsregStatus("DeviceAuthStatus: FAILED. arbitrary text\n").Contains("DeviceAuthStatus: UNKNOWN", StringComparison.Ordinal) &&
+            FilterDsregStatus("Server Error Description: AADSTS50155\n").Contains("PrtHistory: DEVICE_AUTH_REJECTION_UNSCOPED", StringComparison.Ordinal) &&
+            !FilterDsregStatus("Server Error Description: AADSTS50155\n").Contains("AADSTS50155", StringComparison.Ordinal) &&
             !filtered.Contains("PRIVATE", StringComparison.OrdinalIgnoreCase) &&
             !filtered.Contains("example.test", StringComparison.OrdinalIgnoreCase);
     }

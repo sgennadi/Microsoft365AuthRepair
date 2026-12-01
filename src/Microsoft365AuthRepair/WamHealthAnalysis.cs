@@ -39,7 +39,10 @@ internal static class WamHealthAnalysis
         var prt = ReadValue(raw, "AzureAdPrt");
         var wam = ReadValue(raw, "WamDefaultSet");
         var join = WindowsJoinEvidence.FromReport(raw, currentDesktopContext);
-        var prtOptional = join.NoEntraRegistration;
+        // Microsoft documents that the dsregcmd SSO section may be
+        // ignored for Entra-registered devices. It is not an independent
+        // proof of their WAM token or actual app sign-in state.
+        var prtOptional = join.NoEntraDeviceJoin;
         var deviceAuthOptional = join.NoEntraDeviceJoin;
         var outlook = currentDesktopContext ? ReadValue(raw, "NewOutlook") : "UNKNOWN";
         var outlookStatus = currentDesktopContext ? ReadValue(raw, "NewOutlookPackageStatus") : "UNKNOWN";
@@ -113,6 +116,12 @@ internal static class WamHealthAnalysis
                 "פנה לתמיכה לבדיקת רישום המכשיר ב-Entra ואימות המכשיר. אל תאפס Office כצעד ראשון."));
         }
 
+        if (ReadValue(raw, "PrtHistory") == "DEVICE_AUTH_REJECTION_UNSCOPED")
+            findings.Add(T(
+                "A prior PRT attempt recorded AADSTS50155. On a shared device it may belong to another user; review the affected user's actual sign-in and current device-auth status.",
+                "В предыдущей попытке получения PRT зафиксирован AADSTS50155. На общем ПК это может быть другой пользователь; проверьте фактический вход нужного пользователя и текущий статус устройства.",
+                "בניסיון PRT קודם נרשם AADSTS50155. במכשיר משותף ייתכן שמדובר במשתמש אחר; בדוק את הכניסה הרלוונטית ואת מצב אימות המכשיר הנוכחי."));
+
         if (brokerMissing)
         {
             findings.Add(T(
@@ -151,9 +160,9 @@ internal static class WamHealthAnalysis
         if (prt == "NO" && prtOptional)
         {
             findings.Add(T(
-                "No Entra PRT is present, and no Entra join or work-account registration was detected for this session. This is not by itself a fault.",
-                "Entra PRT отсутствует; для этого сеанса не обнаружено Entra Join или регистрации рабочей учётной записи. Само по себе это не неисправность.",
-                "אין PRT של Entra ולא זוהה צירוף או רישום חשבון עבודה בהפעלה זו. אין זו תקלה כשלעצמה."));
+                "No Entra PRT is present on a session without Entra device join. This dsregcmd value alone is not a fault; registered work accounts can use WAM.",
+                "В сеансе без Entra Join отсутствует Entra PRT. Само по себе значение dsregcmd не является неисправностью; зарегистрированные рабочие аккаунты могут использовать WAM.",
+                "אין Entra PRT בהפעלה ללא צירוף מכשיר ל-Entra. ערך זה אינו מעיד כשלעצמו על תקלה; חשבונות עבודה רשומים יכולים להשתמש ב-WAM."));
         }
         else if (prt == "NO")
         {
@@ -273,6 +282,8 @@ internal static class WamHealthAnalysis
         sb.AppendLine("  AzureAdJoined: " + joined);
         sb.AppendLine("  DomainJoined: " + domain);
         sb.AppendLine("  DeviceAuthStatus: " + auth);
+        sb.AppendLine("  Prior PRT rejection (unscoped): " +
+            (ReadValue(raw, "PrtHistory") == "DEVICE_AUTH_REJECTION_UNSCOPED" ? "RECORDED" : "NOT_CONFIRMED"));
         sb.AppendLine("  AzureAdPrt: " + prt);
         sb.AppendLine("  WamDefaultSet: " + wam);
         sb.AppendLine("  TpmProtected: " + deviceKeys.TpmProtected);
@@ -322,7 +333,7 @@ internal static class WamHealthAnalysis
                 deviceAuthOptional ? WamSignalState.Neutral : WamSignalState.Unknown),
             new("AzureAdPrt", "Azure AD PRT",
                 prt == "YES" ? yes : prt == "NO" && prtOptional
-                    ? T("No; not required", "Нет; не требуется", "לא; אינו נדרש") : prt == "NO" ? no : unknown,
+                    ? T("No; context-dependent", "Нет; зависит от контекста", "לא; תלוי בהקשר") : prt == "NO" ? no : unknown,
                 prt == "YES" ? WamSignalState.Good : prt == "NO" ?
                     (prtOptional ? WamSignalState.Neutral : WamSignalState.Attention) : WamSignalState.Unknown),
             new("WamDefaultSet", T("WAM account", "Учётная запись WAM", "חשבון WAM"),
@@ -364,7 +375,7 @@ internal static class WamHealthAnalysis
         return join.Kind != WindowsJoinKind.Unknown &&
             (Begins(broker, "MISSING") || Begins(broker, "PRESENT") && status is "OK" or "ATTENTION") &&
             wam is "YES" or "NO" &&
-            (prt is "YES" or "NO" || join.NoEntraRegistration) &&
+            (prt is "YES" or "NO" || join.NoEntraDeviceJoin) &&
             (join.NoEntraDeviceJoin || auth == "SUCCESS" || Begins(auth, "FAILED"));
     }
 
