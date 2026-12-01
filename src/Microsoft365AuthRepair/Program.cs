@@ -90,6 +90,8 @@ internal static class Program
                     ("Task history reconciliation", TaskRunHistory.SelfTest),
                     ("Failed WAM selected retry guards", TaskRetryService.SelfTest),
                     ("Smart repair evidence priority", SmartRepairEngine.SelfTest),
+                    ("Smart Repair 2.0 scenario routing and guarded escalation", SmartRepairEngine.ScenarioSelfTest),
+                    ("Sign-in symptoms input and local-only evidence", SignInSymptomsDialog.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("Office subscription activation parser", OfficeActivationProbe.SelfTest),
                     ("BitKeyBridge-style Graph session policy", GraphSignInSession.SelfTest),
