@@ -84,6 +84,17 @@ internal static class SignInIssueAdvisor
                   "Войдите в приложение вручную и завершите запрошенное подтверждение. При повторении проверьте журналы входа Entra.",
                   "התחבר מחדש ליישום והשלים את האימות. בדוק יומני Entra אם התקלה חוזרת."),
                 SignInIssueScope.UserAction),
+            "80070005" => new(code,
+                T("Access denied during Microsoft sign-in (4o6fs)",
+                  "Отказ в доступе при входе Microsoft (4o6fs)",
+                  "הגישה נדחתה בכניסה ל-Microsoft (4o6fs)"),
+                T("Windows HRESULT 0x80070005 (decimal 2147942405) means E_ACCESSDENIED. Tag 4o6fs has also been reported during Microsoft account / Office sign-in and device registration. The code does not identify the denied operation or prove that WAM, Entra policy or TPM is at fault.",
+                  "HRESULT 0x80070005 (2147942405) означает E_ACCESSDENIED. Метка 4o6fs встречается при входе Microsoft/Office и регистрации устройства. Код не сообщает, какая операция запрещена, и не доказывает ошибку WAM, Entra или TPM.",
+                  "HRESULT 0x80070005 מציין גישה נדחתה. תג 4o6fs תועד בכניסה ל-Office, אך אינו מוכיח תקלה ב-WAM או TPM."),
+                T("Try signing in with the same account in a browser. Use Check & Diagnose as the affected Windows user to inspect WAM and device state. For work accounts, ask IT to correlate the exact timestamp and correlation ID in Entra sign-in logs; for personal accounts, review Windows account integration. Do not clear TPM, disconnect Entra, edit profile ACLs or delete all Office identity caches based only on this code.",
+                  "Попробуйте войти через браузер под той же учётной записью. Проверьте WAM и устройство через Check & Diagnose в сеансе проблемного пользователя. Для рабочей учётной записи проверьте в Entra журнал по времени UTC и Correlation ID; для личной — интеграцию учётной записи в Windows. Не очищайте TPM, не отключайте Entra и не удаляйте все кеши Office лишь по этому коду.",
+                  "נסה כניסה בדפדפן ובדוק WAM כמשתמש שנפגע. בחשבון ארגוני בדוק זמן UTC ומזהה התאמה ביומני Entra. אין לנקות TPM או למחוק מטמוני Office."),
+                SignInIssueScope.Investigation),
             "80090016" => new(code,
                 T("TPM / keyset problem reported", "Возможная ошибка TPM / ключей", "בעיה אפשרית ב-TPM או במפתחות"),
                 T("This HRESULT is often associated with a missing/unavailable cryptographic keyset. The code alone cannot identify whether the TPM, Windows Hello or profile is responsible.",
@@ -154,7 +165,7 @@ internal static class SignInIssueAdvisor
     // verified fixes, and never query a remote service as the user types.
     private static readonly string[] KnownCodes =
     [
-        "1001", "80090011", "80090016", "80090030", "80090031", "80090034",
+        "1001", "80070005", "80090011", "80090016", "80090030", "80090031", "80090034",
         "AADSTS50034", "AADSTS50055", "AADSTS50057", "AADSTS50058",
         "AADSTS50072", "AADSTS50076", "AADSTS50079", "AADSTS500121",
         "AADSTS50126", "AADSTS50127", "AADSTS50131", "AADSTS50155",
@@ -170,6 +181,12 @@ internal static class SignInIssueAdvisor
             prefix = prefix["AADSTS".Length..];
         else if (prefix.StartsWith("0X", StringComparison.Ordinal))
             prefix = prefix[2..];
+        // Support the exact screenshot tag or decimal HRESULT as the user types.
+        // Never display raw pasted logs or user identity data.
+        if (prefix.Length >= 3 && "4O6FS".StartsWith(prefix, StringComparison.Ordinal))
+            return ["80070005"];
+        if (prefix.Length >= 5 && "2147942405".StartsWith(prefix, StringComparison.Ordinal))
+            return ["80070005"];
         // Avoid echoing or retaining pasted account data, tokens or logs.
         if (prefix.Length == 0 || prefix.Length > 8 ||
             !Regex.IsMatch(prefix, @"^\d{1,8}$", RegexOptions.CultureInvariant))
@@ -194,6 +211,14 @@ internal static class SignInIssueAdvisor
         var crypto = Regex.Match(normalized, @"(?i)(?:^|\b)(?:0x)?(?<code>800900(?:11|16|30|31|34))\b",
             RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         if (crypto.Success) return crypto.Groups["code"].Value;
+        // Exact HRESULT in either hexadecimal or decimal representation.
+        if (Regex.IsMatch(normalized,
+                @"(?i)(?:\b(?:0x)?80070005\b|(?<!\d)2147942405(?!\d))",
+                RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)) ||
+            Regex.IsMatch(normalized,
+                @"(?im)(?:^\s*4o6fs\s*$|\[\s*4o6fs\s*\]|^\s*tag\s*:\s*4o6fs\s*$)",
+                RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
+            return "80070005";
         if (Regex.IsMatch(normalized, @"(?i)(?:^1001$|(?:error|ошибка|שגיאה)\W*1001\b|\[\s*1001\s*\])",
                 RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
             return "1001";
@@ -207,6 +232,16 @@ internal static class SignInIssueAdvisor
             MatchingCodes("AADSTS5007").Contains("AADSTS50076") &&
             MatchingCodes("0x8009").Contains("80090016") &&
             MatchingCodes("8009003").Contains("80090030") &&
+            MatchingCodes("0x800700").Contains("80070005") &&
+            MatchingCodes("4o6").Contains("80070005") &&
+            MatchingCodes("21479424").Contains("80070005") &&
+            ExtractCode("Something went wrong. [4o6fs]") == "80070005" &&
+            ExtractCode("Tag: 4o6fs") == "80070005" &&
+            ExtractCode("Code: 2147942405") == "80070005" &&
+            ExtractCode("0x80070005") == "80070005" &&
+            ExtractCode("21479424059") == "" &&
+            Explain("4o6fs").Scope == SignInIssueScope.Investigation &&
+            Explain("2147942405").Code == "80070005" &&
             MatchingCodes("email@example.com").Count == 0 &&
             MatchingCodes("").Count == 0 &&
             ExtractCode("AADSTS53003: blocked") == "AADSTS53003" &&
