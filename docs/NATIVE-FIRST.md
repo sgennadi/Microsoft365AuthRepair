@@ -1,4 +1,4 @@
-# Native First migration (development after 1.0.6)
+# Native First migration — v1.0.7
 
 ## Phase 1 — Windows Event Log Analyzer
 
@@ -44,9 +44,10 @@ Default Office subscription Check no longer runs Microsoft's installed PowerShel
 
 References: https://learn.microsoft.com/en-us/windows/win32/api/tbs/nf-tbs-tbsip_submit_command ; https://learn.microsoft.com/en-us/windows/win32/api/tbs/ns-tbs-tbs_context_params2 ; https://learn.microsoft.com/en-us/deployoffice/licensing-activation/vnextdiag.
 
-## Remaining phases
+## Release validation and remaining limitations
 
-- Audit remaining runtime PowerShell call sites, verify explicit fallbacks are isolated, and validate all native mutations on pilot profiles before broad deployment. Fully automated native Outlook Reset is deferred unless the separate Windows App SDK deployment is explicitly adopted.
-- Retain the independent PowerShell scheduled-worker option only as an explicit Advanced fallback until deployment parity and existing-task migration are verified.
+The core EXE paths are native. CI guards the known direct PowerShell call sites (the optional Outlook reset, optional Microsoft subscription check, and fixed-path references for legacy scheduled tasks). This is a static call-site guard, not a complete proof that arbitrary future code cannot start a script. Build-time PowerShell is unchanged.
 
-No changes to the published Stable version or release assets. Version and release workflow are not advanced until migration and tests are ready.
+The independent PowerShell scheduled-worker mode is retained as an explicitly selected fallback. Fully automated native New Outlook Reset, TPM 1.2 lockout, actual registration and destructive repair parity, older Windows builds, ARM64 runtime, updater handoff and live authentication remain pilot-validation items. No automatic fallback or policy bypass.
+
+The v1.0.7 release workflow preserves immutable previous Stable assets and requires successful build and tests before publication.

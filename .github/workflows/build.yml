@@ -81,6 +81,33 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Guard explicit runtime PowerShell entry points
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # App sources only; build scripts and the separately selected
+          # embedded fallback are not default executable repair paths.
+          $root = 'src/Microsoft365AuthRepair'
+          $allowed = @{
+            'OutlookTools.cs' = 1
+            'OfficeActivationHealth.cs' = 1
+            'NativeTaskScheduler.cs' = 1
+            'NativeTaskInventory.cs' = 1
+          }
+          $seen = @{}
+          foreach ($file in (Get-ChildItem $root -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })) {
+            $source = Get-Content -LiteralPath $file.FullName -Raw
+            $calls = [regex]::Matches($source, 'ExternalCommand\s*\.\s*(?:RunPowerShell|PowerShellPath)\s*\(').Count
+            if ($calls -eq 0) { continue }
+            if (-not $allowed.ContainsKey($file.Name) -or $allowed[$file.Name] -ne $calls -or $seen.ContainsKey($file.Name)) {
+              throw "Unexpected direct runtime PowerShell call site: $($file.Name) ($calls)"
+            }
+            $seen[$file.Name] = $calls
+          }
+          if ($seen.Count -ne $allowed.Count) {
+            throw 'Runtime PowerShell call-site allowlist changed; review the explicit optional paths.'
+          }
+          Write-Host 'Direct runtime PowerShell call-site allowlist verified; optional fallbacks only.'
       - name: Build self-contained x64 and ARM64 executables
         shell: pwsh
         run: |
@@ -298,14 +325,14 @@ jobs:
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Microsoft365AuthRepair-v1.0.6-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.7-x64-arm64
           path: artifacts/*
           if-no-files-found: error
           retention-days: 14
 
 
   publish-stable:
-    name: Publish immutable Stable v1.0.6 release
+    name: Publish immutable Stable v1.0.7 release
     needs: windows-publish
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
@@ -319,7 +346,7 @@ jobs:
       - name: Fetch verified x64 and ARM64 packages
         uses: actions/download-artifact@v4
         with:
-          name: Microsoft365AuthRepair-v1.0.6-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.7-x64-arm64
           path: release-assets
       - name: Validate stable version, archive contents and both SHA-256 packages
         shell: pwsh
@@ -327,8 +354,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
           $version = [string]$project.Project.PropertyGroup.Version
-          if ($version -cne '1.0.6') {
-            throw "Stable v1.0.6 required, got: $version"
+          if ($version -cne '1.0.7') {
+            throw "Stable v1.0.7 required, got: $version"
           }
           $repairVersion = Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw
           if (-not $repairVersion.Contains('internal const string Version = "' + $version + '";')) {
@@ -354,7 +381,7 @@ jobs:
             finally { $archive.Dispose() }
           }
           Write-Host "Stable package verification passed: $version"
-      - name: Publish immutable Stable v1.0.6 GitHub release
+      - name: Publish immutable Stable v1.0.7 GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -362,7 +389,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj | head -1)"
-          test "$version" = "1.0.6"
+          test "$version" = "1.0.7"
           tag="v$version"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag already exists; refusing to overwrite an immutable stable release."
@@ -374,5 +401,5 @@ jobs:
             release-assets/SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
             --title "Microsoft 365 Auth Repair $version (Stable)" \
-            --notes-file docs/releases/v1.0.6.md \
+            --notes-file docs/releases/v1.0.7.md \
             --latest

@@ -1,3 +1,15 @@
+## 1.0.7 — Stable
+
+1. Native First: ordinary Check, WAM re-registration, Full Reset and Deep WAM Repair use C# and Windows APIs instead of launching PowerShell.
+2. Native AppX inspection checks the exact current-user BrokerPlugin and New Outlook families. Unverified package status is not healthy. Registration uses the fixed Windows system manifest with bounded execution, HRESULT details and post-registration verification. Full Reset stops before identity cleanup if preparation fails.
+3. Task Scheduler registration, launch, inventory and guarded maintenance use native COM. Existing PowerShell tasks remain recognizable; foreign tasks, uncertain states, active instances and child folders protect shared workers from cleanup.
+4. Event logs use bounded native Windows Eventing queries. TPM 2.0 lockout uses a fixed read-only capability request; unsupported TPM 1.2 and blocked requests remain UNKNOWN.
+5. Outlook tools prefer the Windows Repair / Reset settings page. Optional automatic PowerShell reset still requires separate confirmation. Opening Settings does not verify completion.
+6. Ordinary subscription checks report native local indicators only. The optional Microsoft subscription check remains in Advanced > Diagnostics & reports. Local indicators are not verified activation; volume licensing is unchanged.
+7. Simple / Advanced UI, EN/RU/HE, explicit approvals, update channels and rollback, read-only security boundaries and anonymous report privacy are retained.
+
+[Stable v1.0.7 notes](docs/releases/v1.0.7.md)
+
 ## 1.0.6 — Stable
 
 1. Simple mode opens by default with Check and Repair, concise status, Advanced and a compact Updates link. Back to Simple returns to the current-user scope.
