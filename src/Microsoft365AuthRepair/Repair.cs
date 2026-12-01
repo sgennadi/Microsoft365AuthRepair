@@ -94,6 +94,8 @@ internal static class Repair
 
     internal static string DiagnoseReport()
     {
+        // Independent, bounded app probe: do not delay other diagnostic providers.
+        var newOutlook = Task.Run(NewOutlookProbe.Capture);
         var output = new System.Text.StringBuilder();
         output.AppendLine("Microsoft 365 Auth Repair - read-only diagnostics");
         output.AppendLine($"Account: {Environment.UserDomainName}\\{Environment.UserName}");
@@ -120,6 +122,14 @@ internal static class Repair
                 output.AppendLine("WARNING: AADSTS50155 - Entra device authentication rejected. WAM reset cannot repair Entra device registration.");
         }
         catch (Exception ex) { output.AppendLine("Entra registration: check failed (" + ex.GetType().Name + ")"); }
+        try
+        {
+            output.AppendLine(newOutlook.WaitAsync(TimeSpan.FromSeconds(18)).GetAwaiter().GetResult());
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            output.AppendLine(NewOutlookProbe.UnknownReport);
+        }
         return output.ToString();
     }
 
@@ -197,4 +207,95 @@ internal static class Repair
         }
         catch (Exception ex) { log.Warn("dsregcmd diagnostics failed: " + ex.Message); }
     }
+}
+
+
+// Read-only New Outlook prerequisites for the current process user. These
+// fixed category/version lines are local evidence, not sign-in proof and
+// not part of the anonymous report's allowlisted signal contract.
+internal static class NewOutlookProbe
+{
+    private const string RuntimeKey = @"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    private static readonly Version Zero = new(0, 0, 0, 0);
+    internal const string UnknownReport = "NewOutlook: UNKNOWN\nNewOutlookVersion: UNKNOWN\n" +
+        "NewOutlookPackageStatus: UNKNOWN\nWebView2Runtime: UNKNOWN\nWebView2Version: UNKNOWN";
+
+    private static bool ValidVersion(string? value, out Version? version)
+    {
+        return Version.TryParse(value, out version) && version > Zero;
+    }
+
+    private static (string State, string Version, string Status) ParsePackage(ExternalCommand.Result result)
+    {
+        if (result.ExitCode != 0) return ("UNKNOWN", "UNKNOWN", "UNKNOWN");
+        var lines = result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (lines.Length != 1) return ("UNKNOWN", "UNKNOWN", "UNKNOWN");
+        if (lines[0] == "NOT_REGISTERED") return ("NOT_REGISTERED", "UNKNOWN", "UNKNOWN");
+        var fields = lines[0].Split('|');
+        if (fields.Length != 3 || fields[0] != "PRESENT") return ("UNKNOWN", "UNKNOWN", "UNKNOWN");
+        return ("PRESENT", ValidVersion(fields[1], out var version) ? version!.ToString() : "UNKNOWN",
+            fields[2] is "OK" or "ATTENTION" ? fields[2] : "UNKNOWN");
+    }
+
+    private static (string State, string Version) ReadRuntime()
+    {
+        Version? best = null;
+        bool incomplete = false;
+        // Microsoft documents the 32-bit HKLM EdgeUpdate view on 64-bit
+        // Windows and the regular HKCU location for per-user installations.
+        foreach (var (hive, view) in new[]
+        {
+            (RegistryHive.LocalMachine, RegistryView.Registry32),
+            (RegistryHive.CurrentUser, RegistryView.Default)
+        })
+        {
+            try
+            {
+                using var root = RegistryKey.OpenBaseKey(hive, view);
+                using var key = root.OpenSubKey(RuntimeKey, writable: false);
+                var value = key?.GetValue("pv") as string;
+                if (ValidVersion(value, out var version) && (best is null || version > best))
+                    best = version;
+                else if (!string.IsNullOrWhiteSpace(value) && !Version.TryParse(value, out _))
+                    incomplete = true;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                incomplete = true;
+            }
+        }
+
+        return best is not null ? ("PRESENT", best.ToString()) :
+            (incomplete ? "UNKNOWN" : "NOT_DETECTED", "UNKNOWN");
+    }
+
+    internal static string Capture()
+    {
+        var (state, version, status) = ("UNKNOWN", "UNKNOWN", "UNKNOWN");
+        try
+        {
+            const string script = "$ErrorActionPreference='Stop';" +
+                "$p=Get-AppxPackage -Name Microsoft.OutlookForWindows -PackageTypeFilter Main -ErrorAction Stop | " +
+                "Sort-Object Version -Descending | Select-Object -First 1;" +
+                "if(-not $p){'NOT_REGISTERED'}else{" +
+                "$s=if($null -eq $p.Status){'UNKNOWN'}elseif([string]$p.Status -eq 'Ok'){'OK'}else{'ATTENTION'};" +
+                "'PRESENT|'+[string]$p.Version+'|'+$s}";
+            (state, version, status) = ParsePackage(ExternalCommand.RunPowerShell(script, 12));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+
+        var runtime = ReadRuntime();
+        return $"NewOutlook: {state}\nNewOutlookVersion: {version}\nNewOutlookPackageStatus: {status}\n" +
+            $"WebView2Runtime: {runtime.State}\nWebView2Version: {runtime.Version}";
+    }
+
+    internal static bool SelfTest() =>
+        ParsePackage(new ExternalCommand.Result(0, "PRESENT|1.2026.101.100|OK\r\n", "")) ==
+            ("PRESENT", "1.2026.101.100", "OK") &&
+        ParsePackage(new ExternalCommand.Result(0, "NOT_REGISTERED\r\n", "")).State == "NOT_REGISTERED" &&
+        ParsePackage(new ExternalCommand.Result(1, "NOT_REGISTERED", "denied")).State == "UNKNOWN" &&
+        ParsePackage(new ExternalCommand.Result(0, "PRESENT|not-a-version|ATTENTION", "")).Version == "UNKNOWN" &&
+        ParsePackage(new ExternalCommand.Result(0, "PRESENT|1.0.0.0|OK\nunexpected", "")).State == "UNKNOWN" &&
+        !ValidVersion("0.0.0.0", out _) &&
+        ValidVersion("142.0.3595.1", out _);
 }
