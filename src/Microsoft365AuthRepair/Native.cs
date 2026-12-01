@@ -1,12 +1,31 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 using System.Text.RegularExpressions;
 
 namespace Microsoft365AuthRepair;
 
 internal static class Native
 {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true,
+        EntryPoint = "GetFinalPathNameByHandleW")]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle,
+        StringBuilder path, uint size, uint flags);
+
+    // Only normalized DOS paths from an open file handle are accepted.
+    // No elevated shell launch, no log-provided path, no redirected target.
+    internal static bool IsExpectedLocalFile(SafeFileHandle handle, string expected)
+    {
+        var buffer = new StringBuilder(32768);
+        var length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 0);
+        if (length == 0 || length >= buffer.Capacity) return false;
+        var actual = buffer.ToString();
+        return actual.StartsWith(@"\\?\", StringComparison.Ordinal) &&
+            string.Equals(actual[4..], Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase);
+    }
+
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint TokenQuery = 0x0008;
     private const int TokenUser = 1;

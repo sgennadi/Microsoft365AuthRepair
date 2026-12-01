@@ -36,7 +36,7 @@ internal static class TaskRetryService
         // this trusted EXE with their own interactive Windows logon token.
         Scheduling.PrepareProtectedExe();
         return Scheduling.QueueForSid(profile, userOnline: false, "reregister",
-            ScheduledWorkerMode.Exe, scheduleOnly: true);
+            ScheduledWorkerMode.Exe, scheduleOnly: true).Details;
     }
 
     internal static bool SelfTest()

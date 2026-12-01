@@ -44,13 +44,61 @@ internal sealed class RepairLog : IDisposable
     internal int WarningCount => warnings;
     internal string PathName { get; }
 
-    internal RepairLog(bool quiet)
+    internal static bool ValidRunId(string? id) =>
+        id is not null && Regex.IsMatch(id, "^[a-f0-9]{32}$", RegexOptions.CultureInvariant);
+
+    internal static string LocalLogRoot => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft365AuthRepair", "Logs");
+
+    internal static string RunLogName(string runId)
+    {
+        if (!ValidRunId(runId)) throw new ArgumentException("Invalid repair run ID.");
+        return "repair_" + runId + ".log";
+    }
+
+    internal RepairLog(bool quiet, string? runId = null, bool append = false)
     {
         this.quiet = quiet;
-        var root = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft365AuthRepair", "Logs");
+        var root = LocalLogRoot;
         Directory.CreateDirectory(root);
-        PathName = System.IO.Path.Combine(root, $"repair_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}.log");
-        writer = new StreamWriter(new FileStream(PathName, FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true };
+        PathName = Path.Combine(root, runId is null
+            ? $"repair_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}.log" : RunLogName(runId));
+        // Writes are always in the executing user's own profile, not the
+        // profile selected in the elevated GUI.
+        writer = new StreamWriter(new FileStream(PathName,
+            append ? FileMode.Append : FileMode.CreateNew, FileAccess.Write, FileShare.Read),
+            new UTF8Encoding(false)) { AutoFlush = true };
+        Info($"Run={runId ?? "local"}; session={Identity.SessionId()}; elevated={Identity.IsElevated()}");
+    }
+
+    internal static string ExceptionDetail(Exception ex)
+    {
+        const int max = 4096;
+        var message = ex.Message.Trim();
+        if (message.Length > max) message = message[..max] + " [truncated]";
+        return $"{ex.GetType().Name} (0x{ex.HResult:X8}): {message}";
+    }
+
+    // Worker exceptions before the repair method opens its own log still
+    // need a receipt. Never write anything using a different user's path.
+    internal static void TryRecordRunFailure(string runId, string stage, Exception ex)
+    {
+        try
+        {
+            using var log = new RepairLog(quiet: true, runId: runId, append: true);
+            log.Error(stage + ": " + ExceptionDetail(ex));
+        }
+        catch (Exception failure) when (failure is not OutOfMemoryException) { }
+    }
+
+    internal static bool SelfTest()
+    {
+        const string id = "abcdef0123456789abcdef0123456789";
+        var e = new IOException("local error");
+        return RunLogName(id) == "repair_" + id + ".log" &&
+            !ValidRunId(@"..\other") && !ValidRunId("ABCDEF0123456789ABCDEF0123456789") &&
+            ExceptionDetail(e).Contains($"0x{e.HResult:X8}", StringComparison.Ordinal) &&
+            ExceptionDetail(new IOException(new string('x', 5000))).Length < 4200;
     }
 
     internal void Info(string message) => Write("INFO", message);

@@ -491,8 +491,8 @@ internal sealed class MainForm : Form
         };
         taskStatusLink.LinkClicked += (_, _) =>
         {
-            if (busy || scope.SelectedIndex != 1 || !elevated) return;
-            using var viewer = new AllUsersTaskStatusForm();
+            if (busy || !elevated || scope.SelectedIndex == 0 && !desktopUser.Verified) return;
+            using var viewer = new AllUsersTaskStatusForm(scope.SelectedIndex == 0 ? desktopUser.Sid : null);
             viewer.ShowDialog(this);
         };
         diagnosticTimer.Tick += (_, _) =>
@@ -727,9 +727,9 @@ internal sealed class MainForm : Form
         settings.Text = UpdateUiText.T("All users setup", "Мастер: все пользователи",
             "הגדרות כל המשתמשים");
         taskStatusLink.Text = UpdateUiText.T(
-            "View task status (read-only)",
-            "Состояние заданий (только просмотр)",
-            "מצב המשימות (קריאה בלבד)");
+            "Task status & user logs",
+            "Состояние заданий и журналы",
+            "מצב משימות ויומני משתמשים");
         taskStatusLink.AccessibleName = taskStatusLink.Text;
         settings.AccessibleDescription = UpdateUiText.T(
             "Open the all-users task wizard and review protected worker cleanup",
@@ -1204,7 +1204,7 @@ internal sealed class MainForm : Form
         // All users uses the scope-specific wizard, not a second set of
         // repair buttons. Current user always acts directly on this screen.
         settings.Visible = everyone;
-        taskStatusLink.Visible = everyone && elevated;
+        taskStatusLink.Visible = elevated && (everyone || desktopUser.Verified);
         // This diagnosis runs as the app's current Windows account only.
         // An elevated All users view must not imply a scan of every profile.
         diagnose.Text = everyone
@@ -1490,20 +1490,33 @@ internal sealed class MainForm : Form
             {
                 if (!elevated)
                 {
-                    int exitCode = reinstall ? Repair.ReinstallTokenBroker(quiet: true) :
-                        full ? Repair.Run(quiet: true) : Repair.ReRegister(quiet: true);
-                    return (reinstall ? "Deep WAM Repair: " : "") + (exitCode == 0 ? "SUCCESS" : "FAILED");
+                    var runId = Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        int exitCode = reinstall ? Repair.ReinstallTokenBroker(quiet: true, runId: runId) :
+                            full ? Repair.Run(quiet: true, runId: runId) : Repair.ReRegister(quiet: true, runId: runId);
+                        return new RepairDispatchResult(
+                            (exitCode == 0 ? "SUCCESS" : "FAILED") + " | Exit code: " + exitCode +
+                            Environment.NewLine + "Local log: " + Path.Combine(RepairLog.LocalLogRoot, RepairLog.RunLogName(runId)),
+                            exitCode != 0, false);
+                    }
+                    catch (Exception ex)
+                    {
+                        RepairLog.TryRecordRunFailure(runId, "Current user repair", ex);
+                        throw;
+                    }
                 }
                 return ScheduleAdminRepair(everyone, reinstall ? "reinstall" : full ? "full" : "reregister",
-                    selectedMode, onlySchedule, reviewedProfiles);
+                    selectedMode, onlySchedule, desktopUser.Sid, reviewedProfiles);
             });
-            detail.Text = result;
+            detail.Text = result.Details;
             technicalWasOpen = false;
             repairDetailsAvailable = true;
             SetWamResultsVisible(false);
             UpdateTechnicalLink();
-            var failed = result.Contains("FAILED", StringComparison.Ordinal);
+            var failed = result.Failed;
             activityJournal.Add(operationStep, failed ? ActivityOutcome.Failed :
+                result.RequiresAttention ? ActivityOutcome.Partial :
                 elevated ? ActivityOutcome.Scheduled : ActivityOutcome.Finished);
             // The local user has already finished repair synchronously.
             // A scheduled all-users / elevated worker has NOT necessarily
@@ -1521,11 +1534,15 @@ internal sealed class MainForm : Form
                         "Восстановление не завершилось успешно. Откройте технические подробности и локальные журналы.",
                         "תיקון הזהות לא הושלם בהצלחה. בדוק פרטים טכניים ויומנים מקומיים.")
                 : elevated
-                    ? UpdateUiText.T("Per-user tasks queued; check user logs for completion.",
-                        "Задачи пользователей назначены. Проверяйте результат в их журналах.",
-                        "המשימות תוזמנו. בדוק את יומני המשתמשים.")
+                    ? result.RequiresAttention
+                        ? UpdateUiText.T("Task registered, but start/history needs review. Open task status & user logs.",
+                            "Задание зарегистрировано, но запуск или история требуют проверки. Откройте статусы и журналы.",
+                            "המשימה נרשמה אך יש לבדוק הפעלה או היסטוריה.")
+                        : UpdateUiText.T("Tasks submitted, not yet verified. Open task status & user logs.",
+                            "Задания назначены, результат ещё не подтверждён. Откройте статусы и журналы.",
+                            "משימות נרשמו אך התוצאה טרם אומתה. בדוק מצב ויומנים.")
                     : UiStrings.T("done"),
-                failed ? UiGlyph.Error : UiGlyph.Success);
+                failed ? UiGlyph.Error : elevated ? UiGlyph.Info : UiGlyph.Success);
 
         }
         catch (Exception ex)
@@ -1570,17 +1587,28 @@ internal sealed class MainForm : Form
         return $"{ex.GetType().Name} (0x{ex.HResult:X8}): {message}";
     }
 
-    private static string ScheduleAdminRepair(bool everyone, string repairAction,
-        ScheduledWorkerMode mode, bool onlySchedule,
+    private sealed record RepairDispatchResult(string Details, bool Failed, bool RequiresAttention);
+
+    private static RepairDispatchResult ScheduleAdminRepair(bool everyone, string repairAction,
+        ScheduledWorkerMode mode, bool onlySchedule, string confirmedDesktopSid,
         List<WindowsProfile>? reviewedProfiles = null)
     {
+        // The administrator dispatch log and the actual per-user worker log
+        // are distinct. Never put scheduler details in anonymous reports.
+        using var log = new RepairLog(quiet: true);
+        log.Info($"Administrator dispatch: action={repairAction}; engine={mode}; allUsers={everyone}; nextSignInOnly={onlySchedule}");
+        var results = new List<string>();
+        bool failed = false, attention = false;
+        try
+        {
         var profiles = reviewedProfiles ?? UserProfiles.Enumerate();
         var sessions = Native.FindExplorerSessions();
         var selected = profiles;
         if (!everyone)
         {
-            if (!sessions.TryGetValue(Identity.SessionId(), out var owners) || owners.Count != 1)
-                throw new InvalidOperationException("The active desktop owner could not be determined uniquely. Run the program as the affected user.");
+            if (!sessions.TryGetValue(Identity.SessionId(), out var owners) || owners.Count != 1 ||
+                !owners.Contains(confirmedDesktopSid))
+                throw new InvalidOperationException("The confirmed desktop owner changed or could not be determined uniquely. Reopen as the affected user.");
             selected = profiles.Where(p => owners.Contains(p.Sid)).ToList();
             if (selected.Count != 1) throw new InvalidOperationException("The desktop user profile could not be matched.");
         }
@@ -1590,7 +1618,7 @@ internal sealed class MainForm : Form
         else
             Scheduling.PrepareProtectedExe();
         var onlineSids = sessions.Values.SelectMany(s => s).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var results = new List<string>();
+        log.Info($"Reviewed existing profiles selected: {selected.Count}");
         // Preview.5 mistakenly enrolled accounts with NO existing profile.
         // Only actual entries in Windows ProfileList should be processed.
         // Remove our own legacy machine-wide first-logon trigger, if present.
@@ -1603,6 +1631,7 @@ internal sealed class MainForm : Form
             }
             catch (Exception ex)
             {
+                failed = true;
                 results.Add("FAILED to remove legacy new-user trigger: " + LocalRepairFailureDetail(ex));
             }
         }
@@ -1610,12 +1639,29 @@ internal sealed class MainForm : Form
         {
             try
             {
-                results.Add(Scheduling.QueueForSid(profile, onlineSids.Contains(profile.Sid),
-                    repairAction, mode, onlySchedule));
+                var queued = Scheduling.QueueForSid(profile, onlineSids.Contains(profile.Sid),
+                    repairAction, mode, onlySchedule);
+                results.Add(queued.Details);
+                attention |= queued.RequiresAttention;
             }
-            catch (Exception ex) { results.Add("FAILED to queue " + profile.Account + ": " + LocalRepairFailureDetail(ex)); }
+            catch (Exception ex)
+            {
+                failed = true;
+                results.Add("FAILED to queue " + profile.Account + ": " + LocalRepairFailureDetail(ex));
+            }
         }
-        return string.Join(Environment.NewLine, results);
+        }
+        catch (Exception ex)
+        {
+            failed = true;
+            results.Add("Administrator dispatch failed: " + LocalRepairFailureDetail(ex));
+        }
+        foreach (var item in results) log.Info(item);
+        if (failed) log.Error("Some tasks were not confirmed. Review task status before retrying.");
+        else if (attention) log.Warn("Registration confirmed; immediate start or history needs review.");
+        else log.Info("Task registration confirmed; worker completion and Office sign-in are not verified.");
+        results.Add("Administrator dispatch log: " + log.PathName);
+        return new RepairDispatchResult(string.Join(Environment.NewLine, results), failed, attention);
     }
 
     private static string DiagnosticSectionLabel(string key) => key switch

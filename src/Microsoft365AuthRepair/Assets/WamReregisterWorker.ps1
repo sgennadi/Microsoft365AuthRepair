@@ -19,6 +19,9 @@ $ErrorActionPreference = 'Stop'
 $rc = 2
 $markerCreated = $false
 $logs = $null
+$failureDetail = $null
+$alreadyAttempted = $false
+$validatedTarget = $false
 try {
     $actualSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $session = (Get-Process -Id $PID -ErrorAction Stop).SessionId
@@ -31,6 +34,7 @@ try {
         throw 'Invalid scheduled-task identity.'
     }
 
+    $validatedTarget = $true
     $base = Join-Path $env:LOCALAPPDATA 'Microsoft365AuthRepair'
     $logs = Join-Path $base 'Logs'
     $markers = Join-Path $base 'Completed'
@@ -46,7 +50,8 @@ try {
         $once.Dispose()
         $markerCreated = $true
     } catch [System.IO.IOException] {
-        # May be a second logon trigger: never repeat even a failed operation.
+        if (-not (Test-Path -LiteralPath $attempted -PathType Leaf)) { throw }
+        # Never repeat even a failed operation.
         $alreadyAttempted = $true
         $rc = if (Test-Path -LiteralPath $complete) { 0 } else { 2 }
     }
@@ -79,12 +84,22 @@ try {
     }
 } catch {
     $rc = 2
+    $failureDetail = ('{0} (0x{1:X8}): {2}; ErrorId={3}' -f
+        $_.Exception.GetType().Name, $_.Exception.HResult, $_.Exception.Message, $_.FullyQualifiedErrorId)
+    if ($failureDetail.Length -gt 4096) { $failureDetail = $failureDetail.Substring(0, 4096) + ' [truncated]' }
 } finally {
-    if ($markerCreated -and $logs) {
+    if ($validatedTarget -and -not $alreadyAttempted -and $logs) {
         try {
             $line = if ($rc -eq 0) { 'WAM_REPAIR_OK' } else { 'WAM_REPAIR_FAILED' }
-            $path = Join-Path $logs ('repair_ps_' + [DateTime]::UtcNow.ToString('yyyyMMdd_HHmmss') + '.log')
-            [IO.File]::WriteAllText($path, $line)
+            $path = Join-Path $logs ('repair_' + $RunId + '.log')
+            $content = ([DateTimeOffset]::UtcNow.ToString('O') + ' | ' + $line +
+                [Environment]::NewLine + 'Run=' + $RunId + [Environment]::NewLine + $failureDetail)
+            # Fixed per-run name, no replacement of another attempt.
+            $output = [IO.File]::Open($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+            try {
+                $bytes = [Text.Encoding]::UTF8.GetBytes($content)
+                $output.Write($bytes, 0, $bytes.Length)
+            } finally { $output.Dispose() }
         } catch { }
     }
     if ($markerCreated -and $rc -ne 0) {
@@ -96,11 +111,13 @@ try {
     }
     # A non-elevated task may lack permission to remove an admin-created task.
     # The attempt marker prevents repeat execution; Task Scheduler also expires.
-    try {
-        $service = New-Object -ComObject Schedule.Service
-        $service.Connect()
-        $folder = $service.GetFolder('\Microsoft365AuthRepair')
-        $folder.DeleteTask($TaskName, 0)
-    } catch { }
+    if ($validatedTarget -and -not $alreadyAttempted) {
+        try {
+            $service = New-Object -ComObject Schedule.Service
+            $service.Connect()
+            $folder = $service.GetFolder('\Microsoft365AuthRepair')
+            $folder.DeleteTask($TaskName, 0)
+        } catch { }
+    }
 }
 exit $rc

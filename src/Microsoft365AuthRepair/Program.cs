@@ -102,6 +102,7 @@ internal static class Program
                     ("Volume licensing UI", OfficeVolumeLicenseForm.SelfTest),
                     ("WAM health analysis", WamHealthAnalysis.SelfTest),
                     ("Deep WAM Repair plan and safety guards", Repair.TokenBrokerReinstallSelfTest),
+                    ("Local repair log correlation and bounded HRESULT details", RepairLog.SelfTest),
                     ("Bounded read-only scan", ReadOnlyDiagnosticScan.SelfTest),
                     ("Isolated provider security and timeout rules", IsolatedDeviceProbe.SelfTest),
                     ("Secure Boot and virtual-guest classification", PlatformSecurityProbe.SelfTest),

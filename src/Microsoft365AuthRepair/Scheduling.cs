@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 namespace Microsoft365AuthRepair;
 
 internal enum ScheduledWorkerMode { Exe, PowerShell }
+internal sealed record TaskQueueResult(string Details, bool RequiresAttention);
 
 internal static class Scheduling
 {
@@ -115,7 +116,7 @@ internal static class Scheduling
         Enum.IsDefined(mode) && (action == "reregister" ||
             mode == ScheduledWorkerMode.Exe && action is ("full" or "reinstall"));
 
-    internal static string QueueForSid(WindowsProfile profile, bool userOnline, string repairAction,
+    internal static TaskQueueResult QueueForSid(WindowsProfile profile, bool userOnline, string repairAction,
         ScheduledWorkerMode mode = ScheduledWorkerMode.Exe, bool scheduleOnly = false)
     {
         if (!SidPattern.IsMatch(profile.Sid)) throw new ArgumentException("Invalid profile SID.");
@@ -160,18 +161,23 @@ internal static class Scheduling
             $startState = 'QUEUED'
             if ({{(startImmediately ? "$true" : "$false")}}) {
                 try { $null = $t.Run($null); $startState = 'START_REQUESTED' }
-                catch { $startState = 'START_REJECTED' }
+                catch {
+                    $startState = 'START_REJECTED'
+                    [Console]::Error.WriteLine(('Immediate start rejected (0x{0:X8}): {1}' -f $_.Exception.HResult, $_.Exception.Message))
+                }
             }
             Write-Output ('TASK_REGISTERED:' + $startState)
             """;
         var response = ExternalCommand.RunPowerShell(script, 60);
-        if (response.ExitCode != 0 ||
-            !response.StdOut.Contains("TASK_REGISTERED:", StringComparison.Ordinal))
+        var registration = ParseRegistrationState(response.StdOut);
+        if (response.ExitCode != 0 || registration is null)
             throw new IOException("Task Scheduler did not confirm registration for " + profile.Account +
                 ". " + RegistrationFailureDetail(response.ExitCode, response.StdErr, response.StdOut));
-        var launchRequested = response.StdOut.Contains("TASK_REGISTERED:START_REQUESTED", StringComparison.Ordinal);
+        var launchRequested = registration == "START_REQUESTED";
+        var immediateRejected = registration == "START_REJECTED" ||
+            (startImmediately && !launchRequested);
         var state = launchRequested ? "START REQUESTED" :
-            startImmediately ? "QUEUED (IMMEDIATE START REJECTED)" : "QUEUED FOR NEXT SIGN-IN";
+            immediateRejected ? "QUEUED (IMMEDIATE START NOT CONFIRMED)" : "QUEUED FOR NEXT SIGN-IN";
         var engine = mode == ScheduledWorkerMode.PowerShell ? "PowerShell" : "EXE";
         // Scheduler registration is not the same as repair completion.
         // A local, administrator-owned record survives one-shot task removal.
@@ -179,15 +185,29 @@ internal static class Scheduling
         try
         {
             TaskRunHistory.Record(new TrackedTaskRun(taskName, profile.Sid, runId,
-                engine, repairAction, DateTimeOffset.UtcNow, launchRequested));
+                engine, repairAction, DateTimeOffset.UtcNow, launchRequested)
+                { ImmediateStartRejected = immediateRejected });
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
                                    or ArgumentException or System.Text.Json.JsonException)
         {
             // Registration succeeded. Do not cause an accidental duplicate retry.
-            historyWarning = " [status history unavailable: " + ex.GetType().Name + "]";
+            historyWarning = " [status history unavailable: " + RepairLog.ExceptionDetail(ex) + "]";
         }
-        return $"{profile.Account}: {state} [{engine}] | {taskName}{historyWarning}";
+        var details = $"{profile.Account}: {state} [{engine}] | {taskName}" +
+            Environment.NewLine + "Run ID: " + runId + historyWarning;
+        if (immediateRejected)
+            details += Environment.NewLine + RegistrationFailureDetail(response.ExitCode, response.StdErr, response.StdOut);
+        return new TaskQueueResult(details, immediateRejected || historyWarning.Length != 0);
+    }
+
+    private static string? ParseRegistrationState(string stdout)
+    {
+        var markers = stdout.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Where(x => x.StartsWith("TASK_REGISTERED:", StringComparison.Ordinal)).ToArray();
+        if (markers.Length != 1) return null;
+        var state = markers[0]["TASK_REGISTERED:".Length..];
+        return state is "QUEUED" or "START_REQUESTED" or "START_REJECTED" ? state : null;
     }
 
     // The caller displays this only in local technical details. Never add
@@ -218,7 +238,10 @@ internal static class Scheduling
         var script = reader.ReadToEnd();
         var failureDetail = RegistrationFailureDetail(5, "Access is denied (0x80070005)", "");
         var boundedDetail = RegistrationFailureDetail(1, new string('x', 3000), new string('y', 3000));
-        return failureDetail.Contains("0x00000005", StringComparison.Ordinal)
+        return ParseRegistrationState("TASK_REGISTERED:START_REJECTED\r\n") == "START_REJECTED"
+            && ParseRegistrationState("TASK_REGISTERED:START_REQUESTED\nTASK_REGISTERED:QUEUED") is null
+            && ParseRegistrationState("TASK_REGISTERED:UNKNOWN") is null
+            && failureDetail.Contains("0x00000005", StringComparison.Ordinal)
             && failureDetail.Contains("Access is denied (0x80070005)", StringComparison.Ordinal)
             && failureDetail.Contains("stdout: (empty)", StringComparison.Ordinal)
             && boundedDetail.Contains("[truncated]", StringComparison.Ordinal)
@@ -243,20 +266,26 @@ internal static class Scheduling
             throw new UnauthorizedAccessException("Worker token does not match the intended Windows profile SID.");
 
         var doneDir = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft365AuthRepair", "Completed");
-        Directory.CreateDirectory(doneDir);
         var attempted = System.IO.Path.Combine(doneDir, runId + ".attempted");
         var complete = System.IO.Path.Combine(doneDir, runId + ".ok");
         try
         {
+            Directory.CreateDirectory(doneDir);
             using var onlyOnce = new FileStream(attempted, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             var bytes = Encoding.UTF8.GetBytes(DateTimeOffset.Now.ToString("O"));
             onlyOnce.Write(bytes);
         }
-        catch (IOException)
+        catch (IOException) when (File.Exists(attempted))
         {
-            // Even an unsuccessful full reset must not be silently repeated at every sign-in.
-            TryDeleteOwnTask(taskName);
+            // A second trigger must not repeat destructive work.
+            // Do not delete a running first instance's task or replace its log.
             return File.Exists(complete) ? 0 : 2;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            RepairLog.TryRecordRunFailure(runId, "Worker receipt setup", ex);
+            TryDeleteOwnTask(taskName);
+            return 2;
         }
 
         var exitCode = 2;
@@ -265,18 +294,18 @@ internal static class Scheduling
         {
             exitCode = repairAction switch
             {
-                "reinstall" => Repair.ReinstallTokenBroker(quiet: true),
-                "full" => Repair.Run(quiet: true),
-                _ => Repair.ReRegister(quiet: true)
+                "reinstall" => Repair.ReinstallTokenBroker(quiet: true, runId: runId),
+                "full" => Repair.Run(quiet: true, runId: runId),
+                _ => Repair.ReRegister(quiet: true, runId: runId)
             };
             if (exitCode == 0)
                 File.WriteAllText(complete, DateTimeOffset.UtcNow.ToString("O"));
             return exitCode;
         }
-        catch
+        catch (Exception ex)
         {
-            // The outer program still handles the error. Preserve a minimal
-            // failure receipt so the admin UI does not report a false success.
+            RepairLog.TryRecordRunFailure(runId, "Worker exception", ex);
+            // Preserve a failure receipt independently of the detailed log.
             exitCode = 2;
             return exitCode;
         }
@@ -285,8 +314,8 @@ internal static class Scheduling
             if (exitCode != 0)
             {
                 try { File.WriteAllText(failed, DateTimeOffset.UtcNow.ToString("O")); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { RepairLog.TryRecordRunFailure(runId, "Failure receipt could not be saved", ex); }
             }
             TryDeleteOwnTask(taskName);
         }

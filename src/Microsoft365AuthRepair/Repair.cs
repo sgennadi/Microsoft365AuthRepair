@@ -21,7 +21,7 @@ internal static class Repair
         @"Microsoft\TokenBroker\Accounts"
     ];
 
-    internal static int Run(bool quiet)
+    internal static int Run(bool quiet, string? runId = null)
     {
         Identity.RequireInteractiveUser();
         var ownSid = Identity.CurrentSid();
@@ -30,7 +30,7 @@ internal static class Repair
         if (shells.TryGetValue(session, out var owners) && owners.Count > 0 && !owners.Contains(ownSid))
             throw new InvalidOperationException("Process user differs from the desktop owner. Launch normally, not with Run as different user.");
 
-        using var log = new RepairLog(quiet);
+        using var log = new RepairLog(quiet, runId);
         log.Info($"Microsoft 365 Auth Repair {Version}, session={session}, account={Environment.UserDomainName}\\{Environment.UserName}");
         log.Warn("FULL RESET: Microsoft/Office sign-in caches will be deleted from this user only. Applications may require sign-in again.");
 
@@ -43,26 +43,26 @@ internal static class Repair
 
         // Force the broker to release resources, as successfully tested in an interactive user session.
         try { RegisterAppx(manifest); log.Info("Pre-reset WAM registration/shutdown complete."); }
-        catch (Exception ex) { log.Warn($"Could not prepare WAM before reset: {ex.Message}"); }
+        catch (Exception ex) { log.Warn($"Could not prepare WAM before reset: {RepairLog.ExceptionDetail(ex)}"); }
 
         try { log.Ok($"Office/Microsoft generic credentials removed: {Native.DeleteOfficeGenericCredentials()}"); }
-        catch (Exception ex) { log.Error($"Credential Manager: {ex.Message}"); }
+        catch (Exception ex) { log.Error($"Credential Manager: {RepairLog.ExceptionDetail(ex)}"); }
 
         foreach (var key in RegistryKeys)
         {
             try { DeleteRegistryKey(key, log); }
-            catch (Exception ex) { log.Error($"Registry {key}: {ex.Message}"); }
+            catch (Exception ex) { log.Error($"Registry {key}: {RepairLog.ExceptionDetail(ex)}"); }
         }
 
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         foreach (var relative in CacheRelativePaths)
         {
             try { DeleteCache(localAppData, relative, log); }
-            catch (Exception ex) { log.Error($"Cache {relative}: {ex.Message}"); }
+            catch (Exception ex) { log.Error($"Cache {relative}: {RepairLog.ExceptionDetail(ex)}"); }
         }
 
         try { RegisterAppx(manifest); log.Ok("AAD BrokerPlugin re-registered and verified for current user."); }
-        catch (Exception ex) { log.Error($"Final WAM re-registration: {ex.Message}"); }
+        catch (Exception ex) { log.Error($"Final WAM re-registration: {RepairLog.ExceptionDetail(ex)}"); }
         PrintJoinSummary(log);
         log.Info($"Completed. Errors={log.ErrorCount}; warnings={log.WarningCount}. Log={log.PathName}");
         return log.ErrorCount == 0 ? 0 : 2;
@@ -77,7 +77,7 @@ internal static class Repair
         @"Microsoft\OneAuth"
     ];
 
-    internal static int ReinstallTokenBroker(bool quiet)
+    internal static int ReinstallTokenBroker(bool quiet, string? runId = null)
     {
         Identity.RequireInteractiveUser();
         var sid = Identity.CurrentSid();
@@ -85,7 +85,7 @@ internal static class Repair
         var shells = Native.FindExplorerSessions();
         if (shells.TryGetValue(session, out var owners) && owners.Count > 0 && !owners.Contains(sid))
             throw new InvalidOperationException("Process account differs from the desktop owner.");
-        using var log = new RepairLog(quiet);
+        using var log = new RepairLog(quiet, runId);
         log.Warn("DEEP WAM REPAIR (TokenBroker): Microsoft generic credentials and three identity caches will be removed for this user; sign-in will be required again.");
         var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "SystemApps", "Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy", "AppxManifest.xml");
@@ -113,16 +113,16 @@ internal static class Repair
         }
         catch (Exception ex)
         {
-            log.Error("Preflight failed; no identity cleanup was started: " + ex.Message);
+            log.Error("Preflight failed; no identity cleanup was started: " + RepairLog.ExceptionDetail(ex));
             return 2;
         }
 
         try { log.Ok($"Microsoft generic credentials removed: {Native.DeleteOfficeGenericCredentials(microsoftOnly: true)}"); }
-        catch (Exception ex) { log.Error("Credential Manager: " + ex.Message); }
+        catch (Exception ex) { log.Error("Credential Manager: " + RepairLog.ExceptionDetail(ex)); }
         foreach (var key in RegistryKeys)
         {
             try { DeleteRegistryKey(key, log); }
-            catch (Exception ex) { log.Error($"Registry {key}: {ex.Message}"); }
+            catch (Exception ex) { log.Error($"Registry {key}: {RepairLog.ExceptionDetail(ex)}"); }
         }
         foreach (var relative in ReinstallCacheRelativePaths)
         {
@@ -135,7 +135,7 @@ internal static class Repair
                 if (SafeDirectoryExists(path)) throw new IOException("Cache still exists or was recreated by Windows.");
                 log.Ok("Deleted cache: " + relative);
             }
-            catch (Exception ex) { log.Error($"Cache {relative}: {ex.Message}"); }
+            catch (Exception ex) { log.Error($"Cache {relative}: {RepairLog.ExceptionDetail(ex)}"); }
         }
         // Recover even after a partial cleanup, but retain a failed result if
         // ANY stage failed. The system AppX package itself is not uninstalled.
@@ -144,7 +144,7 @@ internal static class Repair
             RegisterAppx(manifest, reinstall: true);
             log.Ok("AAD BrokerPlugin registration and package status verified.");
         }
-        catch (Exception ex) { log.Error("Final TokenBroker registration: " + ex.Message); }
+        catch (Exception ex) { log.Error("Final TokenBroker registration: " + RepairLog.ExceptionDetail(ex)); }
         PrintJoinSummary(log);
         log.Info($"Completed. Errors={log.ErrorCount}; warnings={log.WarningCount}. Log={log.PathName}");
         log.Info("Open Word or the affected Outlook app and complete a fresh interactive sign-in. Registration is not proof of successful Microsoft 365 sign-in.");
@@ -199,14 +199,14 @@ internal static class Repair
             !Scheduling.IsSupportedAction("reinstall", ScheduledWorkerMode.PowerShell);
     }
 
-    internal static int ReRegister(bool quiet)
+    internal static int ReRegister(bool quiet, string? runId = null)
     {
         Identity.RequireInteractiveUser();
         var sid = Identity.CurrentSid();
         var shells = Native.FindExplorerSessions();
         if (shells.TryGetValue(Identity.SessionId(), out var owners) && owners.Count > 0 && !owners.Contains(sid))
             throw new InvalidOperationException("Process account differs from the desktop owner. Run under the actual signed-in user.");
-        using var log = new RepairLog(quiet);
+        using var log = new RepairLog(quiet, runId);
         var manifest = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "SystemApps", "Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy", "AppxManifest.xml");
         if (!File.Exists(manifest))
@@ -219,7 +219,7 @@ internal static class Repair
             RegisterAppx(manifest);
             log.Ok("WAM/AAD BrokerPlugin registration VERIFIED for this user. No sign-out required unless problems persist.");
         }
-        catch (Exception ex) { log.Error("WAM re-registration failed: " + ex.Message); }
+        catch (Exception ex) { log.Error("WAM re-registration failed: " + RepairLog.ExceptionDetail(ex)); }
         return log.ErrorCount == 0 ? 0 : 2;
     }
 
@@ -346,7 +346,7 @@ internal static class Repair
             if (result.StdOut.Contains("AADSTS50155", StringComparison.OrdinalIgnoreCase))
                 log.Warn("AADSTS50155: device identity rejected by Entra ID; this application does not modify device registration.");
         }
-        catch (Exception ex) { log.Warn("dsregcmd diagnostics failed: " + ex.Message); }
+        catch (Exception ex) { log.Warn("dsregcmd diagnostics failed: " + RepairLog.ExceptionDetail(ex)); }
     }
 }
 
