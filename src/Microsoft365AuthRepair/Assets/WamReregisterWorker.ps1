@@ -228,7 +228,7 @@ public static class AuthRepairFixedUserTargets
         {
             var codes = new List<string>();
             foreach (int code in errors)
-                codes.Add(code + " (0x" + unchecked((uint)(0x80070000 | (code & 0xFFFF))).ToString("X8") + ")");
+                codes.Add(code + " (0x" + (0x80070000u | (unchecked((uint)code) & 0xFFFFu)).ToString("X8") + ")");
             throw new IOException("Credential Manager partial failure: removed=" + removed +
                 "; failed=" + failed + "; Win32=" + String.Join(", ", codes.ToArray()));
         }

@@ -146,7 +146,7 @@ internal static class Native
         if (failed > 0)
             throw new IOException($"Credential Manager failed to delete {failed} matching entries; {removed} removed. " +
                 "Win32 errors: " + string.Join(", ", errors.Order().Select(x =>
-                    $"{x} (0x{unchecked((uint)(0x80070000 | (x & 0xFFFF))):X8})")));
+                    $"{x} (0x{(0x80070000u | (unchecked((uint)x) & 0xFFFFu)):X8})")));
         return removed;
     }
 
