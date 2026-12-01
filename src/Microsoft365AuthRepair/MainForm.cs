@@ -963,6 +963,8 @@ internal sealed class MainForm : Form
             Environment.NewLine + UpdateUiText.T("Next: ", "Дальше: ", "הבא: ") +
             lastSmartDecision.NextAction;
         preflightSummary.Text = FormatPreflight(lastPreflight);
+        if (lastPreflight?.Services is { } services)
+            detail.Text += Environment.NewLine + Environment.NewLine + services.Format();
         deviceSecurityCard.ShowResult(lastDeviceProtection);
         applyRecommendation.Text = lastSmartDecision.Action switch
         {
@@ -1047,8 +1049,18 @@ internal sealed class MainForm : Form
             false => UpdateUiText.T("clock requires review", "проверьте время", "יש לבדוק את השעון"),
             _ => UpdateUiText.T("clock unverified", "время не проверено", "השעון לא נבדק")
         };
+        string services = check.Services switch
+        {
+            { NeedsCoreReview: true } => UpdateUiText.T("WAM services need review",
+                "Службы WAM требуют проверки", "יש לבדוק שירותי WAM"),
+            { CoreReadyForReview: true } => UpdateUiText.T("Core WAM services: no blocking configuration found",
+                "Основные службы WAM: блокирующая конфигурация не обнаружена", "שירותי WAM: לא זוהתה תצורה חוסמת"),
+            _ => UpdateUiText.T("WAM services not fully verified",
+                "Службы WAM проверены не полностью", "שירותי WAM לא אומתו במלואם")
+        };
         return UpdateUiText.T("PREFLIGHT", "ПРЕДВАРИТЕЛЬНАЯ ПРОВЕРКА", "בדיקה מוקדמת") +
             ": " + network + " · " + clock + Environment.NewLine + apps +
+            Environment.NewLine + services +
             (check.AppxDeploymentRestricted == true
                 ? Environment.NewLine + UpdateUiText.T(
                     "AppX enterprise deployment restriction detected (advisory only).",
@@ -1463,7 +1475,8 @@ internal sealed class MainForm : Form
         if (guided && (everyone || !reinstall || !lastDiagnosticComplete ||
             beforeRepair is not { CurrentUserContext: true, MicrosoftLoginReachable: true,
                 ClockAcceptable: true, OfficeAppsRunning: false } ||
-            beforeRepair.AppxDeploymentRestricted == true))
+            beforeRepair.AppxDeploymentRestricted == true ||
+            beforeRepair.Services?.CoreReadyForReview != true))
         {
             ShowStatus(UpdateUiText.T(
                 "Guided Deep WAM Repair paused: preflight changed or is incomplete. Check & Diagnose again.",

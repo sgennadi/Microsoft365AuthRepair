@@ -20,7 +20,7 @@ internal sealed record RepairComparisonSnapshot(DateTimeOffset CapturedUtc,
         "NewOutlook", "NewOutlookPackageStatus", "WebView2Runtime",
         "OfficeInstalled", "OfficeActivation", "OfficeLicenseHints",
         "MicrosoftLoginHTTPS", "ClockAlignment", "AppxDeploymentRestricted",
-        "TpmPresent", "TpmReady", "BitLockerProtection"
+        "TpmPresent", "TpmReady", "BitLockerProtection", "CoreWamServices"
     ];
 
     private static string Known(string? value, params string[] allowed) =>
@@ -82,6 +82,8 @@ internal sealed record RepairComparisonSnapshot(DateTimeOffset CapturedUtc,
             states["MicrosoftLoginHTTPS"] = Flag(preflight.MicrosoftLoginReachable);
             states["ClockAlignment"] = Flag(preflight.ClockAcceptable);
             states["AppxDeploymentRestricted"] = Flag(preflight.AppxDeploymentRestricted);
+            states["CoreWamServices"] = preflight.Services is { NeedsCoreReview: true } ? "REVIEW" :
+                preflight.Services is { CoreReadyForReview: true } ? "NO_BLOCKING_CONFIG" : "UNKNOWN";
         }
         if (!missing.Contains("TPM_BITLOCKER"))
         {

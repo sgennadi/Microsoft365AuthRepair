@@ -11,6 +11,7 @@ internal sealed record RepairPreflight(
     bool? ClockAcceptable, bool OfficeAppsRunning, string OfficeApps,
     bool? AppxDeploymentRestricted, string NetworkStatus)
 {
+    internal WamServiceSnapshot? Services { get; init; }
     internal bool BlocksFullReset =>
         !CurrentUserContext || ClockAcceptable == false || OfficeAppsRunning;
     internal bool NeedsNetworkReview => MicrosoftLoginReachable == false;
@@ -57,6 +58,7 @@ internal static class RepairPreflightProbe
     internal static async Task<RepairPreflight> CollectAsync(
         bool currentUserContext, CancellationToken cancellationToken = default)
     {
+        var services = WamServiceProbe.CaptureAsync(cancellationToken);
         var running = DetectOfficeApps();
         var restriction = ReadAppxRestriction();
         bool? loginOk = null, clockOk = null;
@@ -90,7 +92,10 @@ internal static class RepairPreflightProbe
             status = "HTTPS check unavailable: " + ex.GetType().Name;
         }
         return new RepairPreflight(currentUserContext, loginOk, clockOk,
-            running.Item1, running.Item2, restriction, status);
+            running.Item1, running.Item2, restriction, status)
+        {
+            Services = await services.ConfigureAwait(false)
+        };
     }
 
     internal static bool SelfTest()

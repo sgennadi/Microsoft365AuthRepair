@@ -36,6 +36,12 @@ internal sealed class DiagnosticsCenter : Form
         Text = UpdateUiText.T("Windows event logs", "Журналы событий Windows", "יומני אירועים של Windows"),
         Margin = new Padding(0, 7, 8, 5)
     };
+    private readonly LinkLabel wamServices = new()
+    {
+        AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
+        Text = UpdateUiText.T("WAM services", "Службы WAM", "שירותי WAM"),
+        Margin = new Padding(0, 7, 8, 5)
+    };
     private readonly Button close = UiTheme.CreateActionButton(
         UpdateUiText.T("Close", "Закрыть", "סגור"));
     private bool collecting;
@@ -87,6 +93,13 @@ internal sealed class DiagnosticsCenter : Form
         links.Controls.Add(open);
         links.Controls.Add(repairLogs);
         links.Controls.Add(windowsEvents);
+        links.Controls.Add(wamServices);
+        wamServices.LinkClicked += (_, _) =>
+        {
+            if (collecting) return;
+            using var viewer = new WamServiceForm();
+            viewer.ShowDialog(this);
+        };
         windowsEvents.LinkClicked += (_, _) =>
         {
             if (collecting) return;
@@ -165,6 +178,7 @@ internal sealed class DiagnosticsCenter : Form
     internal bool HasLocalUtilities =>
         open.Parent is FlowLayoutPanel &&
         repairLogs.Parent == open.Parent && windowsEvents.Parent == open.Parent &&
+        wamServices.Parent == open.Parent && !string.IsNullOrWhiteSpace(wamServices.Text) &&
         !string.IsNullOrWhiteSpace(windowsEvents.Text) &&
         !string.IsNullOrWhiteSpace(open.Text) &&
         !string.IsNullOrWhiteSpace(repairLogs.Text);

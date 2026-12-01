@@ -16,6 +16,8 @@ internal static class Program
                 return UpdateHandoff.RunHelper(args[1]);
             // Internal only. Fixed, read-only stages for bounded native
             // Windows WMI/TPM providers; no identity or account changes.
+            if (args.Length == 1 && args[0] == "--read-only-wam-services")
+                return WamServiceProbe.RunReadOnlyWorker();
             if (args.Length == 2 && args[0] == "--read-only-device-probe")
                 return IsolatedDeviceProbe.RunReadOnlyWorker(args[1]);
             // First-logon auto-repair was removed: users without an existing
@@ -97,6 +99,8 @@ internal static class Program
                     ("Before/after typed evidence, timing and correlation", RepairComparison.SelfTest),
                     ("Before/after comparison viewer", RepairComparisonForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
+                    ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),
+                    ("WAM services viewer", WamServiceForm.SelfTest),
                     ("Office subscription activation parser", OfficeActivationProbe.SelfTest),
                     ("BitKeyBridge-style Graph session policy", GraphSignInSession.SelfTest),
                     ("Optional Entra review UI", entraReview.SelfTest),

@@ -7,7 +7,8 @@ internal enum SmartRepairAction
     None, ReviewDeviceTrust, ReviewSession, ReviewNetwork,
     ReRegisterWam, ReviewOfficeLicensing, VerifyAppSignIn, ReviewPolicy,
     ReviewTpmState, ReviewTpmAttestation, ReviewWritableDc, ReviewBitLocker,
-    ReviewOutlook, ReviewSignInError, ReviewRepairHistory, ConsiderDeepWamRepair
+    ReviewOutlook, ReviewSignInError, ReviewRepairHistory, ConsiderDeepWamRepair,
+    ReviewWamServices
 }
 
 internal sealed record SmartRepairDecision(
@@ -134,6 +135,16 @@ internal static class SmartRepairEngine
                   "Проверьте сеть/VPN и повторите диагностику до сброса кешей.",
                   "בדוק רשת או VPN והפעל שוב את הבדיקה."), false, false);
 
+        if (preflight?.Services?.NeedsCoreReview == true)
+            return new(SmartRepairAction.ReviewWamServices,
+                T("WAM or AppX services need review", "Проверьте службы WAM и AppX", "יש לבדוק שירותי WAM ו-AppX"),
+                T("A relevant machine service is disabled, missing or stopped despite automatic startup. This is a local service finding, not proof of the sign-in cause.",
+                    "Связанная системная служба отключена, отсутствует либо остановлена при автоматическом типе запуска. Это локальный признак, а не доказательство причины ошибки.",
+                    "שירות מערכת רלוונטי מושבת, חסר או עצור למרות הפעלה אוטומטית. זהו ממצא מקומי ולא הוכחה לסיבת הכשל."),
+                T("Review WAM services in Diagnostics & reports and ask IT to check the intended configuration. Do not reset identity caches before reviewing the service issue.",
+                    "Откройте WAM services в Diagnostics & reports и проверьте с IT требуемую конфигурацию. Не очищайте кеши до проверки службы.",
+                    "פתח שירותי WAM באבחון ודוחות ובדוק את התצורה עם IT לפני ניקוי מטמונים."), false, true);
+
         if (SignalIs(wam, "BrokerPlugin", WamSignalState.Attention))
         {
             var blocked = preflight?.OfficeAppsRunning == true;
@@ -232,7 +243,7 @@ internal static class SmartRepairEngine
         if (basic.Action is SmartRepairAction.ReviewDeviceTrust or SmartRepairAction.ReviewTpmState
             or SmartRepairAction.ReviewTpmAttestation or SmartRepairAction.ReviewWritableDc
             or SmartRepairAction.ReviewBitLocker or SmartRepairAction.ReviewNetwork
-            or SmartRepairAction.ReviewPolicy)
+            or SmartRepairAction.ReviewPolicy or SmartRepairAction.ReviewWamServices)
             return basic;
         if (reportedWorking)
             return new(SmartRepairAction.None,
@@ -295,6 +306,7 @@ internal static class SmartRepairEngine
             bool safe = preflight is { CurrentUserContext: true, MicrosoftLoginReachable: true,
                 ClockAcceptable: true, OfficeAppsRunning: false } &&
                 preflight.AppxDeploymentRestricted != true &&
+                preflight.Services?.CoreReadyForReview == true &&
                 SignalIs(wam, "BrokerPlugin", WamSignalState.Good) &&
                 !SignalIs(wam, "AzureAdPrt", WamSignalState.Attention) &&
                 !SignalIs(wam, "WamDefaultSet", WamSignalState.Attention);
@@ -324,7 +336,8 @@ internal static class SmartRepairEngine
         const string raw = "BrokerPlugin: PRESENT\nAzureAdJoined: YES\nDomainJoined: YES\n" +
             "DeviceAuthStatus: SUCCESS\nAzureAdPrt: YES\nWamDefaultSet: YES";
         var wam = WamHealthAnalysis.Evaluate(raw, true);
-        var pre = new RepairPreflight(true, true, true, false, "", null, "OK");
+        var pre = new RepairPreflight(true, true, true, false, "", null, "OK")
+        { Services = WamServiceSnapshot.Sample() };
         var e = SignInScenarioEvidence.Empty with {
             Browser = SignInTrial.Works, NewOutlook = SignInTrial.Fails,
             ClassicOutlook = SignInTrial.Fails, ErrorCode = "AADSTS70008",
@@ -350,6 +363,10 @@ internal static class SmartRepairEngine
             !Check(e, pre with { AppxDeploymentRestricted = true }).SafeToOfferRepair &&
             !Check(e, pre with { MicrosoftLoginReachable = false }).SafeToOfferRepair &&
             !Check(e, pre with { ClockAcceptable = null }).SafeToOfferRepair &&
+            !Check(e, pre with { Services = null }).SafeToOfferRepair &&
+            Check(e, pre with { Services = WamServiceSnapshot.Sample(disabledCore: true) }).Action ==
+                SmartRepairAction.ReviewWamServices &&
+            !Check(e, pre with { Services = WamServiceSnapshot.Sample(disabledCore: true) }).SafeToOfferRepair &&
             SignInScenarioEvidence.SelfTest();
     }
 
