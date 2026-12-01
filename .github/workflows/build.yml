@@ -163,7 +163,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
-          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall', '--read-only-event-log Application 24', '--read-only-event-log Microsoft-Windows-AAD/Operational 25', '--native-task-register INVALID INVALID reregister EXE 0', '--native-task-register S-1-5-21-1-2-3-4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa full PowerShell 0', '--native-task-delete-own INVALID INVALID reregister', '--native-task-inventory INVALID', '--read-only-appx INVALID')) {
+          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall', '--read-only-event-log Application 24', '--read-only-event-log Microsoft-Windows-AAD/Operational 25', '--native-task-register INVALID INVALID reregister EXE 0', '--native-task-register S-1-5-21-1-2-3-4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa full PowerShell 0', '--native-task-delete-own INVALID INVALID reregister', '--native-task-inventory INVALID', '--read-only-appx INVALID', '--native-wam-deployment INVALID INVALID', '--native-wam-deployment register INVALID', '--native-wam-deployment deep INVALID')) {
             $test = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait
             if ($test.ExitCode -ne 2) {
               throw "Background worker accepted invalid input: $arguments ($($test.ExitCode))"
@@ -273,6 +273,28 @@ jobs:
             }
             finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
           }
+      - name: Smoke-test native WAM deployment capability (read-only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $out = Join-Path $env:RUNNER_TEMP ("wam-capability-" + [guid]::NewGuid().ToString("N") + ".txt")
+          try {
+            # API discovery only; never register a package or clear caches in CI.
+            $p = Start-Process -FilePath $exe -ArgumentList "--native-wam-deployment probe $sid" -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(30000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Native WAM capability probe exceeded deadline.'
+            }
+            $line = (Get-Content -LiteralPath $out -Raw).Trim()
+            if ($p.ExitCode -ne 0 -or $line -cne 'WAM|READY|CAPABILITY|00000000') {
+              if ($line -match '^WAM\|NOT_VERIFIED\|(CONTEXT|MANIFEST|CAPABILITY|QUERY|REGISTER|VERIFY)\|[0-9A-F]{8}$') { Write-Host $line }
+              throw 'Native WAM API capability not verified.'
+            }
+            Write-Host 'Native WAM deployment API available: PASS (no registration attempted).'
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:

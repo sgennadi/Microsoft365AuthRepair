@@ -24,6 +24,8 @@ internal static class Program
                 return NativeTaskScheduler.RunInventoryWorker(args[1]);
             if (args.Length == 1 && args[0] == "--read-only-task-scheduler")
                 return NativeTaskScheduler.RunReadOnlyProbe();
+            if (args.Length == 3 && args[0] == "--native-wam-deployment")
+                return NativeWamDeployment.RunWorker(args[1], args[2]);
             if (args.Length == 2 && args[0] == "--read-only-appx")
                 return NativeAppxProbe.RunWorker(args[1]);
             if (args.Length == 1 && args[0] == "--read-only-wam-services")

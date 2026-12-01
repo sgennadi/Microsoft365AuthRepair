@@ -24,9 +24,15 @@ The BrokerPlugin and New Outlook read-only registration probes now use the Windo
 
 References: https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.findpackagesforuserwithpackagetypes and https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.packagestatus.verifyisok.
 
+## Phase 3b — native BrokerPlugin registration
+
+The ordinary EXE paths for Re-register WAM, Full Reset and Deep WAM Repair now use PackageManager.RegisterPackageAsync on the fixed Windows SystemApps BrokerPlugin manifest. No caller-controlled path, package, target user or deployment options enter the worker. DevelopmentMode is never set; normal registration uses ForceTargetApplicationShutdown when available, otherwise ForceApplicationShutdown, and Deep uses ForceApplicationShutdown. Native capability discovery, current-user/desktop checks, non-redirected system manifest and a read-only package query are required before Deep cleanup. Full Reset now stops before identity cleanup if its preparation registration is not verified. The existing cleanup-first Deep sequence and exact cache/credential scope remain unchanged. A second session check after preflight prevents beginning cleanup if Office apps re-opened. The same EXE worker uses WinRT async cancellation and a hard parent timeout; cancellation or a lost response is not proof the service stopped processing. No automatic retry or implicit PowerShell fallback. Return status distinguishes API readiness, verified registration with a healthy package, and an unverified stage/HRESULT. This is not proof of Microsoft 365 sign-in. The explicit independent PowerShell scheduled worker remains unchanged. CI checks API presence without deploying the package, rejects invalid worker arguments and tests options, scope and protocol. Actual registration, AppX policy enforcement and both reset paths require controlled Windows validation.
+
+References: https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.registerpackageasync and https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.deploymentoptions.
+
 ## Remaining phases
 
-- Replace AppX queries/registration/reset with equivalent Windows deployment APIs, including actual supported Windows builds and worker security context.
+- Phase 3c: replace New Outlook reset with the supported Windows Deployment reset API, with exact package matching and version gating. Validate all native mutations on pilot profiles before broad deployment.
 - Retain the independent PowerShell scheduled-worker option only as an explicit Advanced fallback until deployment parity and existing-task migration are verified.
 
 No changes to the published Stable version or release assets. Version and release workflow are not advanced until migration and tests are ready.

@@ -43,7 +43,13 @@ internal static class Repair
 
         // Force the broker to release resources, as successfully tested in an interactive user session.
         try { RegisterAppx(manifest); log.Info("Pre-reset WAM registration/shutdown complete."); }
-        catch (Exception ex) { log.Warn($"Could not prepare WAM before reset: {RepairLog.ExceptionDetail(ex)}"); }
+        catch (Exception ex)
+        {
+            // Do not remove identity data after an unconfirmed preparation,
+            // especially after a deployment request that may still be active.
+            log.Error("WAM preparation not verified; no identity cleanup started: " + RepairLog.ExceptionDetail(ex));
+            return 2;
+        }
 
         try { log.Ok($"Office/Microsoft generic credentials removed: {Native.DeleteOfficeGenericCredentials()}"); }
         catch (Exception ex) { log.Error($"Credential Manager: {RepairLog.ExceptionDetail(ex)}"); }
@@ -104,13 +110,11 @@ internal static class Repair
                 var path = CheckedReinstallCachePath(localRoot, relative);
                 if (SafeDirectoryExists(path)) VerifyNoReparsePoint(path);
             }
-            var capability = ExternalCommand.RunPowerShell(
-                "$ErrorActionPreference='Stop';$c=Get-Command Add-AppxPackage -ErrorAction Stop;" +
-                "if(-not $c.Parameters.ContainsKey('ForceApplicationShutdown')){throw 'Required AppX shutdown parameter unavailable.'};" +
-                "$null=Get-Command Get-AppxPackage -ErrorAction Stop;'REINSTALL_READY'", 20);
-            if (capability.ExitCode != 0 || !capability.StdOut.Split('\n',
-                StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Contains("REINSTALL_READY"))
-                throw new IOException("AppX capability check failed: " + capability.StdErr.Trim());
+            NativeWamDeployment.CheckBeforeDeepRepair(manifest);
+            // A capability query can take time: recheck this session before
+            // starting the cleanup-first sequence.
+            if (RepairPreflightProbe.DetectOfficeApps(session).Item1)
+                throw new InvalidOperationException("Close Office, Outlook and Teams before cleanup.");
         }
         catch (Exception ex)
         {
@@ -188,13 +192,9 @@ internal static class Repair
 
     internal static bool TokenBrokerReinstallSelfTest()
     {
-        var script = AppxRegistrationScript("C:\\Windows\\SystemApps\\AppxManifest.xml", reinstall: true);
         return ReinstallCacheRelativePaths.SequenceEqual(CacheRelativePaths.Take(3)) &&
             RegistryKeys.Length == 2 &&
-            script.Contains("$a.ForceApplicationShutdown=$true", StringComparison.Ordinal) &&
-            !script.Contains("ForceTargetApplicationShutdown", StringComparison.Ordinal) &&
-            script.Contains("Get-AppxPackage", StringComparison.Ordinal) &&
-            script.Contains("$p.Status", StringComparison.Ordinal) &&
+            NativeWamDeployment.SelfTest() &&
             Native.CredentialSelectionSelfTest() &&
             Scheduling.IsSupportedAction("reinstall", ScheduledWorkerMode.Exe) &&
             Scheduling.IsSupportedAction("reinstall", ScheduledWorkerMode.PowerShell) &&
@@ -269,30 +269,8 @@ internal static class Repair
         return output.ToString();
     }
 
-    private static string AppxRegistrationScript(string manifest, bool reinstall)
-    {
-        // Only AppX registration uses the Windows PowerShell AppX cmdlet. All cleanup logic is native .NET.
-        var escaped = manifest.Replace("'", "''", StringComparison.Ordinal);
-        var shutdown = reinstall
-            ? "if($c.Parameters.ContainsKey('ForceApplicationShutdown')){$a.ForceApplicationShutdown=$true}else{throw 'Required AppX shutdown parameter unavailable.'};"
-            : "if($c.Parameters.ContainsKey('ForceTargetApplicationShutdown')){$a.ForceTargetApplicationShutdown=$true}" +
-                "elseif($c.Parameters.ContainsKey('ForceApplicationShutdown')){$a.ForceApplicationShutdown=$true};";
-        return "$ErrorActionPreference='Stop';" +
-            "$c=Get-Command Add-AppxPackage -ErrorAction Stop;" +
-            "$a=@{ Path='" + escaped + "'; Register=$true; DisableDevelopmentMode=$true; ErrorAction='Stop' };" +
-            shutdown + "Add-AppxPackage @a | Out-Null;" +
-            "$p=Get-AppxPackage -Name Microsoft.AAD.BrokerPlugin -ErrorAction Stop;" +
-            (reinstall ? "$p=$p | Sort-Object Version -Descending | Select-Object -First 1;" : "") +
-            "if(-not $p){throw 'WAM registration could not be verified.'};" +
-            (reinstall ? "if([string]$p.Status -ne 'Ok'){throw 'BrokerPlugin package status not verified as Ok.'};" : "");
-    }
-
-    private static void RegisterAppx(string manifest, bool reinstall = false)
-    {
-        var result = ExternalCommand.RunPowerShell(AppxRegistrationScript(manifest, reinstall), 180);
-        if (result.ExitCode != 0)
-            throw new IOException($"Add-AppxPackage failed (exit {result.ExitCode}, 0x{result.ExitCode:X8}): {result.StdErr.Trim()} {result.StdOut.Trim()}");
-    }
+    private static void RegisterAppx(string manifest, bool reinstall = false) =>
+        NativeWamDeployment.Register(manifest, reinstall);
 
     private static void DeleteRegistryKey(string path, RepairLog log)
     {

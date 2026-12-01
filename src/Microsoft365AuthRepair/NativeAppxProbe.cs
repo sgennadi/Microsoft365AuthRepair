@@ -35,6 +35,8 @@ internal static class NativeAppxProbe
         version != new Version(0, 0, 0, 0) &&
         version.ToString() == text;
 
+    internal static NativeAppxEvidence QueryBroker() => Query(BrokerFamily);
+
     private static NativeAppxEvidence Query(string family)
     {
         try
