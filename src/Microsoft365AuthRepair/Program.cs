@@ -18,6 +18,8 @@ internal static class Program
             // Windows WMI/TPM providers; no identity or account changes.
             if (args.Length == 1 && args[0] == "--read-only-wam-services")
                 return WamServiceProbe.RunReadOnlyWorker();
+            if (args.Length == 3 && args[0] == "--read-only-event-log")
+                return WindowsEventLogProbe.RunReadOnlyWorker(args[1], args[2]);
             if (args.Length == 2 && args[0] == "--read-only-device-probe")
                 return IsolatedDeviceProbe.RunReadOnlyWorker(args[1]);
             // First-logon auto-repair was removed: users without an existing
@@ -96,7 +98,7 @@ internal static class Program
                     ("Smart repair evidence priority", SmartRepairEngine.SelfTest),
                     ("Smart Repair 2.0 scenario routing and guarded escalation", SmartRepairEngine.ScenarioSelfTest),
                     ("Sign-in symptoms input and local-only evidence", SignInSymptomsDialog.SelfTest),
-                    ("Windows event log bounded query, redaction and status parsing", WindowsEventLogProbe.SelfTest),
+                    ("Native Windows event log fixed query, scope filtering and protocol", WindowsEventLogProbe.SelfTest),
                     ("Windows event log viewer and controls", WindowsEventLogForm.SelfTest),
                     ("Before/after typed evidence, timing and correlation", RepairComparison.SelfTest),
                     ("Before/after comparison viewer", RepairComparisonForm.SelfTest),

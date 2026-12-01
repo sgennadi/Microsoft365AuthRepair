@@ -1,4 +1,6 @@
+using System.Diagnostics.Eventing.Reader;
 using System.Globalization;
+using System.Security.Principal;
 using System.Drawing;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -27,71 +29,135 @@ internal static class WindowsEventLogProbe
     private static readonly Regex ExactCode = new(@"\A(?:" + CodePattern.Replace("(?i)","") + @")\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
     private static readonly string[] States =
-        ["OK", "EMPTY", "DISABLED", "MISSING", "ACCESS_DENIED", "UNAVAILABLE"];
+        ["OK", "EMPTY", "DISABLED", "MISSING", "ACCESS_DENIED", "UNAVAILABLE", "TIMEOUT"];
 
     private static AuthEventChannel Unavailable(string channel, string reason = "UNAVAILABLE") =>
         new(channel, reason, [], 0, false);
 
-    // Only fixed channel names and a bounded time window can enter this
-    // command. No external user text is interpolated, no logs are enabled
-    // or cleared, and no raw event Message/XML/SID is emitted.
-    internal static string BuildScript(string channel, int hours)
+    // Local log names and time windows are fixed. No caller-controlled XPath,
+    // remote session, log file or provider name. The read-only child process
+    // contains any blocking Windows API call, including message formatting.
+    private static bool ValidRequest(string channel, int hours) =>
+        Channels.Contains(channel, StringComparer.Ordinal) && hours is (24 or 72);
+
+    internal static string BuildQuery(string channel, int hours)
     {
-        if (!Channels.Contains(channel, StringComparer.Ordinal) || hours is not (24 or 72))
+        if (!ValidRequest(channel, hours))
             throw new ArgumentException("Invalid event log query.");
-        return "$log='" + channel + "';$hours=" + hours.ToString(CultureInfo.InvariantCulture) + ";"
-            + "$limit=" + MaxEvents.ToString(CultureInfo.InvariantCulture) + ";"
-            + "$pattern='" + CodePattern + "';"
-            + """
-              $ErrorActionPreference='Stop'
-              $ProgressPreference='SilentlyContinue'
-              function FailState($r) {
-                  $id=[string]$r.FullyQualifiedErrorId
-                  if ($id -like 'NoMatchingLogsFound,*' -or $r.Exception -is [System.Diagnostics.Eventing.Reader.EventLogNotFoundException]) { return 'MISSING' }
-                  if ($r.Exception -is [UnauthorizedAccessException] -or $r.Exception.HResult -eq -2147024891 -or $r.CategoryInfo.Category -eq 'PermissionDenied') { return 'ACCESS_DENIED' }
-                  return 'UNAVAILABLE'
-              }
-              try {
-                  $meta=Get-WinEvent -ListLog $log -ErrorAction Stop
-                  if (-not $meta.IsEnabled) { 'STATUS|DISABLED|0|0'; return }
-                  $own=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-                  if ([string]::IsNullOrWhiteSpace($own)) { 'STATUS|UNAVAILABLE|0|0';return }
-                  try {
-                      $entries=@(Get-WinEvent -FilterHashtable @{LogName=$log;StartTime=(Get-Date).AddHours(-$hours);Level=@(1,2,3)} -MaxEvents $limit -ErrorAction Stop)
-                  } catch {
-                      if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound,*') { 'STATUS|EMPTY|0|0';return }
-                      throw
-                  }
-                  $skipped=0
-                  foreach($ev in $entries) {
-                      try {
-                          $scope='UNATTRIBUTED'
-                          if ($null -ne $ev.UserId) {
-                              $sid=$ev.UserId.Value
-                              if ($sid -ceq $own) { $scope='PROCESS_USER' }
-                              elseif ($sid -in @('S-1-5-18','S-1-5-19','S-1-5-20')) { $scope='SYSTEM' }
-                              else { $skipped++;continue }
-                          }
-                          if ($null -eq $ev.TimeCreated -or $ev.Level -notin @(1,2,3)) { continue }
-                          $codes='-'
-                          try {
-                              $message=[string]$ev.Message
-                              if ($message.Length -gt 16384) { $message=$message.Substring(0,16384) }
-                              $found=@([regex]::Matches($message,$pattern,[Text.RegularExpressions.RegexOptions]::CultureInvariant,[TimeSpan]::FromMilliseconds(100)) |
-                                  ForEach-Object { $_.Value.ToUpperInvariant() } |
-                                  Select-Object -Unique -First 3)
-                              if ($found.Count -gt 0) { $codes=$found -join ',' }
-                          } catch { }
-                          $utc=([DateTimeOffset]$ev.TimeCreated).ToUniversalTime().ToString('O',[Globalization.CultureInfo]::InvariantCulture)
-                          'EVENT|{0}|{1}|{2}|{3}|{4}' -f $utc,$ev.Id,$ev.Level,$scope,$codes
-                      } finally { $ev.Dispose() }
-                  }
-                  $capped=if ($entries.Count -ge $limit) { 1 } else { 0 }
-                  'STATUS|OK|{0}|{1}' -f $skipped,$capped
-              } catch {
-                  'STATUS|{0}|0|0' -f (FailState $_)
-              }
-              """;
+        var milliseconds = (hours * 3600000L).ToString(CultureInfo.InvariantCulture);
+        return "*[System[(Level=1 or Level=2 or Level=3) and " +
+            "TimeCreated[timediff(@SystemTime) <= " + milliseconds + "]]]";
+    }
+
+    private static string ScopeOf(string? sid, string own) =>
+        sid is null ? "UNATTRIBUTED" :
+        sid == own ? "PROCESS_USER" :
+        sid is "S-1-5-18" or "S-1-5-19" or "S-1-5-20" ? "SYSTEM" : "SKIP";
+
+    private static string ExtractCodes(string? message)
+    {
+        if (string.IsNullOrEmpty(message)) return "-";
+        if (message.Length > 16384) message = message[..16384];
+        try
+        {
+            var found = new HashSet<string>(StringComparer.Ordinal);
+            var ordered = new List<string>(3);
+            foreach (Match match in Regex.Matches(message, CodePattern,
+                RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
+            {
+                string code = match.Value.ToUpperInvariant();
+                if (found.Add(code)) ordered.Add(code);
+                if (ordered.Count == 3) break;
+            }
+            return ordered.Count == 0 ? "-" : string.Join(",", ordered);
+        }
+        catch (RegexMatchTimeoutException) { return "-"; }
+    }
+
+    private static string FailureState(Exception ex) => ex switch
+    {
+        EventLogNotFoundException => "MISSING",
+        UnauthorizedAccessException or System.Security.SecurityException => "ACCESS_DENIED",
+        EventLogException when unchecked((uint)ex.HResult) == 0x80070005u => "ACCESS_DENIED",
+        System.ComponentModel.Win32Exception { NativeErrorCode: 5 } => "ACCESS_DENIED",
+        TimeoutException => "TIMEOUT",
+        _ => "UNAVAILABLE"
+    };
+
+    private static AuthEventChannel ReadNative(string channel, int hours)
+    {
+        if (!ValidRequest(channel, hours)) throw new ArgumentException("Invalid event log query.");
+        try
+        {
+            using var config = new EventLogConfiguration(channel);
+            if (!config.IsEnabled) return Unavailable(channel, "DISABLED");
+            using var identity = WindowsIdentity.GetCurrent();
+            var own = identity.User?.Value;
+            if (string.IsNullOrWhiteSpace(own)) return Unavailable(channel);
+            var query = new EventLogQuery(channel, PathType.LogName, BuildQuery(channel, hours))
+            {
+                ReverseDirection = true,
+                TolerateQueryErrors = false
+            };
+            using var reader = new EventLogReader(query) { BatchSize = MaxEvents };
+            var rows = new List<AuthEvent>(MaxEvents);
+            int scanned = 0, skipped = 0;
+            while (scanned < MaxEvents)
+            {
+                using var record = reader.ReadEvent(TimeSpan.FromSeconds(3));
+                if (record is null) break;
+                scanned++;
+                string scope = ScopeOf(record.UserId?.Value, own);
+                if (scope == "SKIP") { skipped++; continue; }
+                if (record.TimeCreated is not DateTime created ||
+                    record.Level is not byte level || level is < 1 or > 3 ||
+                    record.Id is < 0 or > 65535)
+                    continue;
+                // Only render messages after account-scope filtering. The
+                // rendered text never leaves the worker or enters its logs.
+                string codes = "-";
+                try { codes = ExtractCodes(record.FormatDescription()); }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { }
+                rows.Add(new(new DateTimeOffset(created).ToUniversalTime(), record.Id,
+                    level, scope, codes));
+            }
+            return scanned == 0 ? Unavailable(channel, "EMPTY") :
+                new(channel, "OK", rows, skipped, scanned == MaxEvents);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // A failure partway through a channel is not an empty/healthy log.
+            // Discard incomplete rows rather than presenting them as complete.
+            return Unavailable(channel, FailureState(ex));
+        }
+    }
+
+    private static string Encode(AuthEventChannel channel)
+    {
+        var text = new StringBuilder();
+        foreach (var row in channel.Events)
+            text.AppendLine(FormattableString.Invariant(
+                $"EVENT|{row.Utc:O}|{row.EventId}|{row.Level}|{row.Scope}|{row.Codes}"));
+        text.AppendLine(FormattableString.Invariant(
+            $"STATUS|{channel.State}|{channel.SkippedOtherUsers}|{(channel.Capped ? 1 : 0)}"));
+        return text.ToString();
+    }
+
+    internal static int RunReadOnlyWorker(string channel, string window)
+    {
+        if (window is not ("24" or "72") ||
+            !int.TryParse(window, NumberStyles.None, CultureInfo.InvariantCulture, out int hours) ||
+            !ValidRequest(channel, hours)) return 2;
+        try
+        {
+            var snapshot = ReadNative(channel, hours);
+            using var writer = new StreamWriter(Console.OpenStandardOutput(),
+                new UTF8Encoding(false), 1024, leaveOpen: true);
+            writer.Write(Encode(snapshot));
+            writer.Flush();
+            return 0;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return 3; }
     }
 
     // Strict typed protocol. Never show child stderr or unexpected output
@@ -149,7 +215,10 @@ internal static class WindowsEventLogProbe
     {
         try
         {
-            var response = ExternalCommand.RunPowerShell(BuildScript(channel, hours), TimeoutSeconds);
+            if (!ValidRequest(channel, hours)) throw new ArgumentException("Invalid event log query.");
+            var response = ExternalCommand.Run(Application.ExecutablePath,
+                ["--read-only-event-log", channel, hours.ToString(CultureInfo.InvariantCulture)],
+                TimeoutSeconds);
             return response.ExitCode == 0 ? Parse(channel, response.StdOut) : Unavailable(channel);
         }
         catch (TimeoutException) { return Unavailable(channel, "TIMEOUT"); }
@@ -185,9 +254,9 @@ internal static class WindowsEventLogProbe
         var log = Channels[0];
         const string evt = "EVENT|2026-12-01T14:35:09.0000000+00:00|1098|2|PROCESS_USER|AADSTS70008,0XCAA20003\n";
         var ok = Parse(log, evt + "STATUS|OK|1|0");
-        var script = BuildScript(log, 24);
+        var query = BuildQuery(log, 24);
         bool rejected = false;
-        try { _ = BuildScript("Application';invalid", 24); }
+        try { _ = BuildQuery("Application';invalid", 24); }
         catch (ArgumentException) { rejected = true; }
         return rejected && Channels.Length == 4 && MaxEvents == 20 && TimeoutSeconds == 15 &&
             ok.State == "OK" && ok.Events.Count == 1 && ok.SkippedOtherUsers == 1 &&
@@ -200,11 +269,25 @@ internal static class WindowsEventLogProbe
             Parse(log, evt + "STATUS|EMPTY|0|0").State == "INVALID_OUTPUT" &&
             Parse(log, "STATUS|OK|21|1").State == "INVALID_OUTPUT" &&
             Parse(log, evt).State == "INVALID_OUTPUT" &&
-            script.Contains("Get-WinEvent -FilterHashtable", StringComparison.Ordinal) &&
-            script.Contains("-MaxEvents $limit", StringComparison.Ordinal) &&
-            !script.Contains("Clear-WinEvent", StringComparison.OrdinalIgnoreCase) &&
-            !script.Contains("wevtutil", StringComparison.OrdinalIgnoreCase) &&
-            !script.Contains("Set-ItemProperty", StringComparison.OrdinalIgnoreCase);
+            query == "*[System[(Level=1 or Level=2 or Level=3) and TimeCreated[timediff(@SystemTime) <= 86400000]]]" &&
+            BuildQuery(log, 72).Contains("259200000", StringComparison.Ordinal) &&
+            RunReadOnlyWorker("Application", "24") == 2 &&
+            RunReadOnlyWorker(log, "25") == 2 &&
+            RunReadOnlyWorker(log, "024") == 2 &&
+            RunReadOnlyWorker(log + " ", "24") == 2 &&
+            ScopeOf("S-1-5-21-1", "S-1-5-21-1") == "PROCESS_USER" &&
+            ScopeOf("S-1-5-18", "S-1-5-21-1") == "SYSTEM" &&
+            ScopeOf(null, "S-1-5-21-1") == "UNATTRIBUTED" &&
+            ScopeOf("S-1-5-21-2", "S-1-5-21-1") == "SKIP" &&
+            ExtractCodes("private@example.test AADSTS70008 0xcaa20003 AADSTS70008 0x80070005 0x80090016") ==
+                "AADSTS70008,0XCAA20003,0X80070005" &&
+            ExtractCodes(new string('x', 16384) + " AADSTS70008") == "-" &&
+            ExtractCodes("private@example.test") == "-" &&
+            FailureState(new EventLogNotFoundException()) == "MISSING" &&
+            FailureState(new UnauthorizedAccessException()) == "ACCESS_DENIED" &&
+            Parse(log, "STATUS|TIMEOUT|0|0").State == "TIMEOUT" &&
+            Parse(log, Encode(ok)).Events.SequenceEqual(ok.Events) &&
+            !Encode(ok).Contains("private@example.test", StringComparison.Ordinal);
     }
 }
 
