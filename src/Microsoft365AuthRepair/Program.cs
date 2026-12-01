@@ -80,6 +80,8 @@ internal static class Program
                         () => sendReview.PreviewStartsUnselected),
                     ("WAM Office results, journal toggle and main viewport",
                         form.ResultsAndScrollLayoutSelfTest),
+                    ("Failed repair details stay visible without diagnostic scan",
+                        form.RepairDetailsVisibilitySelfTest),
                     ("All users wizard", AllUsersWizard.SelfTest),
                     ("Read-only task status window", taskStatus.SelfTest),
                     ("Task history reconciliation", TaskRunHistory.SelfTest),

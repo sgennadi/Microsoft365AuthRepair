@@ -82,6 +82,7 @@ internal sealed class MainForm : Form
     };
     private bool diagnosticsCollapsed;
     private bool technicalWasOpen;
+    private bool repairDetailsAvailable;
     private bool suppressScopeWizard;
     private bool allUsersWizardOpen;
     private readonly AllUsersWizardAction pendingAction;
@@ -419,10 +420,17 @@ internal sealed class MainForm : Form
         UiIcons.TrackDpi(this);
         technicalToggle.LinkClicked += (_, _) =>
         {
-            detail.Visible = !detail.Visible;
-            technicalWasOpen = detail.Visible;
+            // A collapsed TableLayoutPanel row is Absolute(0); Visible alone
+            // cannot reopen it after a repair without WAM diagnostic results.
+            technicalWasOpen = !technicalWasOpen;
+            bool detailsAvailable = repairDetailsAvailable ||
+                lastRawDiagnostic is not null && !diagnosticsCollapsed;
+            SetContentRow(detail, detailsAvailable && technicalWasOpen);
             UpdateTechnicalLink();
-            if (detail.Visible) scrollViewport?.ScrollControlIntoView(detail);
+            scrollViewport?.PerformLayout();
+            QueueAutoHeight();
+            if (detailsAvailable && technicalWasOpen)
+                scrollViewport?.ScrollControlIntoView(detail);
         };
         diagnosticToggle.LinkClicked += (_, _) => SetDiagnosticsCollapsed(!diagnosticsCollapsed);
         officeVolumeLink.LinkClicked += (_, _) =>
@@ -974,6 +982,7 @@ internal sealed class MainForm : Form
     {
         if (mainLayout is null) return;
         var show = expanded && lastRawDiagnostic is not null;
+        var showTechnicalDetails = show || repairDetailsAvailable;
         mainLayout.SuspendLayout();
         try
         {
@@ -983,12 +992,40 @@ internal sealed class MainForm : Form
             SetContentRow(smartPanel, show);
             SetContentRow(activationDetail, show && lastOfficeActivation is not null);
             SetContentRow(verificationPanel, show);
-            SetContentRow(technicalToggle, show);
-            SetContentRow(detail, show && technicalWasOpen);
+            SetContentRow(technicalToggle, showTechnicalDetails);
+            SetContentRow(detail, showTechnicalDetails && technicalWasOpen);
         }
         finally { mainLayout.ResumeLayout(true); }
         scrollViewport?.PerformLayout();
         QueueAutoHeight();
+    }
+
+    // Regression: failed repair details must remain reachable even when
+    // no WAM/Office diagnostic scan has ever been run in this window.
+    internal bool RepairDetailsVisibilitySelfTest()
+    {
+        if (mainLayout is null ||
+            mainLayout.GetRow(technicalToggle) != 13 ||
+            mainLayout.GetRow(detail) != 14) return false;
+        var savedAvailable = repairDetailsAvailable;
+        var savedOpen = technicalWasOpen;
+        try
+        {
+            repairDetailsAvailable = true;
+            technicalWasOpen = false;
+            SetWamResultsVisible(false);
+            bool canOpen = mainLayout.RowStyles[13].SizeType == SizeType.AutoSize &&
+                mainLayout.RowStyles[14].SizeType == SizeType.Absolute;
+            technicalWasOpen = true;
+            SetWamResultsVisible(false);
+            return canOpen && mainLayout.RowStyles[14].SizeType == SizeType.AutoSize;
+        }
+        finally
+        {
+            repairDetailsAvailable = savedAvailable;
+            technicalWasOpen = savedOpen;
+            SetWamResultsVisible(false);
+        }
     }
 
     private void UpdateActivityLink()
@@ -1413,6 +1450,7 @@ internal sealed class MainForm : Form
         technicalWasOpen = false;
         diagnosticToggle.Visible = false;
         diagnosticResult.ClearResult();
+        repairDetailsAvailable = false;
         SetWamResultsVisible(false);
         statusBanner!.Visible = true;
         SetBusy(true);
@@ -1429,8 +1467,9 @@ internal sealed class MainForm : Form
                 return ScheduleAdminRepair(everyone, full, selectedMode, onlySchedule, reviewedProfiles);
             });
             detail.Text = result;
-            detail.Visible = false;
-            technicalToggle.Visible = true;
+            technicalWasOpen = false;
+            repairDetailsAvailable = true;
+            SetWamResultsVisible(false);
             UpdateTechnicalLink();
             var failed = result.Contains("FAILED", StringComparison.Ordinal);
             activityJournal.Add(operationStep, failed ? ActivityOutcome.Failed :
@@ -1440,20 +1479,44 @@ internal sealed class MainForm : Form
             // finished: never auto-claim a queued task as a successful repair.
             verifyCurrentUserAfterSuccess = ShouldRecheckAfterRepair(failed, everyone, elevated);
             awaitingAppSignInCheck = verifyCurrentUserAfterSuccess;
-            ShowStatus(failed ? UiStrings.T("failed") : elevated
-                ? UpdateUiText.T("Per-user tasks queued; check user logs for completion.",
-                    "Задачи пользователей назначены. Проверяйте результат в их журналах.",
-                    "המשימות תוזמנו. בדוק את יומני המשתמשים.")
-                : UiStrings.T("done"), failed ? UiGlyph.Error : UiGlyph.Success);
+            ShowStatus(failed
+                ? elevated
+                    ? UpdateUiText.T(
+                        "Repair scheduling was not fully confirmed. Open technical details below; check task status before retrying.",
+                        "Не все задания восстановления подтверждены. Откройте технические подробности и проверьте состояние заданий перед повтором.",
+                        "לא כל משימות התיקון אושרו. בדוק פרטים טכניים ומצב משימות לפני ניסיון נוסף.")
+                    : UpdateUiText.T(
+                        "WAM re-registration failed. Open technical details and local repair logs.",
+                        "Регистрация WAM не удалась. Откройте технические подробности и локальные журналы.",
+                        "רישום WAM נכשל. בדוק פרטים טכניים ויומנים מקומיים.")
+                : elevated
+                    ? UpdateUiText.T("Per-user tasks queued; check user logs for completion.",
+                        "Задачи пользователей назначены. Проверяйте результат в их журналах.",
+                        "המשימות תוזמנו. בדוק את יומני המשתמשים.")
+                    : UiStrings.T("done"),
+                failed ? UiGlyph.Error : UiGlyph.Success);
 
         }
         catch (Exception ex)
         {
             activityJournal.Add(operationStep, ActivityOutcome.Failed);
-            ShowStatus(UiStrings.T("failed"), UiGlyph.Error);
-            detail.Text = ex.GetType().Name + ": " + ex.Message;
-            detail.Visible = false;
-            technicalToggle.Visible = true;
+            // Only the exception type goes in the banner; profile paths and
+            // user identities, if any, remain in separately opened local detail.
+            var type = ex.GetType().Name;
+            ShowStatus(elevated
+                ? UpdateUiText.T(
+                    "Repair scheduling failed (" + type + "). Open technical details below and check task status before retrying.",
+                    "Ошибка подготовки заданий (" + type + "). Откройте технические подробности и проверьте задания перед повтором.",
+                    "תזמון התיקון נכשל (" + type + "). בדוק פרטים טכניים ומצב המשימה.")
+                : UpdateUiText.T(
+                    "WAM repair failed (" + type + "). Open technical details and local repair logs.",
+                    "Ошибка восстановления WAM (" + type + "). Откройте технические подробности и журналы.",
+                    "תיקון WAM נכשל (" + type + "). בדוק פרטים טכניים ויומנים."),
+                UiGlyph.Error);
+            detail.Text = type + ": " + ex.Message;
+            technicalWasOpen = false;
+            repairDetailsAvailable = true;
+            SetWamResultsVisible(false);
             UpdateTechnicalLink();
         }
         finally { SetBusy(false); }
@@ -1586,6 +1649,7 @@ internal sealed class MainForm : Form
         detail.Visible = false;
         diagnosticToggle.Visible = false;
         diagnosticResult.ClearResult();
+        repairDetailsAvailable = false;
         SetWamResultsVisible(false);
         statusBanner!.Visible = true;
         // The TPM/BitLocker area must not remain blank while other checks run.
