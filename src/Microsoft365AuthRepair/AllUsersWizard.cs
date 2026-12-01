@@ -51,7 +51,7 @@ internal sealed class AllUsersWizard : Form
     };
     private readonly RadioButton reinstallTokenBroker = new()
     {
-        AutoSize = true, AccessibleName = "Continue to TokenBroker reinstall confirmation",
+        AutoSize = true, AccessibleName = "Continue to Deep WAM Repair confirmation",
         Margin = new Padding(0, 10, 0, 3)
     };
     private readonly Label heading = UiTheme.Caption(string.Empty, heading: true);
@@ -153,9 +153,9 @@ internal sealed class AllUsersWizard : Form
 
         Add(methodPage, exe);
         Add(methodPage, Caption(UpdateUiText.T(
-            "Supports Re-register WAM, Reset Office sign-in and Reinstall TokenBroker. Uses a protected EXE worker with each user's own Windows session.",
-            "Поддерживает Re-register WAM, Reset Office sign-in и Reinstall TokenBroker. Защищённый EXE выполняется в сеансе самого пользователя.",
-            "תומך ברישום WAM מחדש, איפוס Office והתקנה מחדש של TokenBroker. תוכנית EXE מוגנת רצה בהפעלה של כל משתמש.")));
+            "Supports Re-register WAM, Reset Office sign-in and Deep WAM Repair. Uses a protected EXE worker with each user's own Windows session.",
+            "Поддерживает Re-register WAM, Reset Office sign-in и Deep WAM Repair. Защищённый EXE выполняется в сеансе самого пользователя.",
+            "תומך ברישום WAM מחדש, איפוס Office ותיקון WAM מעמיק. תוכנית EXE מוגנת רצה בהפעלה של כל משתמש.")));
         Add(methodPage, powershell);
         Add(methodPage, Caption(UpdateUiText.T(
             "Re-register WAM only. Requires PowerShell/AppX to be allowed by policy. Cannot perform full Office sign-in reset.",
@@ -197,8 +197,8 @@ internal sealed class AllUsersWizard : Form
             "Крайняя мера: удаляет кеши входа Office/WAM, требует повторного входа, только EXE. Перед запуском появится предупреждение.",
             "מוצא אחרון: מחיקת מטמון Office/WAM וכניסה מחדש; EXE בלבד. נדרשת אזהרה נוספת.")));
 
-        reinstallTokenBroker.Text = UpdateUiText.T("Continue to Reinstall TokenBroker",
-            "Перейти к переустановке TokenBroker", "המשך להתקנה מחדש של TokenBroker");
+        reinstallTokenBroker.Text = UpdateUiText.T("Continue to Deep WAM Repair",
+            "Перейти к глубокому восстановлению WAM", "המשך לתיקון WAM מעמיק");
         Add(actionPage, reinstallTokenBroker);
         Add(actionPage, Caption(UpdateUiText.T(
             "Alternative after other repairs fail: remove Microsoft generic credentials and three identity caches, then re-register the broker. Existing users only, EXE, separate consent and new sign-in required.",
@@ -470,21 +470,21 @@ internal sealed class AllUsersWizard : Form
         {
             AllUsersWizardAction.RepairWam => "WAM registration",
             AllUsersWizardAction.ResetOffice => "Office sign-in reset",
-            AllUsersWizardAction.ReinstallTokenBroker => "TokenBroker reinstall",
+            AllUsersWizardAction.ReinstallTokenBroker => "Deep WAM Repair",
             _ => "no action"
         };
         var actionRu = action switch
         {
             AllUsersWizardAction.RepairWam => "регистрация WAM",
             AllUsersWizardAction.ResetOffice => "сброс входа Office",
-            AllUsersWizardAction.ReinstallTokenBroker => "переустановка TokenBroker",
+            AllUsersWizardAction.ReinstallTokenBroker => "глубокое восстановление WAM",
             _ => "без действий"
         };
         var actionHe = action switch
         {
             AllUsersWizardAction.RepairWam => "רישום WAM",
             AllUsersWizardAction.ResetOffice => "איפוס כניסת Office",
-            AllUsersWizardAction.ReinstallTokenBroker => "התקנה מחדש של TokenBroker",
+            AllUsersWizardAction.ReinstallTokenBroker => "תיקון WAM מעמיק",
             _ => "ללא פעולה"
         };
         summary.Text = UpdateUiText.T(

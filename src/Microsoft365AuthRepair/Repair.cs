@@ -86,7 +86,7 @@ internal static class Repair
         if (shells.TryGetValue(session, out var owners) && owners.Count > 0 && !owners.Contains(sid))
             throw new InvalidOperationException("Process account differs from the desktop owner.");
         using var log = new RepairLog(quiet);
-        log.Warn("TOKENBROKER REINSTALL: Microsoft generic credentials and three identity caches will be removed for this user; sign-in will be required again.");
+        log.Warn("DEEP WAM REPAIR (TokenBroker): Microsoft generic credentials and three identity caches will be removed for this user; sign-in will be required again.");
         var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "SystemApps", "Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy", "AppxManifest.xml");
         var localRoot = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);

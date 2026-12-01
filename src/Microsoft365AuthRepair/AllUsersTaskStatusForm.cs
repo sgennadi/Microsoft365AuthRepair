@@ -206,7 +206,7 @@ internal sealed class AllUsersTaskStatusForm : Form
             {
                 var action = item.Action switch
                 {
-                    "reinstall" => UpdateUiText.T("Reinstall TokenBroker", "Переустановить TokenBroker", "התקנה מחדש של TokenBroker"),
+                    "reinstall" => UpdateUiText.T("Deep WAM Repair", "Глубокое восстановление WAM", "תיקון WAM מעמיק"),
                     "full" => UpdateUiText.T("Office sign-in reset", "Сброс входа Office", "איפוס כניסה"),
                     _ => UpdateUiText.T("WAM re-registration", "Восстановление WAM", "רישום WAM")
                 };

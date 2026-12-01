@@ -743,15 +743,15 @@ internal sealed class MainForm : Form
             "שינוי שפת הממשק");
         repair.Text = UiStrings.T("repair");
         reset.Text = UiStrings.T("full");
-        reinstallTokenBroker.Text = UpdateUiText.T("Reinstall TokenBroker", "Переустановить TokenBroker", "התקן מחדש TokenBroker");
+        reinstallTokenBroker.Text = UpdateUiText.T("Deep WAM Repair", "Глубокое восстановление WAM", "תיקון WAM מעמיק");
         repairExplanation.Text = UpdateUiText.T(
             "Check & Diagnose only checks sign-in health. Re-register WAM fixes broker registration without deleting Office sign-in caches.",
             "Диагностика проверяет авторизацию без изменений. Re-register WAM восстанавливает регистрацию без удаления кеша входа Office.",
             "האבחון בודק את מצב הכניסה ללא שינוי. רישום WAM מחדש אינו מוחק מטמוני כניסה של Office.");
         resetExplanation.Text = UpdateUiText.T(
-            "Last resort: Reset Office sign-in or Reinstall TokenBroker. Both delete identity data and require sign-in again. Reinstall uses a cleanup-first sequence.",
-            "Крайняя мера: Reset Office sign-in или Reinstall TokenBroker. Оба удаляют данные входа и требуют повторной авторизации. Reinstall сначала очищает кеши.",
-            "מוצא אחרון: איפוס Office או התקנה מחדש של TokenBroker. שניהם מוחקים נתוני כניסה ומחייבים כניסה מחדש. התקנה מחדש מתחילה בניקוי.");
+            "Last resort: Reset Office sign-in or Deep WAM Repair. Both delete identity data and require sign-in again. Deep repair uses a cleanup-first sequence.",
+            "Крайняя мера: Reset Office sign-in или Deep WAM Repair. Оба удаляют данные входа и требуют повторной авторизации. Глубокое восстановление сначала очищает кеши.",
+            "מוצא אחרון: איפוס Office או תיקון WAM מעמיק. שניהם מוחקים נתוני כניסה ומחייבים כניסה מחדש. התיקון המעמיק מתחיל בניקוי.");
         diagnose.Text = UpdateUiText.T("Check & Diagnose", "Проверить и объяснить", "בדוק ואבחן");
         applyRecommendation.Text = UpdateUiText.T(
             "Re-register WAM (confirm first)", "Восстановить WAM (с подтверждением)",
@@ -1224,7 +1224,7 @@ internal sealed class MainForm : Form
         resetExplanation.Visible = !everyone;
         repair.Text = UiStrings.T("repair");
         reset.Text = UiStrings.T("full");
-        reinstallTokenBroker.Text = UpdateUiText.T("Reinstall TokenBroker", "Переустановить TokenBroker", "התקן מחדש TokenBroker");
+        reinstallTokenBroker.Text = UpdateUiText.T("Deep WAM Repair", "Глубокое восстановление WAM", "תיקון WAM מעמיק");
         repair.AccessibleName = repair.Text;
         reset.AccessibleName = reset.Text;
         reinstallTokenBroker.AccessibleName = reinstallTokenBroker.Text;
@@ -1262,7 +1262,7 @@ internal sealed class MainForm : Form
                 "כל הפרופילים הקיימים במחשב זה")
             : desktopUser.Name;
         reset.AccessibleDescription = $"Full identity reset, target: {target}. {admin}";
-        reinstallTokenBroker.AccessibleDescription = $"TokenBroker reinstall after other repair fails, target: {target}. {admin}";
+        reinstallTokenBroker.AccessibleDescription = $"Deep WAM Repair after other repair fails, target: {target}. {admin}";
         repair.AccessibleDescription = $"Re-register WAM, target: {target}. {admin}";
     }
 
@@ -1426,9 +1426,9 @@ internal sealed class MainForm : Form
                 : target;
             if (reinstall)
                 prompt += Environment.NewLine + Environment.NewLine + UpdateUiText.T(
-                    "Reinstall TokenBroker: clear Microsoft generic credentials and BrokerPlugin, IdentityCache and OneAuth caches, then register the system package. Close Office, both Outlook variants and Teams. This may sign you out of other Microsoft apps; no TPM or Entra device changes. Each worker acts only in its own Windows account.",
-                    "Reinstall TokenBroker: удалить Microsoft generic credentials и кеши BrokerPlugin, IdentityCache, OneAuth, затем зарегистрировать системный пакет. Закройте Office, оба Outlook и Teams. Возможен выход из других приложений Microsoft; без изменений TPM и регистрации Entra. Каждый worker работает только в своём аккаунте.",
-                    "התקנת TokenBroker מחדש: מחיקת אישורי Microsoft כלליים ומטמוני BrokerPlugin, IdentityCache ו-OneAuth ואז רישום החבילה. סגור Office, Outlook ו-Teams. ייתכן צורך בכניסה מחדש; ללא שינוי TPM או רישום Entra. כל עובד פועל בחשבון שלו.");
+                    "Deep WAM Repair: clear Microsoft generic credentials and BrokerPlugin, IdentityCache and OneAuth caches, then register the system package. Close Office, both Outlook variants and Teams. This may sign you out of other Microsoft apps; no TPM or Entra device changes. Each worker acts only in its own Windows account.",
+                    "Глубокое восстановление WAM: удалить Microsoft generic credentials и кеши BrokerPlugin, IdentityCache, OneAuth, затем зарегистрировать системный пакет. Закройте Office, оба Outlook и Teams. Возможен выход из других приложений Microsoft; без изменений TPM и регистрации Entra. Каждый worker работает только в своём аккаунте.",
+                    "תיקון WAM מעמיק: מחיקת אישורי Microsoft כלליים ומטמוני BrokerPlugin, IdentityCache ו-OneAuth ואז רישום החבילה. סגור Office, Outlook ו-Teams. ייתכן צורך בכניסה מחדש; ללא שינוי TPM או רישום Entra. כל עובד פועל בחשבון שלו.");
             if (everyone)
             {
                 prompt += Environment.NewLine + UpdateUiText.T(
@@ -1449,7 +1449,7 @@ internal sealed class MainForm : Form
                     "Selected desktop user: ", "Выбранный пользователь: ", "המשתמש שנבחר: ") + desktopUser.Name;
             var caption = !full && everyone
                 ? UpdateUiText.T("Confirm repair for all users", "Подтвердите восстановление всех пользователей", "אישור תיקון לכל המשתמשים")
-                : reinstall ? UpdateUiText.T("Confirm TokenBroker reinstall", "Подтвердите переустановку TokenBroker", "אשר התקנה מחדש של TokenBroker")
+                : reinstall ? UpdateUiText.T("Confirm Deep WAM Repair", "Подтвердите глубокое восстановление WAM", "אשר תיקון WAM מעמיק")
                 : UiStrings.T("confirmTitle");
             if (MessageBox.Show(this, prompt, caption, MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -1492,7 +1492,7 @@ internal sealed class MainForm : Form
                 {
                     int exitCode = reinstall ? Repair.ReinstallTokenBroker(quiet: true) :
                         full ? Repair.Run(quiet: true) : Repair.ReRegister(quiet: true);
-                    return (reinstall ? "TokenBroker reinstall: " : "") + (exitCode == 0 ? "SUCCESS" : "FAILED");
+                    return (reinstall ? "Deep WAM Repair: " : "") + (exitCode == 0 ? "SUCCESS" : "FAILED");
                 }
                 return ScheduleAdminRepair(everyone, reinstall ? "reinstall" : full ? "full" : "reregister",
                     selectedMode, onlySchedule, reviewedProfiles);
