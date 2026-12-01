@@ -165,7 +165,8 @@ internal static class Scheduling
         var response = ExternalCommand.RunPowerShell(script, 60);
         if (response.ExitCode != 0 ||
             !response.StdOut.Contains("TASK_REGISTERED:", StringComparison.Ordinal))
-            throw new IOException("Task Scheduler did not confirm registration for " + profile.Account + ".");
+            throw new IOException("Task Scheduler did not confirm registration for " + profile.Account +
+                ". " + RegistrationFailureDetail(response.ExitCode, response.StdErr, response.StdOut));
         var launchRequested = response.StdOut.Contains("TASK_REGISTERED:START_REQUESTED", StringComparison.Ordinal);
         var state = launchRequested ? "START REQUESTED" :
             startImmediately ? "QUEUED (IMMEDIATE START REJECTED)" : "QUEUED FOR NEXT SIGN-IN";
@@ -187,6 +188,23 @@ internal static class Scheduling
         return $"{profile.Account}: {state} [{engine}] | {taskName}{historyWarning}";
     }
 
+    // The caller displays this only in local technical details. Never add
+    // command output, profile names or scheduler paths to anonymous reports.
+    private static string RegistrationFailureDetail(int exitCode, string stderr, string stdout)
+    {
+        static string Bound(string value)
+        {
+            const int limit = 1500;
+            value = value.Trim();
+            if (value.Length == 0) return "(empty)";
+            return value.Length <= limit ? value : value[..limit] + " [truncated]";
+        }
+
+        return $"PowerShell exit code: {exitCode} (0x{exitCode:X8})" +
+            Environment.NewLine + "stderr: " + Bound(stderr) +
+            Environment.NewLine + "stdout: " + Bound(stdout);
+    }
+
     internal static bool SelfTest()
     {
         // Ensures the independent PowerShell worker is truly embedded in
@@ -196,7 +214,14 @@ internal static class Scheduling
         if (stream is null) return false;
         using var reader = new StreamReader(stream, Encoding.UTF8);
         var script = reader.ReadToEnd();
-        return script.Length is > 1000 and < 100_000
+        var failureDetail = RegistrationFailureDetail(5, "Access is denied (0x80070005)", "");
+        var boundedDetail = RegistrationFailureDetail(1, new string('x', 3000), new string('y', 3000));
+        return failureDetail.Contains("0x00000005", StringComparison.Ordinal)
+            && failureDetail.Contains("Access is denied (0x80070005)", StringComparison.Ordinal)
+            && failureDetail.Contains("stdout: (empty)", StringComparison.Ordinal)
+            && boundedDetail.Contains("[truncated]", StringComparison.Ordinal)
+            && boundedDetail.Length < 3200
+            && script.Length is > 1000 and < 100_000
             && script.Contains("Add-AppxPackage @arguments", StringComparison.Ordinal)
             && script.Contains("ExpectedSid", StringComparison.Ordinal)
             && !script.Contains("ExecutionPolicy Bypass", StringComparison.OrdinalIgnoreCase)
