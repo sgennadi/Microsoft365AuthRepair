@@ -38,6 +38,8 @@ internal static class Program
                 using var signInGuide = new SignInErrorDialog();
                 using var volumeLicensing = new OfficeVolumeLicenseForm();
                 using var advancedSecurity = new DeviceSecurityAdvancedForm();
+                using var outlookTools = new OutlookToolsForm(
+                    new DesktopUser("UI self-test", "", false), elevated: true);
                 form.CreateControl();
                 updater.CreateControl();
                 reports.CreateControl();
@@ -49,6 +51,7 @@ internal static class Program
                 signInGuide.CreateControl();
                 volumeLicensing.CreateControl();
                 advancedSecurity.CreateControl();
+                outlookTools.CreateControl();
                 // On a headless Windows CI runner the GUI has no console.
                 // Record boolean test names only; never log user identities.
                 var tests = new (string Name, Func<bool> Run)[]
@@ -101,6 +104,8 @@ internal static class Program
                     ("Office report evidence privacy", OfficeDiagnosticEvidence.SelfTest),
                     ("Volume licensing UI", OfficeVolumeLicenseForm.SelfTest),
                     ("WAM health analysis", WamHealthAnalysis.SelfTest),
+                    ("Outlook tools user context and safe plans", OutlookToolsService.SelfTest),
+                    ("Outlook tools responsive controls and disabled wrong-user actions", outlookTools.SelfTest),
                     ("Deep WAM Repair plan and safety guards", Repair.TokenBrokerReinstallSelfTest),
                     ("Local repair log correlation and bounded HRESULT details", RepairLog.SelfTest),
                     ("Bounded read-only scan", ReadOnlyDiagnosticScan.SelfTest),

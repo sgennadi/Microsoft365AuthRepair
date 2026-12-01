@@ -86,6 +86,7 @@ internal static class Repair
         if (shells.TryGetValue(session, out var owners) && owners.Count > 0 && !owners.Contains(sid))
             throw new InvalidOperationException("Process account differs from the desktop owner.");
         using var log = new RepairLog(quiet, runId);
+        log.Info("Scope: current execution user only. All-profile scheduling requires administrator rights; the worker deliberately uses the target user's interactive token.");
         log.Warn("DEEP WAM REPAIR (TokenBroker): Microsoft generic credentials and three identity caches will be removed for this user; sign-in will be required again.");
         var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "SystemApps", "Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy", "AppxManifest.xml");
@@ -285,7 +286,8 @@ internal static class Repair
     private static void RegisterAppx(string manifest, bool reinstall = false)
     {
         var result = ExternalCommand.RunPowerShell(AppxRegistrationScript(manifest, reinstall), 180);
-        if (result.ExitCode != 0) throw new IOException($"Add-AppxPackage failed: {result.StdErr.Trim()} {result.StdOut.Trim()}");
+        if (result.ExitCode != 0)
+            throw new IOException($"Add-AppxPackage failed (exit {result.ExitCode}, 0x{result.ExitCode:X8}): {result.StdErr.Trim()} {result.StdOut.Trim()}");
     }
 
     private static void DeleteRegistryKey(string path, RepairLog log)

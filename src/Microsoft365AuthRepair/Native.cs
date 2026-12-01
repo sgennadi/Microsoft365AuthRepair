@@ -120,6 +120,7 @@ internal static class Native
         }
         var removed = 0;
         var failed = 0;
+        var errors = new HashSet<int>();
         try
         {
             for (var i = 0; i < count; i++)
@@ -130,14 +131,22 @@ internal static class Native
                 var target = Marshal.PtrToStringUni(credential.TargetName);
                 if (target is null || !ShouldDeleteCredential(credential.Type, target, microsoftOnly)) continue;
                 if (CredDelete(target, credential.Type, 0)) removed++;
-                else failed++;
+                else
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    errors.Add(error);
+                    failed++;
+                }
             }
         }
         finally
         {
             CredFree(list);
         }
-        if (failed > 0) throw new IOException($"Credential Manager failed to delete {failed} matching entries; {removed} removed.");
+        if (failed > 0)
+            throw new IOException($"Credential Manager failed to delete {failed} matching entries; {removed} removed. " +
+                "Win32 errors: " + string.Join(", ", errors.Order().Select(x =>
+                    $"{x} (0x{unchecked((uint)(0x80070000 | (x & 0xFFFF))):X8})")));
         return removed;
     }
 

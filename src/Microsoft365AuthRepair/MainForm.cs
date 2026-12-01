@@ -123,6 +123,7 @@ internal sealed class MainForm : Form
     };
     private readonly Button updates = UiTheme.CreateActionButton(string.Empty);
     private readonly Button diagnostics = UiTheme.CreateActionButton(string.Empty);
+    private readonly Button outlookTools = UiTheme.CreateActionButton(string.Empty);
     // Scope-specific Setup is for All users only; Current user has direct actions.
     private readonly LinkLabel settings = new()
     {
@@ -297,6 +298,7 @@ internal sealed class MainForm : Form
         resetActions.Controls.Add(reinstallTokenBroker);
         actions.Controls.Add(resetActions, 0, 3);
         var tools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+        tools.Controls.Add(outlookTools);
         tools.Controls.Add(diagnostics);
         tools.Controls.Add(updates);
         actions.Controls.Add(tools, 0, 4);
@@ -417,6 +419,7 @@ internal sealed class MainForm : Form
         UiIcons.Assign(applyRecommendation, UiGlyph.Repair, primary: true);
         UiIcons.Assign(signInWorks, UiGlyph.Success, primary: true);
         UiIcons.Assign(signInFailed, UiGlyph.Search);
+        UiIcons.Assign(outlookTools, UiGlyph.Repair);
         UiIcons.Assign(diagnostics, UiGlyph.Reports);
         diagnostics.UseMnemonic = false; // show literal & instead of treating it as accelerator
         UiIcons.Assign(updates, UiGlyph.Updates);
@@ -583,6 +586,12 @@ internal sealed class MainForm : Form
         {
             using var errorGuide = new SignInErrorDialog(recommendedHelpKey);
             errorGuide.ShowDialog(this);
+        };
+        outlookTools.Click += (_, _) =>
+        {
+            if (busy || scope.SelectedIndex != 0) return;
+            using var viewer = new OutlookToolsForm(desktopUser, elevated);
+            viewer.ShowDialog(this);
         };
         diagnostics.Click += (_, _) => new DiagnosticsCenter().ShowDialog(this);
         updates.Click += async (_, _) =>
@@ -774,6 +783,11 @@ internal sealed class MainForm : Form
             "Office / Visio / Project — лицензирование KMS / MAK",
             "Office / Visio / Project — רישוי KMS / MAK");
         officeVolumeLink.AccessibleName = officeVolumeLink.Text;
+        outlookTools.Text = UpdateUiText.T("Outlook tools", "Инструменты Outlook", "כלי Outlook");
+        outlookTools.AccessibleDescription = UpdateUiText.T(
+            "Inspect, repair or switch Outlook for the current desktop user.",
+            "Проверка, восстановление и переключение Outlook для текущего пользователя.",
+            "בדיקה, תיקון והחלפה של Outlook למשתמש הנוכחי.");
         diagnostics.Text = UiStrings.T("debug");
         updates.Text = availableUpdate is null ? UiStrings.T("updater") :
             $"{UiStrings.T("updater")}  •  v{availableUpdate.Version}";
@@ -787,7 +801,7 @@ internal sealed class MainForm : Form
                 ? Color.White : Color.FromArgb(221, 245, 230);
             modern.Invalidate();
         }
-        foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, diagnostics, updates, settings,
+        foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, outlookTools, diagnostics, updates, settings,
             applyRecommendation, signInWorks, signInFailed })
             button.AccessibleName = button.Text;
         UpdateScopeExplanation();
@@ -1182,7 +1196,7 @@ internal sealed class MainForm : Form
     private void SetBusy(bool isBusy)
     {
         busy = isBusy;
-        repair.Enabled = reset.Enabled = reinstallTokenBroker.Enabled = diagnose.Enabled = diagnostics.Enabled =
+        repair.Enabled = reset.Enabled = reinstallTokenBroker.Enabled = diagnose.Enabled = outlookTools.Enabled = diagnostics.Enabled =
             updates.Enabled = settings.Enabled = taskStatusLink.Enabled =
             applyRecommendation.Enabled = entraReview.Enabled =
             signInWorks.Enabled = signInFailed.Enabled = !isBusy;
@@ -1217,7 +1231,7 @@ internal sealed class MainForm : Form
             "Only the account running this application is diagnosed, not all users.",
             "Диагностируется только учётная запись этой программы, а не все пользователи.",
             "רק החשבון שמפעיל את התוכנה נבדק.");
-        repair.Visible = !everyone;
+        repair.Visible = outlookTools.Visible = !everyone;
         reset.Visible = reinstallTokenBroker.Visible = !everyone;
         if (reset.Parent is not null) reset.Parent.Visible = !everyone;
         repairExplanation.Visible = !everyone;
@@ -1251,9 +1265,9 @@ internal sealed class MainForm : Form
                 ? UpdateUiText.T("Elevated window; actions will be scheduled as the desktop user (never as a different administrator).",
                     "Окно администратора; действие выполняется под пользователем сеанса, а не чужой учётной записью администратора.",
                     "חלון מנהל: הפעולה תרוץ בחשבון משתמש שולחן העבודה.")
-                : UpdateUiText.T("No administrator rights required. Only this user's sign-in is affected.",
-                    "Права администратора не нужны. Затрагивается только авторизация этого пользователя.",
-                    "אין צורך בהרשאת מנהל. רק התחברות המשתמש הזה תושפע.");
+                : UpdateUiText.T("Current-user repairs normally need no elevation. AppX or access restrictions may require IT review. Only this account is affected.",
+                    "Для текущего пользователя обычно не нужны права администратора. Ограничения AppX или доступа могут потребовать проверки IT. Затрагивается только этот аккаунт.",
+                    "תיקון למשתמש הנוכחי לרוב אינו דורש העלאה. מגבלות AppX או גישה עשויות לדרוש בדיקת IT. רק חשבון זה מושפע.");
 
         privilege.Text = admin;
         var target = everyone

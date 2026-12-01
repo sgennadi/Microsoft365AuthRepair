@@ -76,8 +76,19 @@ internal sealed class RepairLog : IDisposable
         const int max = 4096;
         var message = ex.Message.Trim();
         if (message.Length > max) message = message[..max] + " [truncated]";
-        return $"{ex.GetType().Name} (0x{ex.HResult:X8}): {message}";
+        var native = ex is System.ComponentModel.Win32Exception win32
+            ? $" | Win32={win32.NativeErrorCode} (0x{win32.NativeErrorCode:X8})" : "";
+        var hint = IsAccessDenied(ex)
+            ? " | Access denied: verify the affected user's token, AppX restrictions and permissions; do not automatically retry under another account."
+            : "";
+        return $"{ex.GetType().Name} (0x{ex.HResult:X8}): {message}{native}{hint}";
     }
+
+    internal static bool IsAccessDenied(Exception ex) =>
+        ex is UnauthorizedAccessException ||
+        ex.HResult == unchecked((int)0x80070005) ||
+        ex is System.ComponentModel.Win32Exception { NativeErrorCode: 5 } ||
+        ex.Message.Contains("0x80070005", StringComparison.OrdinalIgnoreCase);
 
     // Worker exceptions before the repair method opens its own log still
     // need a receipt. Never write anything using a different user's path.
@@ -98,6 +109,10 @@ internal sealed class RepairLog : IDisposable
         return RunLogName(id) == "repair_" + id + ".log" &&
             !ValidRunId(@"..\other") && !ValidRunId("ABCDEF0123456789ABCDEF0123456789") &&
             ExceptionDetail(e).Contains($"0x{e.HResult:X8}", StringComparison.Ordinal) &&
+            IsAccessDenied(new UnauthorizedAccessException()) &&
+            IsAccessDenied(new System.ComponentModel.Win32Exception(5)) &&
+            !IsAccessDenied(new System.ComponentModel.Win32Exception(2)) &&
+            ExceptionDetail(new System.ComponentModel.Win32Exception(5)).Contains("Win32=5", StringComparison.Ordinal) &&
             ExceptionDetail(new IOException(new string('x', 5000))).Length < 4200;
     }
 

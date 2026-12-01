@@ -1,0 +1,425 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace Microsoft365AuthRepair;
+
+internal enum OutlookAction { Classic, New, StopLocalMigration, ResetNew }
+
+internal sealed record OutlookLocalSnapshot(
+    bool ClassicDetected, string NewOutlook, string AppEvidence,
+    string Redirection, string Migration, string ManagedEvidence,
+    bool CanSwitchNew, bool CanStopLocalMigration);
+
+internal static class OutlookToolsService
+{
+    internal const string Family = "Microsoft.OutlookForWindows_8wekyb3d8bbwe";
+    internal const string SettingsUri = "ms-settings:appsfeatures-app?" + Family;
+    private const string Preferences = @"Software\Microsoft\Office\16.0\Outlook\Preferences";
+    private const string General = @"Software\Microsoft\Office\16.0\Outlook\Options\General";
+    private static readonly string[] PolicyRoots =
+    [
+        @"Software\Policies\Microsoft\Office\16.0\Outlook\",
+        @"Software\Policies\Microsoft\Cloud\Office\16.0\Outlook\"
+    ];
+
+    internal static bool ContextAllowed(bool elevated, bool verified, bool sameAccount) =>
+        sameAccount && (!elevated || verified);
+
+    internal static void RequireTarget(string expectedSid)
+    {
+        Identity.RequireInteractiveUser();
+        var actual = Identity.CurrentSid();
+        var desktop = UserScopeSupport.Resolve();
+        if (!string.Equals(expectedSid, actual, StringComparison.OrdinalIgnoreCase) ||
+            !ContextAllowed(Identity.IsElevated(), desktop.Verified,
+                desktop.SameAsProcess && string.Equals(desktop.Sid, expectedSid, StringComparison.OrdinalIgnoreCase)))
+            throw new UnauthorizedAccessException("Open Outlook tools as the affected desktop user. A different administrator's HKCU and AppX registration cannot be used.");
+    }
+
+    private static bool IsClassicPath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var path = Environment.ExpandEnvironmentVariables(value.Trim().Trim('"'));
+        return Path.IsPathFullyQualified(path) &&
+            !path.StartsWith(@"\\", StringComparison.Ordinal) &&
+            string.Equals(Path.GetFileName(path), "OUTLOOK.EXE", StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(path);
+    }
+
+    // For detection only: never execute an executable obtained from a registry value.
+    private static bool ClassicDetected()
+    {
+        foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+        {
+            using var root = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, view);
+            using var key = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\OUTLOOK.EXE");
+            if (IsClassicPath(key?.GetValue(null) as string)) return true;
+        }
+        foreach (var folder in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
+        {
+            var path = Environment.GetFolderPath(folder);
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            foreach (var office in new[] { @"Microsoft Office\root\Office16", @"Microsoft Office\Office16" })
+                if (IsClassicPath(Path.Combine(path, office, "OUTLOOK.EXE"))) return true;
+        }
+        return false;
+    }
+
+    private static string ValueState(RegistryKey root, string path, string name)
+    {
+        using var key = root.OpenSubKey(path);
+        var value = key?.GetValue(name);
+        if (value is null) return "NOT_SET";
+        return value is int number && key!.GetValueKind(name) == RegistryValueKind.DWord
+            ? number switch { 0 => "0", 1 => "1", _ => "OTHER" } : "OTHER";
+    }
+
+    // These are local policy hints, not a query of tenant-side Cloud Policy
+    // or Exchange authorization. Never write to a policy key.
+    private static string[] ManagedValues(string relative, string name)
+    {
+        var values = new List<string>();
+        foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
+        foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
+        foreach (var prefix in PolicyRoots)
+        {
+            using var root = RegistryKey.OpenBaseKey(hive, view);
+            var value = ValueState(root, prefix + relative, name);
+            if (value != "NOT_SET") values.Add(value);
+        }
+        return values.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    private static string DisplayPolicy(string[] values) =>
+        values.Length == 0 ? "NOT_SET" : string.Join("/", values);
+
+    private static string ProbeValue(string report, string name)
+    {
+        var prefix = name + ": ";
+        return report.Split('\n', StringSplitOptions.TrimEntries)
+            .FirstOrDefault(x => x.StartsWith(prefix, StringComparison.Ordinal))?[prefix.Length..] ?? "UNKNOWN";
+    }
+
+    internal static OutlookLocalSnapshot Capture(string expectedSid)
+    {
+        RequireTarget(expectedSid);
+        return CaptureCore();
+    }
+
+    private static OutlookLocalSnapshot CaptureCore()
+    {
+        var app = NewOutlookProbe.Capture();
+        var migrationPolicy = ManagedValues(@"Options\General", "DoNewOutlookAutoMigration");
+        var migrationPreferencePolicy = ManagedValues("Preferences", "NewOutlookMigrationUserSetting");
+        var togglePolicy = ManagedValues(@"Options\General", "HideNewOutlookToggle");
+        return new OutlookLocalSnapshot(ClassicDetected(), ProbeValue(app, "NewOutlook"), app,
+            ValueState(Registry.CurrentUser, Preferences, "UseNewOutlook"),
+            ValueState(Registry.CurrentUser, General, "DoNewOutlookAutoMigration"),
+            "DoNewOutlookAutoMigration: " + DisplayPolicy(migrationPolicy) + "\n" +
+            "NewOutlookMigrationUserSetting: " + DisplayPolicy(migrationPreferencePolicy) + "\n" +
+            "HideNewOutlookToggle: " + DisplayPolicy(togglePolicy),
+            togglePolicy.All(x => x == "0") &&
+                ValueState(Registry.CurrentUser, General, "HideNewOutlookToggle") is "0" or "NOT_SET",
+            migrationPolicy.All(x => x == "0"));
+    }
+
+    internal static bool Allowed(OutlookLocalSnapshot evidence, OutlookAction action) => action switch
+    {
+        OutlookAction.Classic => evidence.ClassicDetected,
+        OutlookAction.New => evidence.ClassicDetected && evidence.NewOutlook == "PRESENT" && evidence.CanSwitchNew,
+        OutlookAction.StopLocalMigration => evidence.ClassicDetected && evidence.CanStopLocalMigration,
+        OutlookAction.ResetNew => evidence.NewOutlook == "PRESENT",
+        _ => false
+    };
+
+    private static void RequireOutlookClosed()
+    {
+        var session = Identity.SessionId();
+        foreach (var name in new[] { "OUTLOOK", "olk" })
+        {
+            var processes = Process.GetProcessesByName(name);
+            try
+            {
+                if (processes.Any(p => p.SessionId == session))
+                    throw new InvalidOperationException("Close both Outlook variants in this Windows session before changing Outlook settings.");
+            }
+            finally { foreach (var process in processes) process.Dispose(); }
+        }
+    }
+
+    private static (string Path, string Name, int Value) PreferencePlan(OutlookAction action) => action switch
+    {
+        OutlookAction.Classic => (Preferences, "UseNewOutlook", 0),
+        OutlookAction.New => (Preferences, "UseNewOutlook", 1),
+        OutlookAction.StopLocalMigration => (General, "DoNewOutlookAutoMigration", 0),
+        _ => throw new ArgumentException("Invalid Outlook preference action.")
+    };
+
+    internal static string ResetScript() =>
+        "$ErrorActionPreference='Stop';try{" +
+        "$null=Get-Command Reset-AppxPackage -ErrorAction Stop;" +
+        "$p=@(Get-AppxPackage -Name Microsoft.OutlookForWindows -PackageTypeFilter Main -ErrorAction Stop);" +
+        "if($p.Count -ne 1 -or $p[0].PackageFamilyName -cne '" + Family + "'){throw 'Expected a single current-user New Outlook package.'};" +
+        "Reset-AppxPackage -Package $p[0].PackageFullName -ErrorAction Stop;" +
+        "$q=@(Get-AppxPackage -Name Microsoft.OutlookForWindows -PackageTypeFilter Main -ErrorAction Stop);" +
+        "if($q.Count -ne 1 -or $q[0].PackageFamilyName -cne '" + Family + "' -or [string]$q[0].Status -ne 'Ok'){throw 'Post-reset registration/status could not be verified.'};" +
+        "'OUTLOOK_RESET_VERIFIED'}catch{[Console]::Error.WriteLine(('{0} (0x{1:X8}): {2}; ErrorId={3}' -f $_.Exception.GetType().Name,$_.Exception.HResult,$_.Exception.Message,$_.FullyQualifiedErrorId));exit 2}";
+
+    internal static string Execute(string expectedSid, OutlookAction action)
+    {
+        RequireTarget(expectedSid);
+        using var log = new RepairLog(quiet: true, runId: Guid.NewGuid().ToString("N"));
+        log.Info("Outlook tools: " + action + "; this account only.");
+        try
+        {
+            var evidence = CaptureCore();
+            if (!Allowed(evidence, action))
+                throw new InvalidOperationException("Required Outlook installation was not detected, or a managed setting requires review.");
+            RequireTarget(expectedSid);
+            RequireOutlookClosed();
+            if (action == OutlookAction.ResetNew)
+            {
+                log.Warn("Reset New Outlook: local app data, preferences and sign-in state can be lost.");
+                var result = ExternalCommand.RunPowerShell(ResetScript(), 180);
+                if (result.ExitCode != 0 ||
+                    !result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Contains("OUTLOOK_RESET_VERIFIED", StringComparer.Ordinal))
+                    throw new IOException($"New Outlook reset not verified (exit {result.ExitCode}, 0x{result.ExitCode:X8}): {result.StdErr.Trim()} {result.StdOut.Trim()}");
+                log.Ok("New Outlook reset command and post-reset package status verified. App authentication still requires a fresh sign-in.");
+            }
+            else
+            {
+                var plan = PreferencePlan(action);
+                log.Info("HKCU " + plan.Path + " | " + plan.Name + " before=" +
+                    ValueState(Registry.CurrentUser, plan.Path, plan.Name));
+                using var key = Registry.CurrentUser.CreateSubKey(plan.Path);
+                if (key is null) throw new IOException("Could not open the current-user Outlook preference key.");
+                key.SetValue(plan.Name, plan.Value, RegistryValueKind.DWord);
+                if (ValueState(Registry.CurrentUser, plan.Path, plan.Name) != plan.Value.ToString())
+                    throw new IOException("Outlook preference write could not be verified.");
+                log.Ok("Local preference verified. Start Outlook normally to verify behavior; managed or cloud policy can override local settings.");
+            }
+            return "SUCCESS (local operation only; Outlook sign-in not verified)." +
+                Environment.NewLine + "Local log: " + log.PathName;
+        }
+        catch (Exception ex)
+        {
+            var detail = RepairLog.ExceptionDetail(ex);
+            log.Error(detail);
+            return "NOT VERIFIED / FAILED: " + detail + Environment.NewLine + "Local log: " + log.PathName;
+        }
+    }
+
+    internal static bool SelfTest()
+    {
+        var evidence = new OutlookLocalSnapshot(true, "PRESENT", "", "1", "1", "", true, true);
+        var reset = ResetScript();
+        return ContextAllowed(false, false, true) && ContextAllowed(true, true, true) &&
+            !ContextAllowed(true, false, true) && !ContextAllowed(false, true, false) &&
+            !ContextAllowed(true, true, false) &&
+            Allowed(evidence, OutlookAction.Classic) && Allowed(evidence, OutlookAction.New) &&
+            Allowed(evidence, OutlookAction.ResetNew) && Allowed(evidence, OutlookAction.StopLocalMigration) &&
+            !Allowed(evidence with { ClassicDetected = false }, OutlookAction.Classic) &&
+            !Allowed(evidence with { NewOutlook = "UNKNOWN" }, OutlookAction.ResetNew) &&
+            !Allowed(evidence with { CanSwitchNew = false }, OutlookAction.New) &&
+            !Allowed(evidence with { CanStopLocalMigration = false }, OutlookAction.StopLocalMigration) &&
+            PreferencePlan(OutlookAction.Classic) == (Preferences, "UseNewOutlook", 0) &&
+            PreferencePlan(OutlookAction.New) == (Preferences, "UseNewOutlook", 1) &&
+            PreferencePlan(OutlookAction.StopLocalMigration) == (General, "DoNewOutlookAutoMigration", 0) &&
+            reset.Contains("Reset-AppxPackage -Package $p[0].PackageFullName", StringComparison.Ordinal) &&
+            reset.Contains("OUTLOOK_RESET_VERIFIED", StringComparison.Ordinal) &&
+            reset.Contains(Family, StringComparison.Ordinal) &&
+            !reset.Contains("-AllUsers", StringComparison.OrdinalIgnoreCase) &&
+            !reset.Contains("Remove-AppxPackage", StringComparison.OrdinalIgnoreCase);
+    }
+}
+
+internal sealed class OutlookToolsForm : Form
+{
+    private readonly DesktopUser target;
+    private readonly bool allowedContext;
+    private bool working;
+    private OutlookLocalSnapshot? snapshot;
+    private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
+    private readonly Label description = UiTheme.Caption(string.Empty);
+    private readonly TextBox output = new()
+    {
+        Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
+        ScrollBars = ScrollBars.Both, WordWrap = false, BackColor = SystemColors.Window
+    };
+    private readonly Label status = UiTheme.Caption(string.Empty);
+    private readonly Button check = UiTheme.CreateActionButton(T("Refresh", "Обновить", "רענן"), primary: true);
+    private readonly Button classic = UiTheme.CreateActionButton(T("Switch to Classic", "Вернуть Classic Outlook", "מעבר ל-Classic"));
+    private readonly Button modern = UiTheme.CreateActionButton(T("Switch to New", "Перейти на New Outlook", "מעבר ל-New"));
+    private readonly Button migration = UiTheme.CreateActionButton(T("Stop local auto-migration", "Отключить локальную миграцию", "עצור מעבר מקומי"));
+    private readonly Button repair = UiTheme.CreateActionButton(T("Repair settings", "Параметры восстановления", "הגדרות תיקון"));
+    private readonly Button reset = UiTheme.CreateActionButton(T("Reset New Outlook", "Сбросить New Outlook", "אפס New Outlook"), destructive: true);
+    private readonly Button copy = UiTheme.CreateActionButton(T("Copy details", "Копировать данные", "העתק פרטים"));
+    private readonly Button close = UiTheme.CreateActionButton(T("Close", "Закрыть", "סגור"));
+
+    internal OutlookToolsForm(DesktopUser target, bool elevated)
+    {
+        this.target = target;
+        allowedContext = OutlookToolsService.ContextAllowed(elevated, target.Verified, target.SameAsProcess);
+        Text = "Microsoft 365 Auth Repair v" + Repair.Version + " - " +
+            T("Outlook tools", "Инструменты Outlook", "כלי Outlook");
+        Font = UiTheme.BodyFont();
+        AutoScaleMode = AutoScaleMode.Dpi;
+        BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
+        StartPosition = FormStartPosition.CenterParent;
+        MinimumSize = new Size(540, 470);
+        Size = new Size(900, 650);
+        ResponsiveLayout.FitInitialWindow(this, new Size(900, 650),
+            new Size(1160, 820), widthFraction: 0.82, heightFraction: 0.76);
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 6
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        for (int i = 3; i < 6; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.Controls.Add(UiTheme.Caption(T("Outlook tools", "Инструменты Outlook", "כלי Outlook"), heading: true), 0, 0);
+        description.Text = allowedContext
+            ? T("Target: ", "Пользователь: ", "משתמש: ") + target.Name + Environment.NewLine +
+              T("Only local settings and app registration are inspected. Repair settings opens Windows; reset affects only New Outlook. Local migration controls do not override managed policy.",
+                "Проверяются локальные параметры и регистрация приложения. Repair settings открывает Windows; сброс затрагивает только New Outlook. Локальные параметры не отменяют политики организации.",
+                "נבדקים רק הגדרות ורישום מקומי. Repair settings פותח את Windows; האיפוס חל רק על New Outlook. הגדרות מקומיות אינן עוקפות מדיניות.")
+            : T("Open this tool normally as the affected desktop user. It will not read or modify the unrelated administrator's Outlook profile.",
+                "Откройте программу без повышения прав от имени проблемного пользователя. Профиль Outlook другого администратора не будет прочитан или изменён.",
+                "פתח את הכלי כמשתמש שולחן העבודה המושפע. לא ייקרא ולא ישונה פרופיל Outlook של מנהל אחר.");
+        root.Controls.Add(description, 0, 1);
+        root.Controls.Add(output, 0, 2);
+        var switching = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        switching.Controls.AddRange([classic, modern, migration]);
+        root.Controls.Add(switching, 0, 3);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        actions.Controls.AddRange([check, repair, reset, copy, close]);
+        root.Controls.Add(actions, 0, 4);
+        root.Controls.Add(status, 0, 5);
+        root.SizeChanged += (_, _) =>
+        {
+            var width = Math.Max(180, root.ClientSize.Width - root.Padding.Horizontal - 16);
+            description.MaximumSize = status.MaximumSize = new Size(width, 0);
+        };
+        Controls.Add(ResponsiveLayout.Center(this, root, 1100));
+        UiIcons.SetWindowIcon(this);
+        UiIcons.Assign(check, UiGlyph.Search, primary: true);
+        UiIcons.Assign(repair, UiGlyph.Repair);
+        UiIcons.Assign(reset, UiGlyph.Reset, destructive: true);
+        UiIcons.TrackDpi(this);
+        check.Click += async (_, _) => await RefreshAsync();
+        classic.Click += async (_, _) => await RunAsync(OutlookAction.Classic);
+        modern.Click += async (_, _) => await RunAsync(OutlookAction.New);
+        migration.Click += async (_, _) => await RunAsync(OutlookAction.StopLocalMigration);
+        reset.Click += async (_, _) => await RunAsync(OutlookAction.ResetNew);
+        repair.Click += (_, _) => OpenRepairSettings();
+        copy.Click += (_, _) =>
+        {
+            try { if (output.Text.Length != 0) Clipboard.SetText(output.Text); }
+            catch (System.Runtime.InteropServices.ExternalException ex) { status.Text = RepairLog.ExceptionDetail(ex); }
+        };
+        close.Click += (_, _) => Close();
+        CancelButton = close;
+        FormClosing += (_, e) => { if (working) e.Cancel = true; };
+        Shown += async (_, _) => await RefreshAsync();
+        RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
+        RightToLeftLayout = UiStrings.Language == "he";
+        UpdateButtons();
+    }
+
+    private void UpdateButtons()
+    {
+        bool ready = !working && allowedContext;
+        check.Enabled = ready;
+        classic.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.Classic);
+        modern.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.New);
+        migration.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.StopLocalMigration);
+        repair.Enabled = reset.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.ResetNew);
+        close.Enabled = !working;
+        copy.Enabled = !working && output.Text.Length > 0;
+    }
+
+    private async Task RefreshAsync(string? operation = null)
+    {
+        if (working || !allowedContext) return;
+        working = true;
+        snapshot = null;
+        UpdateButtons();
+        status.Text = T("Checking local Outlook state...", "Проверка Outlook...", "בודק Outlook...");
+        try
+        {
+            snapshot = await Task.Run(() => OutlookToolsService.Capture(target.Sid));
+            output.Text = "Classic Outlook: " + (snapshot.ClassicDetected ? "DETECTED" : "NOT_DETECTED") +
+                Environment.NewLine + snapshot.AppEvidence.Replace("\n", Environment.NewLine) +
+                Environment.NewLine + "UseNewOutlook: " + snapshot.Redirection +
+                Environment.NewLine + "Local DoNewOutlookAutoMigration: " + snapshot.Migration +
+                Environment.NewLine + Environment.NewLine + "Managed settings (local evidence):" +
+                Environment.NewLine + snapshot.ManagedEvidence.Replace("\n", Environment.NewLine) +
+                (operation is null ? "" : Environment.NewLine + Environment.NewLine + operation);
+            status.Text = T("Read-only check finished. Actual Outlook sign-in is not verified.",
+                "Проверка завершена. Вход в Outlook не проверен.", "הבדיקה הסתיימה. הכניסה ל-Outlook לא אומתה.");
+        }
+        catch (Exception ex)
+        {
+            output.Text = RepairLog.ExceptionDetail(ex) +
+                (operation is null ? "" : Environment.NewLine + operation);
+            status.Text = T("Outlook evidence not available.", "Не удалось получить состояние Outlook.", "מצב Outlook אינו זמין.");
+        }
+        finally { working = false; UpdateButtons(); }
+    }
+
+    private void OpenRepairSettings()
+    {
+        if (!repair.Enabled) return;
+        try
+        {
+            OutlookToolsService.RequireTarget(target.Sid);
+            Process.Start(new ProcessStartInfo(OutlookToolsService.SettingsUri) { UseShellExecute = true });
+            status.Text = T("In Advanced options choose Repair. This tool does not claim Windows Repair completed.",
+                "В дополнительных параметрах выберите Repair. Программа не считает восстановление завершённым.", "בחר Repair בהגדרות המתקדמות. השלמת התיקון לא אומתה.");
+        }
+        catch (Exception ex) { status.Text = RepairLog.ExceptionDetail(ex); }
+    }
+
+    private async Task RunAsync(OutlookAction action)
+    {
+        if (working || !allowedContext || snapshot is null || !OutlookToolsService.Allowed(snapshot, action)) return;
+        var prompt = action switch
+        {
+            OutlookAction.ResetNew => T("Reset only New Outlook? Local app data, preferences, unsynced work and sign-in state may be lost. Close both Outlook apps and confirm you can sign in again.",
+                "Сбросить только New Outlook? Локальные данные, настройки, несинхронизированные изменения и авторизация могут быть потеряны. Закройте оба Outlook и убедитесь, что сможете войти снова.",
+                "לאפס רק New Outlook? נתונים מקומיים, העדפות, שינויים שלא סונכרנו וכניסה עלולים להימחק. סגור את שני היישומים וודא שתוכל להיכנס שוב."),
+            OutlookAction.StopLocalMigration => T("Set the local automatic migration setting to off? Organizational policy and other migration mechanisms are not changed.",
+                "Отключить локальную автоматическую миграцию? Политики организации и другие механизмы миграции не изменяются.",
+                "לכבות את הגדרת המעבר המקומית? מדיניות הארגון ומנגנוני מעבר אחרים לא ישתנו."),
+            OutlookAction.Classic => T("Switch back to Classic Outlook for this Windows user? Close both Outlook apps. No mail profile is deleted.",
+                "Вернуть Classic Outlook для этого пользователя? Закройте оба Outlook. Почтовые профили не удаляются.",
+                "לחזור ל-Classic Outlook למשתמש זה? סגור את שני היישומים. פרופילי הדואר לא יימחקו."),
+            _ => T("Enable redirection from Classic to New Outlook for this Windows user? Close both Outlook apps. Access policy still applies.",
+                "Включить перенаправление из Classic в New Outlook для этого пользователя? Закройте оба Outlook. Политики доступа сохраняются.",
+                "להפעיל מעבר מ-Classic ל-New Outlook למשתמש זה? סגור את שני היישומים. מדיניות הגישה עדיין חלה.")
+        };
+        if (MessageBox.Show(this, target.Name + Environment.NewLine + Environment.NewLine + prompt,
+            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        working = true;
+        UpdateButtons();
+        status.Text = T("Applying confirmed action...", "Выполнение подтверждённого действия...", "מבצע פעולה שאושרה...");
+        string result;
+        try { result = await Task.Run(() => OutlookToolsService.Execute(target.Sid, action)); }
+        catch (Exception ex) { result = RepairLog.ExceptionDetail(ex); }
+        finally { working = false; }
+        await RefreshAsync(result);
+    }
+
+    internal bool SelfTest() => rootControlsPresent() && !allowedContext &&
+        !check.Enabled && !classic.Enabled && !modern.Enabled && !migration.Enabled &&
+        !repair.Enabled && !reset.Enabled && UiIcons.Verify(this) && UiTheme.VerifyButtons(this, 8);
+
+    private bool rootControlsPresent() =>
+        output.ReadOnly && output.Parent is not null && classic.Parent is not null &&
+        repair.Parent is not null && close.Parent is not null && !string.IsNullOrWhiteSpace(description.Text);
+}
