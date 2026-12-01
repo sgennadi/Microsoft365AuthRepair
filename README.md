@@ -1,6 +1,6 @@
 # Microsoft 365 Auth Repair
 
-**Stable v1.0.3** · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
+**Stable v1.0.4** · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
 
 A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM), Office sign-in and Office licensing**. It explains what needs attention before offering a repair. Read-only checks do not change account, TPM or BitLocker settings.
 
@@ -8,16 +8,16 @@ A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 (Intel / AMD) | [Microsoft365AuthRepair-win-x64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.3/Microsoft365AuthRepair-win-x64.zip) |
-| Windows ARM64 | [Microsoft365AuthRepair-win-arm64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.3/Microsoft365AuthRepair-win-arm64.zip) |
+| Windows x64 (Intel / AMD) | [Microsoft365AuthRepair-win-x64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.4/Microsoft365AuthRepair-win-x64.zip) |
+| Windows ARM64 | [Microsoft365AuthRepair-win-arm64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.4/Microsoft365AuthRepair-win-arm64.zip) |
 
-[Latest Stable](https://github.com/sgennadi/Microsoft365AuthRepair/releases/latest) · [SHA-256 checksums](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.3/SHA256SUMS.txt) · [Release notes](docs/releases/v1.0.3.md)
+[Latest Stable](https://github.com/sgennadi/Microsoft365AuthRepair/releases/latest) · [SHA-256 checksums](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.4/SHA256SUMS.txt) · [Release notes](docs/releases/v1.0.4.md)
 
 Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separate .NET runtime is required.
 
 ## Features
 
-- **Check & Diagnose:** Entra device trust/PRT, WAM/BrokerPlugin, Office sign-in prerequisites, network and policy hints, with a recommended next action.
+- **Check & Diagnose:** Entra device trust/PRT, WAM/BrokerPlugin, Office sign-in prerequisites, network and policy hints, with a recommended next action. The offline error guide recognizes `4o6fs`, `2147942405` and `0x80070005` as access-denied variants; if browser Office works but desktop sign-in fails, it prioritizes local WAM/profile diagnosis.
 - **Repair:** Confirmed WAM re-registration for the current user; optional, disruptive Office sign-in reset. Administrator wizard for existing user profiles.
 - **Office / Visio / Project:** Office 2024 Volume licensing inventory, KMS/MAK assistance and guarded handling of obsolete Preview keys. Microsoft 365 subscription indicators remain separate.
 - **TPM & BitLocker:** Independent, read-only checks for TPM, system-drive encryption, Secure Boot, Memory Integrity and DPAPI/domain state. Advanced device actions require separate administrator approval.
@@ -40,6 +40,6 @@ Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separa
 
 ## Documentation
 
-[Stable v1.0.3 notes](docs/releases/v1.0.3.md) · [Changelog](CHANGELOG.md) · [Build, deployment and verification](docs/DEVELOPMENT.md)
+[Stable v1.0.4 notes](docs/releases/v1.0.4.md) · [Changelog](CHANGELOG.md) · [Build, deployment and verification](docs/DEVELOPMENT.md)
 
 **Stable** identifies the release channel, not a guarantee of tenant compatibility. Validate on a pilot device before broad deployment.

@@ -1,3 +1,12 @@
+## 1.0.4 — 2026-12-01 — Stable
+
+1. Add exact offline recognition for Microsoft sign-in tag `4o6fs`, decimal code `2147942405`, and `0x80070005` (E_ACCESSDENIED) without asserting TPM/WAM hardware failure.
+2. When the same account signs in successfully in a browser but fails in desktop Office, prioritize affected Windows user WAM/BrokerPlugin/profile inspection before any reset.
+3. Provide EN/RU/HE error guidance, reviewed Microsoft Learn links, as-you-type lookup, and strict parser/GUI regression checks.
+4. Preserve user consent, Office/Entra security boundaries, BitLocker safeguards and the separate Google receiver deployment requirement.
+
+[Stable v1.0.4 notes](docs/releases/v1.0.4.md)
+
 ## 1.0.3 — 2026-11-16 — Stable
 
 1. Automatically fit the main window height to live diagnostics and expanded/collapsed results, within the active monitor's taskbar-aware working area.

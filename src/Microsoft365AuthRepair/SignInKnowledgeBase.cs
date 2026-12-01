@@ -249,6 +249,24 @@ internal static class SignInKnowledgeBase
               "פנה לתמיכה. אין לנקות TPM או לנתק רישום Entra אוטומטית."),
             "Microsoft Learn — dsregcmd device key diagnostics",
             EntraDevices),
+        new("access-denied",
+            T("Microsoft sign-in access denied (4o6fs / 0x80070005)",
+              "Отказ в доступе при входе Microsoft (4o6fs / 0x80070005)",
+              "הגישה נדחתה בכניסה (4o6fs / 0x80070005)"),
+            T("Microsoft sign-in shows tag 4o6fs, decimal code 2147942405 or 0x80070005.",
+              "В окне входа Microsoft появляется метка 4o6fs, код 2147942405 или 0x80070005.",
+              "חלון הכניסה מציג תג 4o6fs או קוד 2147942405."),
+            T("If the same account works in the browser but not the desktop Office application, examine the affected Windows profile, WAM/BrokerPlugin and device state first. Run Check & Diagnose as that Windows user and inspect WAM, PRT and device join. For a work account, correlate the error timestamp and correlation ID in Entra sign-in logs.",
+              "Если вход через браузер работает, а в настольном Office нет, сначала исследуйте профиль Windows, WAM/BrokerPlugin, PRT и регистрацию устройства в сеансе этого пользователя. Для рабочей учётной записи сопоставьте время и Correlation ID с Entra Sign-in Logs.",
+              "אם הכניסה בדפדפן עובדת אך Office במחשב נכשל, בדוק תחילה את פרופיל Windows, WAM, PRT ו-Entra. בחשבון עבודה בדוק זמן ומזהה אירוע ביומני Entra."),
+            T("E_ACCESSDENIED identifies an access refusal, but not the denied object, profile permission, WAM broker, device registration, or tenant policy. None is proven by this code alone.",
+              "E_ACCESSDENIED указывает на отказ в доступе, но не определяет конкретный ресурс, профиль, WAM, регистрацию устройства или политику. Это нужно проверить отдельно.",
+              "E_ACCESSDENIED אינו מזהה את המשאב שנחסם או את הסיבה לכך."),
+            T("Inspect read-only WAM/PRT evidence and the sign-in log first. Do not clear TPM, change access policies, remove device registration or delete Office identity caches based only on this code.",
+              "Сначала проверьте WAM/PRT и журналы входа. Не очищайте TPM, не меняйте политики, не отключайте регистрацию и не удаляйте кеши Office только из-за этой ошибки.",
+              "בדוק תחילה WAM/PRT ויומני כניסה. אין לנקות TPM או למחוק מטמוני Office רק בשל הקוד."),
+            "Microsoft Learn — Microsoft 365 desktop sign-in troubleshooting",
+            Wam),
         new("general",
             T("Sign-in still fails with healthy local signals", "Вход не работает при нормальных локальных проверках", "התחברות נכשלת למרות בדיקות מקומיות תקינות"),
             T("WAM and local Entra signals appear normal, but an Office/Teams/OneDrive login is still failing.",
@@ -284,6 +302,7 @@ internal static class SignInKnowledgeBase
             "AADSTS70008" or "AADSTS700082" or "AADSTS700084" =>
                 Get("expired-grant"),
             "AADSTS50058" or "AADSTS70046" => Get("session"),
+            "80070005" => Get("access-denied"),
             "80090011" or "80090016" or "80090034" => Get("device-key"),
             "80090030" or "80090031" => Get("tpm-lockout"),
             _ => null
@@ -344,6 +363,7 @@ internal static class SignInKnowledgeBase
             ByCode("AADSTS50155")?.Key == "device-trust" &&
             ByCode("80090031")?.Key == "tpm-lockout" &&
             ByCode("80090034")?.Key == "device-key" &&
+            ByCode("80070005")?.Key == "access-denied" &&
             ByCode("0x80090016") == null &&
             Recommend(sample, true).Key == "work-wam" &&
             Recommend(failedDevice, true).Key == "device-trust" &&
