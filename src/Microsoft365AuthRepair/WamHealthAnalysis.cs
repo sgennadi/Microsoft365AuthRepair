@@ -42,6 +42,18 @@ internal static class WamHealthAnalysis
         var auth = ReadValue(raw, "DeviceAuthStatus");
         var prt = ReadValue(raw, "AzureAdPrt");
         var wam = ReadValue(raw, "WamDefaultSet");
+        var outlook = currentDesktopContext ? ReadValue(raw, "NewOutlook") : "UNKNOWN";
+        var outlookStatus = currentDesktopContext ? ReadValue(raw, "NewOutlookPackageStatus") : "UNKNOWN";
+        var webView = currentDesktopContext ? ReadValue(raw, "WebView2Runtime") : "UNKNOWN";
+        outlook = outlook is "PRESENT" or "NOT_REGISTERED" ? outlook : "UNKNOWN";
+        outlookStatus = outlook == "PRESENT" && outlookStatus is "OK" or "ATTENTION"
+            ? outlookStatus : "UNKNOWN";
+        webView = webView is "PRESENT" or "NOT_DETECTED" ? webView : "UNKNOWN";
+        static string VersionOrUnknown(string value) =>
+            Version.TryParse(value, out var parsed) && parsed > new Version(0, 0, 0, 0)
+                ? parsed.ToString() : "UNKNOWN";
+        var outlookVersion = outlook == "PRESENT" ? VersionOrUnknown(ReadValue(raw, "NewOutlookVersion")) : "UNKNOWN";
+        var webViewVersion = webView == "PRESENT" ? VersionOrUnknown(ReadValue(raw, "WebView2Version")) : "UNKNOWN";
         var deviceKeys = EntraKeySignals.FromReport(raw);
         var hasCloudRejection = raw.Contains("AADSTS50155", StringComparison.OrdinalIgnoreCase);
         var brokerMissing = Begins(broker, "MISSING");
@@ -205,6 +217,23 @@ internal static class WamHealthAnalysis
                 "נסה להתחבר ליישום Microsoft 365. אם יש תקלה, עדיף לנסות רישום WAM מחדש לפני איפוס Office."));
         }
 
+        if (outlook == "PRESENT")
+        {
+            findings.Add(T(
+                "New Outlook is registered for this Windows user. Its MSIX package and WebView2 are separate from classic Office activation; these checks do not establish successful sign-in.",
+                "New Outlook зарегистрирован у этого пользователя Windows. Его пакет MSIX и WebView2 проверяются отдельно от активации классического Office; это не подтверждает успешный вход.",
+                "New Outlook רשום למשתמש Windows זה. בדיקת MSIX ו-WebView2 נפרדת מהפעלת Office הקלאסי ואינה מוכיחה התחברות."));
+            if (outlookStatus == "ATTENTION" || webView == "NOT_DETECTED")
+                findings.Add(T(
+                    "New Outlook package status or WebView2 detection requires review. A missing registry version is not proof that the runtime is unavailable.",
+                    "Статус пакета New Outlook или обнаружение WebView2 требует проверки. Отсутствие версии в реестре не доказывает отсутствие среды выполнения.",
+                    "יש לבדוק את מצב החבילה או זיהוי WebView2. גרסה חסרה ברישום אינה מוכיחה שהרכיב חסר."));
+            advice.Add(T(
+                "If Outlook on the web works but only New Outlook fails, use the New Outlook scenario in the sign-in guide: check package/runtime updates, app-specific Repair, and the mailbox access policy. Do not repeat Office or TPM resets solely for this symptom.",
+                "Если Outlook Online работает, а ошибка только в New Outlook, выберите сценарий New Outlook в справочнике: проверьте обновления пакета и WebView2, Repair самого приложения и политику доступа к ящику. Не повторяйте сброс Office или TPM только из-за этого симптома.",
+                "אם Outlook באינטרנט עובד ורק New Outlook נכשל, בחר בתרחיש New Outlook במדריך: בדוק עדכונים, Repair ליישום ומדיניות גישה לתיבה. אין לאפס שוב Office או TPM רק בשל תסמין זה."));
+        }
+
         var sb = new StringBuilder();
         sb.AppendLine(summary);
         sb.AppendLine();
@@ -219,6 +248,11 @@ internal static class WamHealthAnalysis
         sb.AppendLine("  KeySignTest: " + deviceKeys.KeySignTest);
         sb.AppendLine("  AadRecoveryEnabled: " + deviceKeys.AadRecoveryEnabled);
         sb.AppendLine("  NgcSet: " + deviceKeys.NgcSet);
+        sb.AppendLine("  NewOutlook: " + outlook);
+        sb.AppendLine("  NewOutlookVersion: " + outlookVersion);
+        sb.AppendLine("  NewOutlookPackageStatus: " + outlookStatus);
+        sb.AppendLine("  WebView2Runtime: " + webView);
+        sb.AppendLine("  WebView2Version: " + webViewVersion);
         sb.AppendLine();
         foreach (var item in findings) sb.AppendLine("• " + item);
         sb.AppendLine();
@@ -294,7 +328,17 @@ internal static class WamHealthAnalysis
         var keyFailure = Evaluate(healthy + "\nKeySignTest: FAILED", true);
         var recovery = Evaluate(healthy + "\nAadRecoveryEnabled: YES", true);
         var noHello = Evaluate(healthy + "\nNgcSet: NO\nTpmProtected: NO", true);
-        return known.Signals.Count == 8 &&
+        const string outlookEvidence = "\nNewOutlook: PRESENT\nNewOutlookVersion: 1.2026.101.100\n" +
+            "NewOutlookPackageStatus: OK\nWebView2Runtime: PRESENT\nWebView2Version: 142.0.3595.1";
+        var outlookLocal = Evaluate(healthy + outlookEvidence, true);
+        var outlookOtherUser = Evaluate(healthy + outlookEvidence, false);
+        return NewOutlookProbe.SelfTest() &&
+            outlookLocal.Details.Contains("NewOutlookVersion: 1.2026.101.100", StringComparison.Ordinal) &&
+            outlookLocal.Details.Contains("WebView2Version: 142.0.3595.1", StringComparison.Ordinal) &&
+            outlookOtherUser.Details.Contains("NewOutlook: UNKNOWN", StringComparison.Ordinal) &&
+            outlookOtherUser.Details.Contains("WebView2Runtime: UNKNOWN", StringComparison.Ordinal) &&
+            Evaluate(healthy + "\nNewOutlook: arbitrary-data", true).Details.Contains("NewOutlook: UNKNOWN", StringComparison.Ordinal) &&
+            known.Signals.Count == 8 &&
             known.Signals[0].State == WamSignalState.Good &&
             known.Signals[3].State == WamSignalState.Good &&
             noJoin.Signals[1].State == WamSignalState.Neutral &&
