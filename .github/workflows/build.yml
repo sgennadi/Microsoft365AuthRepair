@@ -113,7 +113,41 @@ jobs:
           if ($source -notmatch 'Add-AppxPackage' -or $source -match 'ExecutionPolicy Bypass' -or $source -match 'Remove-Item -Recurse') {
             throw 'The fallback script did not pass safe-mode source inspection.'
           }
-          Write-Host 'PowerShell re-registration script syntax/intent checks passed (no WAM changes made).'
+          Write-Host 'PowerShell worker syntax/intent checks passed (no WAM changes made).'
+      - name: Compile embedded helper using Windows PowerShell 5.1 without running repair
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = (Resolve-Path 'src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1').Path
+          $tokens = $null
+          $problems = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$problems)
+          if ($problems.Count -ne 0) { throw 'Windows PowerShell 5.1 parser errors.' }
+          $assignments = @($ast.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $node.Left.VariablePath.UserPath -ceq 'nativeCode'
+          }, $true))
+          if ($assignments.Count -ne 1) { throw 'Expected exactly one embedded helper.' }
+          $literals = @($assignments[0].Right.FindAll({
+            param($node)
+            $node -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+            $node.StringConstantType -eq [System.Management.Automation.Language.StringConstantType]::SingleQuotedHereString
+          }, $true))
+          if ($literals.Count -ne 1) { throw 'Expected a fixed native helper literal.' }
+          Add-Type -TypeDefinition $literals[0].Value -Language CSharp -ErrorAction Stop
+          if (-not [AuthRepairFixedUserTargets]::SelectionSelfTest()) {
+            throw 'Native credential target predicate regression.'
+          }
+          $parameter = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq 'Action' })
+          if ($parameter.Count -ne 1 -or
+              $parameter[0].DefaultValue -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+              $parameter[0].DefaultValue.Value -cne 'reregister') {
+            throw 'Existing scheduled tasks must default to non-destructive registration.'
+          }
+          Write-Host 'Windows PowerShell 5.1 native helper compilation and pure selection test: PASS'
+          Write-Host 'Existing task default compatibility: PASS'
       - name: Smoke-test x64 GUI initialization
         shell: pwsh
         run: |
@@ -129,7 +163,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
-          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID')) {
+          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall')) {
             $test = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait
             if ($test.ExitCode -ne 2) {
               throw "Background worker accepted invalid input: $arguments ($($test.ExitCode))"
@@ -139,14 +173,14 @@ jobs:
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Microsoft365AuthRepair-stable-v1.0.4-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.5-x64-arm64
           path: artifacts/*
           if-no-files-found: error
           retention-days: 14
 
 
   publish-stable:
-    name: Publish immutable Stable v1.0.4 release
+    name: Publish immutable Stable v1.0.5 release
     needs: windows-publish
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
@@ -160,7 +194,7 @@ jobs:
       - name: Fetch verified x64 and ARM64 packages
         uses: actions/download-artifact@v4
         with:
-          name: Microsoft365AuthRepair-stable-v1.0.4-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.5-x64-arm64
           path: release-assets
       - name: Validate stable version, archive contents and both SHA-256 packages
         shell: pwsh
@@ -168,8 +202,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
           $version = [string]$project.Project.PropertyGroup.Version
-          if ($version -cne '1.0.4') {
-            throw "Stable v1.0.4 required, got: $version"
+          if ($version -cne '1.0.5') {
+            throw "Stable v1.0.5 required, got: $version"
           }
           $repairVersion = Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw
           if (-not $repairVersion.Contains('internal const string Version = "' + $version + '";')) {
@@ -195,7 +229,7 @@ jobs:
             finally { $archive.Dispose() }
           }
           Write-Host "Stable package verification passed: $version"
-      - name: Publish immutable Stable v1.0.4 GitHub release
+      - name: Publish immutable Stable v1.0.5 GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -203,7 +237,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj | head -1)"
-          test "$version" = "1.0.4"
+          test "$version" = "1.0.5"
           tag="v$version"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag already exists; refusing to overwrite an immutable stable release."
@@ -215,5 +249,5 @@ jobs:
             release-assets/SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
             --title "Microsoft 365 Auth Repair $version (Stable)" \
-            --notes-file docs/releases/v1.0.4.md \
+            --notes-file docs/releases/v1.0.5.md \
             --latest

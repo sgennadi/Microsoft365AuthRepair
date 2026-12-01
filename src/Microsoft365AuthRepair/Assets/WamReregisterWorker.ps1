@@ -174,6 +174,20 @@ public static class AuthRepairFixedUserTargets
             !name.StartsWith("Domain:target=", StringComparison.OrdinalIgnoreCase) &&
             name.IndexOf("microsoft", StringComparison.OrdinalIgnoreCase) >= 0;
     }
+    // Pure predicate test for CI. It does not access Credential Manager,
+    // profile directories, the registry or any Windows account.
+    public static bool SelectionSelfTest()
+    {
+        return Relative.Length == 3 &&
+            Match(1, "MicrosoftOffice16_Data") &&
+            Match(1, "MICROSOFT") &&
+            !Match(1, "office-only") &&
+            !Match(2, "MicrosoftOffice16_Data") &&
+            !Match(1, "TERMSRV/microsoft-host") &&
+            !Match(1, @"TERMSRV\microsoft-host") &&
+            !Match(1, "Domain:target=microsoft-host") &&
+            !Match(1, null) && !Match(1, "");
+    }
     public static void ValidateCredentialApi()
     {
         uint count; IntPtr list;
