@@ -48,6 +48,12 @@ internal sealed class DiagnosticsCenter : Form
         Text = UpdateUiText.T("Network & time", "Сеть и время", "רשת וזמן"),
         Margin = new Padding(0, 7, 8, 5)
     };
+    private readonly LinkLabel repairHistory = new()
+    {
+        AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
+        Text = UpdateUiText.T("Repair history", "История восстановления", "היסטוריית תיקונים"),
+        Margin = new Padding(0, 7, 8, 5)
+    };
     private readonly Button close = UiTheme.CreateActionButton(
         UpdateUiText.T("Close", "Закрыть", "סגור"));
     private bool collecting;
@@ -98,6 +104,13 @@ internal sealed class DiagnosticsCenter : Form
         };
         links.Controls.Add(open);
         links.Controls.Add(repairLogs);
+        links.Controls.Add(repairHistory);
+        repairHistory.LinkClicked += (_, _) =>
+        {
+            if (collecting) return;
+            using var viewer = new LocalRepairHistoryForm();
+            viewer.ShowDialog(this);
+        };
         links.Controls.Add(windowsEvents);
         links.Controls.Add(wamServices);
         links.Controls.Add(networkDiagnostics);
@@ -191,6 +204,7 @@ internal sealed class DiagnosticsCenter : Form
     internal bool HasLocalUtilities =>
         open.Parent is FlowLayoutPanel &&
         repairLogs.Parent == open.Parent && windowsEvents.Parent == open.Parent &&
+        repairHistory.Parent == open.Parent && !string.IsNullOrWhiteSpace(repairHistory.Text) &&
         wamServices.Parent == open.Parent && !string.IsNullOrWhiteSpace(wamServices.Text) &&
         networkDiagnostics.Parent == open.Parent && !string.IsNullOrWhiteSpace(networkDiagnostics.Text) &&
         !string.IsNullOrWhiteSpace(windowsEvents.Text) &&

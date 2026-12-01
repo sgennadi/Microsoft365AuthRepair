@@ -40,6 +40,7 @@ internal sealed class MainForm : Form
     private bool lastDiagnosticComplete;
     private RepairComparisonSnapshot? lastComparisonSnapshot;
     private RepairComparison? lastComparison;
+    private bool comparisonHistorySaved = true;
     private SignInScenarioEvidence signInScenario = SignInScenarioEvidence.Empty;
     private GuidedRepairKind? lastDirectRepair;
     private bool awaitingAppSignInCheck;
@@ -495,6 +496,7 @@ internal sealed class MainForm : Form
         {
             if (suppressScopeWizard) return;
             lastComparison = null;
+            comparisonHistorySaved = true;
             lastComparisonSnapshot = null;
             UpdateComparisonLink();
             signInScenario = SignInScenarioEvidence.Empty;
@@ -616,7 +618,10 @@ internal sealed class MainForm : Form
             appSignInReportedWorking = true;
             appSignInReportedFailed = false;
             if (lastComparison is not null)
+            {
                 lastComparison = lastComparison with { AppSignIn = SignInTrial.Works };
+                PersistComparison();
+            }
             signInScenario = SignInScenarioEvidence.Empty;
             lastDirectRepair = null;
             DisplayDiagnosis(lastRawDiagnostic);
@@ -628,7 +633,10 @@ internal sealed class MainForm : Form
             appSignInReportedFailed = true;
             appSignInReportedWorking = false;
             if (lastComparison is not null)
+            {
                 lastComparison = lastComparison with { AppSignIn = SignInTrial.Fails };
+                PersistComparison();
+            }
             if (scope.SelectedIndex == 0 && lastDirectRepair is GuidedRepairKind kind &&
                 signInScenario.Outcome(kind) == RepairAttempt.AwaitingSignIn)
                 signInScenario = signInScenario.WithOutcome(kind, RepairAttempt.StillFails);
@@ -1160,9 +1168,19 @@ internal sealed class MainForm : Form
         }
     }
 
+    private void PersistComparison()
+    {
+        if (!elevated && scope.SelectedIndex == 0 && lastComparison is not null)
+            comparisonHistorySaved = LocalRepairHistory.TrySave(lastComparison);
+        UpdateComparisonLink();
+    }
+
     private void UpdateComparisonLink()
     {
-        comparisonLink.Text = UpdateUiText.T("Before / After", "До / После", "לפני / אחרי");
+        comparisonLink.Text = comparisonHistorySaved
+            ? UpdateUiText.T("Before / After", "До / После", "לפני / אחרי")
+            : UpdateUiText.T("Before / After (history not saved)",
+                "До / После (история не сохранена)", "לפני / אחרי (היסטוריה לא נשמרה)");
         comparisonLink.AccessibleName = comparisonLink.Text;
         comparisonLink.Visible = !elevated && scope.SelectedIndex == 0 && lastComparison is not null;
         QueueAutoHeight();
@@ -1601,8 +1619,9 @@ internal sealed class MainForm : Form
         lastComparison = directRunId is not null
             ? RepairComparison.Start(attemptKind, directRunId, lastComparisonSnapshot, DateTimeOffset.UtcNow)
             : null;
+        comparisonHistorySaved = true;
         lastComparisonSnapshot = null;
-        UpdateComparisonLink();
+        PersistComparison();
         lastDirectRepair = null;
         signInScenario = everyone ? SignInScenarioEvidence.Empty : signInScenario.InvalidateTrialResults();
         // Capture WinForms checkbox state on UI thread before Task.Run.
@@ -1666,7 +1685,10 @@ internal sealed class MainForm : Form
             UpdateTechnicalLink();
             var failed = result.Failed;
             if (lastComparison is not null && directRunId == lastComparison.RunId)
+            {
                 lastComparison = lastComparison.Finish(failed, DateTimeOffset.UtcNow);
+                PersistComparison();
+            }
             if (!everyone)
             {
                 var outcome = elevated ? (failed ? RepairAttempt.CommandFailed : RepairAttempt.Queued) :
@@ -1707,7 +1729,10 @@ internal sealed class MainForm : Form
         catch (Exception ex)
         {
             if (lastComparison is not null && directRunId == lastComparison.RunId)
+            {
                 lastComparison = lastComparison.Finish(true, DateTimeOffset.UtcNow);
+                PersistComparison();
+            }
             if (!everyone) signInScenario = signInScenario.WithOutcome(attemptKind, RepairAttempt.CommandFailed);
             activityJournal.Add(operationStep, ActivityOutcome.Failed);
             // Only the exception type goes in the banner; profile paths and
@@ -2022,7 +2047,14 @@ internal sealed class MainForm : Form
                 var captured = RepairComparisonSnapshot.Capture(data, DateTimeOffset.UtcNow);
                 lastComparisonSnapshot = captured.Complete ? captured : null;
                 if (lastComparison is not null)
-                    lastComparison = lastComparison.Observe(captured, diagnosticStartedUtc);
+                {
+                    var observed = lastComparison.Observe(captured, diagnosticStartedUtc);
+                    if (!ReferenceEquals(observed, lastComparison))
+                    {
+                        lastComparison = observed;
+                        PersistComparison();
+                    }
+                }
             }
             UpdateComparisonLink();
             detail.Visible = false;

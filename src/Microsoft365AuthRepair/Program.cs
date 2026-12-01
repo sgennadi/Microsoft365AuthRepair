@@ -98,6 +98,8 @@ internal static class Program
                     ("Windows event log viewer and controls", WindowsEventLogForm.SelfTest),
                     ("Before/after typed evidence, timing and correlation", RepairComparison.SelfTest),
                     ("Before/after comparison viewer", RepairComparisonForm.SelfTest),
+                    ("Local repair history schema, bounds and timeline validation", LocalRepairHistory.SelfTest),
+                    ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),
                     ("WAM services viewer", WamServiceForm.SelfTest),

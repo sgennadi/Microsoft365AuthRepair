@@ -147,7 +147,8 @@ internal sealed record RepairComparison(GuidedRepairKind Kind, string RunId,
         sb.AppendLine("Run ID: " + RunId);
         sb.AppendLine("Local log: " + RepairLog.RunLogName(RunId));
         sb.AppendLine("Started UTC: " + StartedUtc.ToUniversalTime().ToString("u"));
-        sb.AppendLine("Command result: " + Result);
+        sb.AppendLine("Command result: " + (Result == RepairComparisonResult.Running
+            ? "NOT VERIFIED (started; completion not recorded)" : Result.ToString()));
         sb.AppendLine("Finished UTC: " + (FinishedUtc?.ToUniversalTime().ToString("u") ?? "PENDING"));
         sb.AppendLine("Before: " + (Before is null ? "NOT AVAILABLE (no complete scan in the preceding 15 minutes)" :
             Before.CapturedUtc.ToUniversalTime().ToString("u")));
