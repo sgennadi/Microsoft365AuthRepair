@@ -1,3 +1,16 @@
+## 1.0.6 — Stable
+
+1. Simple mode opens by default with Check and Repair, concise status, Advanced and a compact Updates link. Back to Simple returns to the current-user scope.
+2. Smart Repair 2.0 combines known error codes, Outlook browser/desktop symptoms and earlier repair outcomes. Guided repair requires suitable evidence, fresh preflight and separate consent.
+3. Windows Event Log Analyzer reads a bounded selection of AAD, AppX, AppModel and device registration errors. Native WAM service inspection distinguishes disabled, missing, stopped-on-demand and unverified services.
+4. Network & time checks DNS, HTTPS/TLS, proxy configuration hints and Windows Time without changing Windows settings or bypassing certificate validation.
+5. Before/After comparisons correlate local measurements with direct repair Run IDs. Local Repair History retains up to 100 recent direct records; scheduled administrator jobs remain separate.
+6. Opt-in anonymous case metadata adds a known error category, direct repair method and user-reported sign-in result using the existing envelope and 29-signal contract. No history or raw logs are uploaded.
+7. Update Center has current release notes and remains available from both views. Stable is the default channel; Preview, explicit installation approval and rollback are preserved. Work-area sizing accounts for high DPI and small monitors.
+
+
+[Stable v1.0.6 notes](docs/releases/v1.0.6.md)
+
 ## 1.0.5 — Stable
 
 1. Add Deep WAM Repair, a cleanup-first recovery for matching cases after ordinary WAM/Office repairs fail. Supports EXE and standalone PowerShell workers for existing user profiles; explicit approval and fresh sign-in are required.

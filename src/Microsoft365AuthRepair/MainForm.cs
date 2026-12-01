@@ -193,6 +193,14 @@ internal sealed partial class MainForm : Form
         BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
         // Apply the selected mode's dimensions once the monitor DPI is known.
         Load += (_, _) => ApplyViewMode(resize: true);
+        DpiChanged += (_, _) =>
+        {
+            if (IsHandleCreated && !IsDisposed && !Disposing)
+                BeginInvoke((MethodInvoker)(() =>
+                {
+                    if (!IsDisposed && !Disposing) ApplyViewMode(resize: false);
+                }));
+        };
 
         // A scrollable Panel owns viewport scrolling. TableLayoutPanel's own
         // AutoScroll + mixed AutoSize/percent rows can clip the bottom at high DPI

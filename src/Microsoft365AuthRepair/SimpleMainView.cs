@@ -134,6 +134,8 @@ internal sealed partial class MainForm
     private void ApplyViewMode(bool resize)
     {
         if (advancedHost is null || simpleHost is null) return;
+        bool previousAutoHeight = autoHeightApplying;
+        autoHeightApplying = true;
         SuspendLayout();
         try
         {
@@ -141,31 +143,59 @@ internal sealed partial class MainForm
             simpleHost.Visible = !advancedMode;
             (advancedMode ? advancedHost : simpleHost).BringToFront();
             progress.BringToFront();
-            // Logical dimensions scaled for the monitor. Honor maximization
-            // and an explicitly resized window; never resize during work.
-            int Scale(int value) => (int)Math.Ceiling(value * Math.Max(96, DeviceDpi) / 96d);
-            MinimumSize = advancedMode ? new Size(Scale(820), Scale(560)) :
-                new Size(Scale(480), Scale(300));
-            if (resize && WindowState == FormWindowState.Normal && !userChangedWindowSize)
+            // Work-area caps apply even to the minimum size: on a 1080p
+            // screen at 200% DPI the nominal Advanced minimum is too tall.
+            // Keep the inner scrollable viewport rather than forcing the
+            // outer window beyond the taskbar or off the active monitor.
+            var work = Screen.FromControl(this).WorkingArea;
+            var geometry = ModeGeometry(work.Size, DeviceDpi, advancedMode);
+            MinimumSize = geometry.Minimum;
+            if (WindowState == FormWindowState.Normal)
             {
-                autoHeightApplying = true;
-                try
-                {
-                    var work = Screen.FromControl(this).WorkingArea;
-                    int width = Math.Max(MinimumSize.Width, Math.Min(work.Width - Scale(32),
-                        Scale(advancedMode ? 1120 : 660)));
-                    int height = Math.Max(MinimumSize.Height, Math.Min(work.Height - Scale(32),
-                        Scale(advancedMode ? 760 : 420)));
-                    int left = Math.Max(work.Left, Math.Min(Left, work.Right - width));
-                    int top = Math.Max(work.Top, Math.Min(Top, work.Bottom - height));
-                    SetBounds(left, top, width, height);
-                }
-                finally { autoHeightApplying = false; }
+                // Preserve manual sizing where possible, but clamp an
+                // oversized/offscreen window when switching monitors/modes.
+                Size desired = resize && !userChangedWindowSize ? geometry.Preferred : Size;
+                int width = Math.Clamp(desired.Width, geometry.Minimum.Width, geometry.Maximum.Width);
+                int height = Math.Clamp(desired.Height, geometry.Minimum.Height, geometry.Maximum.Height);
+                int left = Math.Clamp(Left, work.Left, Math.Max(work.Left, work.Right - width));
+                int top = Math.Clamp(Top, work.Top, Math.Max(work.Top, work.Bottom - height));
+                SetBounds(left, top, width, height);
             }
         }
-        finally { ResumeLayout(true); }
+        finally
+        {
+            ResumeLayout(true);
+            autoHeightApplying = previousAutoHeight;
+        }
         RefreshSimpleState();
         QueueAutoHeight();
+    }
+
+    private static (Size Minimum, Size Preferred, Size Maximum) ModeGeometry(
+        Size work, int dpi, bool advanced)
+    {
+        int Scale(int value) => (int)Math.Ceiling(value * Math.Max(96, dpi) / 96d);
+        var maximum = new Size(Math.Max(1, work.Width - Scale(24)),
+            Math.Max(1, work.Height - Scale(24)));
+        var minimum = new Size(Math.Min(maximum.Width, Scale(advanced ? 820 : 480)),
+            Math.Min(maximum.Height, Scale(advanced ? 560 : 300)));
+        var preferred = new Size(Math.Clamp(Scale(advanced ? 1120 : 660), minimum.Width, maximum.Width),
+            Math.Clamp(Scale(advanced ? 760 : 420), minimum.Height, maximum.Height));
+        return (minimum, preferred, maximum);
+    }
+
+    private static bool ModeGeometrySelfTest()
+    {
+        var simple = ModeGeometry(new Size(1920, 1040), 192, false);
+        var advanced = ModeGeometry(new Size(1920, 1040), 192, true);
+        var tiny = ModeGeometry(new Size(1024, 720), 192, true);
+        var large = ModeGeometry(new Size(3840, 2080), 192, true);
+        return simple.Preferred == new Size(1320, 840) &&
+            advanced.Minimum == new Size(1640, 992) &&
+            advanced.Preferred.Width <= 1872 && advanced.Preferred.Height == 992 &&
+            tiny.Minimum == tiny.Preferred && tiny.Preferred == new Size(976, 672) &&
+            large.Preferred == new Size(2240, 1520) &&
+            ModeGeometry(new Size(1920, 1040), 96, false).Preferred == new Size(660, 420);
     }
 
     private void SwitchView(bool advanced)
@@ -340,7 +370,7 @@ internal sealed partial class MainForm
 
     internal bool SimpleModeSelfTest()
     {
-        if (advancedMode || simpleHost is null || advancedHost is null ||
+        if (!ModeGeometrySelfTest() || advancedMode || simpleHost is null || advancedHost is null ||
             simpleLayout is null || simpleViewport is null ||
             simpleCheck.Parent is not FlowLayoutPanel actions ||
             simpleRepair.Parent != actions || actions.Controls.Count != 2 ||
