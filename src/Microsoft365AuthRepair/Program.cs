@@ -60,6 +60,7 @@ internal static class Program
                 {
                     ("Main minimum size", () => form.MinimumSize.Width >= 600),
                     ("Responsive Setup and Language header", form.HeaderLayoutSelfTest),
+                    ("Compact default mode, update access and shared repair guards", form.SimpleModeSelfTest),
                     ("Direct current-user / wizard-only all-users mode", form.ScopeWorkflowSelfTest),
                     ("Main icon", () => UiIcons.Verify(form)),
                     ("Updater icon", () => UiIcons.Verify(updater)),

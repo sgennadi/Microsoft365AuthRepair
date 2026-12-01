@@ -3,7 +3,7 @@ using System.Windows.Forms;
 
 namespace Microsoft365AuthRepair;
 
-internal sealed class MainForm : Form
+internal sealed partial class MainForm : Form
 {
     private readonly bool elevated = Identity.IsElevated();
     private readonly DesktopUser desktopUser = UserScopeSupport.Resolve();
@@ -235,7 +235,14 @@ internal sealed class MainForm : Form
         top.Controls.Add(title, 1, 0);
         settings.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         settings.Margin = new Padding(18, 0, 0, 0);
-        top.Controls.Add(settings, 2, 0);
+        var headerActions = new FlowLayoutPanel
+        {
+            AutoSize = true, WrapContents = false, Dock = DockStyle.Fill,
+            Margin = Padding.Empty
+        };
+        headerActions.Controls.Add(settings);
+        headerActions.Controls.Add(backToSimple);
+        top.Controls.Add(headerActions, 2, 0);
 
         language.Items.AddRange(["English", "Русский", "עברית"]);
         language.SelectedIndex = UiStrings.Language switch { "ru" => 1, "he" => 2, _ => 0 };
@@ -268,7 +275,7 @@ internal sealed class MainForm : Form
         top.SizeChanged += (_, _) =>
         {
             int available = Math.Max(150, top.ClientSize.Width -
-                settings.GetPreferredSize(Size.Empty).Width - 105);
+                headerActions.GetPreferredSize(Size.Empty).Width - 105);
             title.MaximumSize = new Size(available, 0);
         };
         subline.SizeChanged += (_, _) =>
@@ -402,7 +409,13 @@ internal sealed class MainForm : Form
             verificationSummary.MaximumSize = new Size(available, 0);
         };
         viewport.Controls.Add(root);
-        Controls.Add(ResponsiveLayout.Center(this, viewport, 1340));
+        advancedHost = ResponsiveLayout.Center(this, viewport, 1340);
+        Controls.Add(advancedHost);
+        BuildSimpleView();
+        // Explicit administrator handoff into the All users wizard is the
+        // one exception to the default compact current-user view.
+        advancedMode = preferAllUsers && elevated;
+        ApplyViewMode(resize: true);
 
         // Fit vertically when actual results change. Preserve user-selected
         // sizes and maximized windows; never alter window width.
@@ -521,6 +534,7 @@ internal sealed class MainForm : Form
             UpdateScopeExplanation();
             if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
         };
+        backToSimple.LinkClicked += (_, _) => SwitchView(false);
         settings.LinkClicked += async (_, _) =>
         {
             if (busy || scope.SelectedIndex != 1) return;
@@ -540,15 +554,7 @@ internal sealed class MainForm : Form
         };
         activityJournal.CancelRequested += (_, _) =>
         {
-            if (diagnosticCancellation is null || diagnosticCancellation.IsCancellationRequested)
-                return;
-            diagnosticCancellation.Cancel();
-            activityJournal.SetCancellationAvailable(false);
-            diagnosticTimer.Stop();
-            ShowStatus(UpdateUiText.T(
-                "Stopping read-only checks. No changes were made.",
-                "Останавливаю ожидание диагностики. Изменений нет.",
-                "עצירת האבחון לקריאה בלבד. לא נעשו שינויים."), UiGlyph.Info);
+            CancelReadOnlyCheck();
         };
         FormClosed += (_, _) =>
         {
@@ -670,12 +676,7 @@ internal sealed class MainForm : Form
             using var window = new DiagnosticsCenter(caseMetadata: context);
             window.ShowDialog(this);
         };
-        updates.Click += async (_, _) =>
-        {
-            using var window = new UpdateCenter();
-            window.ShowDialog(this);
-            await CheckForUpdatesAsync();
-        };
+        updates.Click += async (_, _) => await OpenUpdateCenterAsync();
         language.SelectedIndexChanged += (_, _) =>
         {
             var index = language.SelectedIndex;
@@ -777,7 +778,9 @@ internal sealed class MainForm : Form
     internal bool HeaderLayoutSelfTest()
     {
         if (headerRow is null || subtitleRow is null) return false;
-        return settings.Parent == headerRow &&
+        return settings.Parent is FlowLayoutPanel headerActions &&
+            headerActions.Parent == headerRow &&
+            backToSimple.Parent == headerActions &&
             headerRow.Controls.Contains(title) &&
             !headerRow.Controls.Contains(language) &&
             subtitleRow.Controls.Contains(subtitle) &&
@@ -868,18 +871,8 @@ internal sealed class MainForm : Form
             "Проверка, восстановление и переключение Outlook для текущего пользователя.",
             "בדיקה, תיקון והחלפה של Outlook למשתמש הנוכחי.");
         diagnostics.Text = UiStrings.T("debug");
-        updates.Text = availableUpdate is null ? UiStrings.T("updater") :
-            $"{UiStrings.T("updater")}  •  v{availableUpdate.Version}";
-        updates.AccessibleDescription = availableUpdate is null
-            ? "Check for Stable and Preview updates"
-            : $"Update available: {availableUpdate.Version}";
-        if (!SystemInformation.HighContrast && updates is ModernButton modern)
-        {
-            // Soft green notification is visible without garish badge colors.
-            modern.BackColor = availableUpdate is null
-                ? Color.White : Color.FromArgb(221, 245, 230);
-            modern.Invalidate();
-        }
+        UpdateUpdateLabels();
+        RefreshSimpleText();
         foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, outlookTools, diagnostics, updates, settings,
             applyRecommendation, signInWorks, signInFailed })
             button.AccessibleName = button.Text;
@@ -888,6 +881,7 @@ internal sealed class MainForm : Form
         RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
         RightToLeftLayout = UiStrings.Language == "he";
         if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+        RefreshSimpleState();
     }
 
     private void EditSignInSymptoms()
@@ -1047,6 +1041,7 @@ internal sealed class MainForm : Form
         UpdateTechnicalLink();
         UpdateDiagnosticsToggle();
         SetWamResultsVisible(!diagnosticsCollapsed);
+        RefreshSimpleDiagnosis();
     }
 
     private static string FormatPreflight(RepairPreflight? check)
@@ -1274,10 +1269,13 @@ internal sealed class MainForm : Form
         autoHeightApplying = true;
         try
         {
-            mainLayout.PerformLayout();
-            scrollViewport.PerformLayout();
-            int contentHeight = mainLayout.Height;
-            int viewHeight = scrollViewport.ClientSize.Height;
+            var layout = advancedMode ? mainLayout : simpleLayout;
+            var viewport = advancedMode ? scrollViewport : simpleViewport;
+            if (layout is null || viewport is null) return;
+            layout.PerformLayout();
+            viewport.PerformLayout();
+            int contentHeight = layout.Height;
+            int viewHeight = viewport.ClientSize.Height;
             if (contentHeight < 50 || viewHeight <= 0) return;
 
             var work = Screen.FromControl(this).WorkingArea;
@@ -1334,6 +1332,8 @@ internal sealed class MainForm : Form
     {
         status.Text = message;
         UiIcons.SetStatus(statusGlyph, glyph, message);
+        simpleStatus.Text = message;
+        UiIcons.SetStatus(simpleStatusGlyph, glyph, message);
     }
 
     private void SetBusy(bool isBusy)
@@ -1349,6 +1349,7 @@ internal sealed class MainForm : Form
             diagnosticCancellation is not null &&
             !diagnosticCancellation.IsCancellationRequested);
         progress.Visible = isBusy;
+        RefreshSimpleState();
     }
 
     private string CurrentUserOption() =>
@@ -1509,16 +1510,16 @@ internal sealed class MainForm : Form
         finally { if (!IsDisposed && !Disposing) SetBusy(false); }
         if (IsDisposed || Disposing) return;
         lastPreflight = beforeRepair;
-        if (guided && (everyone || !reinstall || !lastDiagnosticComplete ||
+        if (guided && (everyone || (full && !reinstall) || !lastDiagnosticComplete ||
             beforeRepair is not { CurrentUserContext: true, MicrosoftLoginReachable: true,
                 ClockAcceptable: true, OfficeAppsRunning: false } ||
             beforeRepair.AppxDeploymentRestricted == true ||
             beforeRepair.Services?.CoreReadyForReview != true))
         {
             ShowStatus(UpdateUiText.T(
-                "Guided Deep WAM Repair paused: preflight changed or is incomplete. Check & Diagnose again.",
-                "Deep WAM Repair остановлен: результаты предварительной проверки изменились или неполны. Повторите диагностику.",
-                "תיקון WAM מעמיק נעצר: הבדיקה המקדימה השתנתה או אינה מלאה. בדוק שוב."), UiGlyph.Info);
+                "Guided repair paused: close Office apps and verify the network, time, service and user checks again.",
+                "Восстановление приостановлено: закройте Office и повторите проверку сети, времени, служб и пользователя.",
+                "התיקון נעצר: סגור Office ובדוק שוב רשת, שעה, שירותים ומשתמש."), UiGlyph.Info);
             return;
         }
         if (full && beforeRepair is { } check &&
@@ -2053,7 +2054,7 @@ internal sealed class MainForm : Form
             }
 
             lastRawDiagnostic = data.WamReport;
-            lastDiagnosticComplete = data.UnverifiedSections.Length == 0;
+            lastDiagnosticComplete = data.UnverifiedSections.Length == 0 && !data.ReachedDeadline;
             lastOfficeLicense = data.OfficeLicense;
             lastOfficeActivation = data.OfficeActivation;
             lastPreflight = data.Preflight;
@@ -2166,20 +2167,24 @@ internal sealed class MainForm : Form
 
     private async Task CheckForUpdatesAsync()
     {
-        if (busy || IsDisposed || Disposing) return;
+        if (busy || checkingForUpdates || IsDisposed || Disposing) return;
+        checkingForUpdates = true;
         try
         {
             // Stable by default; preview remains opt-in inside Update Center.
             availableUpdate = await UpdaterIntegration.FindAsync(
                 withPreview: UpdaterIntegration.InstalledIsPreview);
             if (IsDisposed || Disposing) return;
-            ApplyText();
+            // Checking for releases must not rebuild the interface or
+            // overwrite live repair/check progress after an await.
+            UpdateUpdateLabels();
         }
         catch
         {
             // A transient GitHub failure must not block sign-in repair.
             // Retain a previously confirmed update, if any.
         }
+        finally { checkingForUpdates = false; }
     }
 
 }
