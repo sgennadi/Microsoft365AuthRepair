@@ -20,6 +20,8 @@ internal static class Program
                 return NativeTaskScheduler.RunRegisterWorker(args[1], args[2], args[3], args[4], args[5]);
             if (args.Length == 4 && args[0] == "--native-task-delete-own")
                 return NativeTaskScheduler.RunDeleteOwnWorker(args[1], args[2], args[3]);
+            if (args.Length == 2 && args[0] == "--native-task-inventory")
+                return NativeTaskScheduler.RunInventoryWorker(args[1]);
             if (args.Length == 1 && args[0] == "--read-only-task-scheduler")
                 return NativeTaskScheduler.RunReadOnlyProbe();
             if (args.Length == 1 && args[0] == "--read-only-wam-services")

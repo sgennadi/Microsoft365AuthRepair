@@ -27,8 +27,10 @@ internal static class TaskRetryService
             x.Sid.Equals(selection.UserSid, StringComparison.OrdinalIgnoreCase));
         if (profile is null)
             throw new InvalidOperationException("The original Windows profile no longer exists.");
-        var existing = ScheduledWorkerMaintenance.InspectTaskStates();
-        if (existing.Any(x => x.UserSid.Equals(profile.Sid, StringComparison.OrdinalIgnoreCase) &&
+        var inventory = NativeTaskScheduler.Inventory(false);
+        if (inventory.Foreign != 0 || inventory.Subfolders != 0)
+            throw new InvalidOperationException("Task ownership is not fully verified. Inspect scheduled tasks before retrying.");
+        if (inventory.Rows.Any(x => x.UserSid.Equals(profile.Sid, StringComparison.OrdinalIgnoreCase) &&
             x.Kind is "Pending" or "Running"))
             throw new InvalidOperationException("Another task is already queued or running for this user.");
 

@@ -377,23 +377,32 @@ internal sealed class AllUsersWizard : Form
                 $"משימות: {result.Total}; ממתינות: {result.Pending}; פעילות: {result.Running}; הושלמו: {result.Completed}; פגו: {result.Expired}; דורשות בדיקה: {result.Attention}; אחרות: {result.Foreign}.");
             removeUnusedWorkers.Visible = result.PowerShellWorkerExists || result.ExeWorkerExists;
             removeUnusedWorkers.Checked = false;
-            removeUnusedWorkers.Enabled = result.Total == 0;
+            removeUnusedWorkers.Enabled = result.CanRemoveWorkers;
             cleanCompletedTasks.Visible = result.Removable > 0 ||
-                (result.Total == 0 && removeUnusedWorkers.Visible);
+                (result.CanRemoveWorkers && removeUnusedWorkers.Visible);
             cleanCompletedTasks.Enabled = cleanCompletedTasks.Visible;
-            if (result.Total > 0 && removeUnusedWorkers.Visible)
+            if (result.Subfolders > 0)
                 maintenanceStatus.Text += Environment.NewLine + UpdateUiText.T(
-                    "Protected PS1/EXE are retained while ANY task exists.",
-                    "Защищённые PS1/EXE сохраняются, пока существует ЛЮБОЕ задание.",
-                    "קובצי PS1/EXE נשמרים כל עוד קיימת משימה.");
+                    "Uninspected child folders: ", "Непроверенные вложенные папки: ", "תיקיות משנה שלא נבדקו: ") +
+                    result.Subfolders;
+            if (!result.CanRemoveWorkers && removeUnusedWorkers.Visible)
+                maintenanceStatus.Text += Environment.NewLine + UpdateUiText.T(
+                    "Protected workers are retained while any task or child folder exists.",
+                    "Защищённые worker-файлы сохраняются, пока существует любое задание или вложенная папка.",
+                    "קובצי worker נשמרים כל עוד קיימת משימה או תיקיית משנה.");
         }
         catch (Exception ex)
         {
             if (!IsDisposed && !Disposing)
+            {
+                maintenanceSnapshot = null;
+                removeUnusedWorkers.Checked = false;
+                removeUnusedWorkers.Enabled = cleanCompletedTasks.Enabled = false;
                 maintenanceStatus.Text = UpdateUiText.T(
                     "Could not inspect scheduled tasks: ",
                     "Не удалось проверить задания: ",
                     "לא ניתן לבדוק משימות: ") + ex.GetType().Name;
+            }
         }
         finally
         {

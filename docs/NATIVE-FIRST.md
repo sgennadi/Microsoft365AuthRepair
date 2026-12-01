@@ -12,9 +12,14 @@ CI checks pure query and privacy behavior, rejects invalid worker arguments, and
 
 Task creation and immediate start use local Task Scheduler COM in a bounded child of the same executable. The registration plan derives the exact protected EXE or explicit PowerShell fallback path, fixed arguments, run ID, SID and task name. Interactive-token logon type 3, limited run level 0, 90-day logon trigger, 15-minute execution/expiry cleanup and ignore-new policy are retained. New random tasks are created without overwriting an existing name. Access errors are not treated as missing folders. No supplied password, remote server, arbitrary command or automatic elevation. A lost or rejected registration response is not proof that no task exists: the GUI exposes the exact run ID/task name and does not automatically retry. Immediate-start rejection retains the queued-task history and HRESULT. The EXE worker checks its own SID and exact registered action before attempting removal. Existing attempt receipts/expiry remain when ACL prevents removal. CI validates pure plans, response classification, invalid arguments and a read-only COM connection; no repair tasks are registered or deleted by CI. Actual scheduling and self-removal require a pilot account.
 
+## Phase 2b — native inventory and conservative maintenance
+
+The dedicated task folder inventory and explicitly approved stale-task cleanup use native COM, without PowerShell. Hidden tasks are included. Exact protected paths, full run ID, principal SID, limited interactive token, single executable action and known arguments are checked; legacy tasks omitting the action parameter remain recognized as re-registration. Queued/running tasks override previous results; unknown/disabled state and unverified triggers require review. Only ready completed or expired tasks qualify for cleanup, with ownership and instance/state rechecked immediately before deletion. This is not an atomic compare-and-delete; concurrent external changes can still race. Foreign tasks, child folders, failed enumeration and malformed output never authorize worker-file removal. Fresh post-cleanup inventory is required. The 512-task limit fails closed. Retry also stops if ownership is incomplete. CI tests recognition and protocol with a read-only runner smoke test when elevated; actual scheduling, deletion and permissions require pilot verification.
+
+References: https://learn.microsoft.com/en-us/windows/win32/taskschd/registeredtask-state and https://learn.microsoft.com/en-us/windows/win32/taskschd/registeredtask-getinstances.
+
 ## Remaining phases
 
-- Phase 2b: replace scheduled task inventory and stale-task maintenance with native COM. Preserve legacy PowerShell task recognition, distinguish missing from inaccessible folders, and recheck ownership before cleanup.
 - Replace AppX queries/registration/reset with equivalent Windows deployment APIs, including actual supported Windows builds and worker security context.
 - Retain the independent PowerShell scheduled-worker option only as an explicit Advanced fallback until deployment parity and existing-task migration are verified.
 

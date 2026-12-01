@@ -51,7 +51,7 @@ internal sealed record NativeTaskRegistration(string State, string Stage, uint H
 // Run COM inside short-lived children of the existing portable EXE. A
 // stalled scheduler/RPC call never ties up the GUI. No automatic retry or
 // fallback; a timed-out mutation is not evidence that nothing happened.
-internal static class NativeTaskScheduler
+internal static partial class NativeTaskScheduler
 {
     private const string FolderPath = @"\Microsoft365AuthRepair";
     private const string FolderName = "Microsoft365AuthRepair";

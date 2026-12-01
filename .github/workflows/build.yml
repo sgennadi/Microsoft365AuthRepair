@@ -163,7 +163,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
-          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall', '--read-only-event-log Application 24', '--read-only-event-log Microsoft-Windows-AAD/Operational 25', '--native-task-register INVALID INVALID reregister EXE 0', '--native-task-register S-1-5-21-1-2-3-4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa full PowerShell 0', '--native-task-delete-own INVALID INVALID reregister')) {
+          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall', '--read-only-event-log Application 24', '--read-only-event-log Microsoft-Windows-AAD/Operational 25', '--native-task-register INVALID INVALID reregister EXE 0', '--native-task-register S-1-5-21-1-2-3-4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa full PowerShell 0', '--native-task-delete-own INVALID INVALID reregister', '--native-task-inventory INVALID')) {
             $test = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait
             if ($test.ExitCode -ne 2) {
               throw "Background worker accepted invalid input: $arguments ($($test.ExitCode))"
@@ -212,6 +212,199 @@ jobs:
               throw 'Native scheduler COM connection was not verified.'
             }
             Write-Host 'Native Task Scheduler COM connection: PASS (no tasks registered or removed).'
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+      - name: Smoke-test native task inventory (read-only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP ("scheduler-inventory-" + [guid]::NewGuid().ToString("N") + ".txt")
+          try {
+            $p = Start-Process -FilePath $exe -ArgumentList '--native-task-inventory inspect' -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(45000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Native task inventory exceeded deadline.'
+            }
+            if ($p.ExitCode -eq 2) {
+              Write-Host 'Native inventory requires elevated token; runner did not grant one.'
+            } elseif ($p.ExitCode -ne 0) {
+              throw "Native task inventory failed ($($p.ExitCode))."
+            } else {
+              $lines = @(Get-Content -LiteralPath $out)
+              if ($lines.Count -lt 1 -or $lines.Count -gt 513 -or
+                  $lines[-1] -notmatch '^STATUS\|\d+\|\d+\|\d+\|0\|0
+        uses: actions/upload-artifact@v4
+        with:
+          name: Microsoft365AuthRepair-v1.0.6-x64-arm64
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 14
+
+
+  publish-stable:
+    name: Publish immutable Stable v1.0.6 release
+    needs: windows-publish
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the exact tested stable commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch verified x64 and ARM64 packages
+        uses: actions/download-artifact@v4
+        with:
+          name: Microsoft365AuthRepair-v1.0.6-x64-arm64
+          path: release-assets
+      - name: Validate stable version, archive contents and both SHA-256 packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
+          $version = [string]$project.Project.PropertyGroup.Version
+          if ($version -cne '1.0.6') {
+            throw "Stable v1.0.6 required, got: $version"
+          }
+          $repairVersion = Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw
+          if (-not $repairVersion.Contains('internal const string Version = "' + $version + '";')) {
+            throw 'Stable runtime version and build metadata differ.'
+          }
+          $expected = @('Microsoft365AuthRepair-win-x64.zip', 'Microsoft365AuthRepair-win-arm64.zip')
+          $checksums = @(Get-Content release-assets/SHA256SUMS.txt)
+          if ($checksums.Count -ne 2) { throw 'SHA256SUMS must contain exactly two packages.' }
+          foreach ($filename in $expected) {
+            $path = Join-Path release-assets $filename
+            if (-not (Test-Path -LiteralPath $path)) { throw "Missing: $filename" }
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($checksums -notcontains "$hash  $filename") { throw "Checksum mismatch: $filename" }
+            Add-Type -AssemblyName System.IO.Compression
+            $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $path).Path)
+            try {
+              if ($archive.Entries.Count -ne 1 -or
+                  $archive.Entries[0].FullName -cne 'Microsoft365AuthRepair.exe' -or
+                  $archive.Entries[0].Length -lt 1000000) {
+                throw "Invalid EXE package: $filename"
+              }
+            }
+            finally { $archive.Dispose() }
+          }
+          Write-Host "Stable package verification passed: $version"
+      - name: Publish immutable Stable v1.0.6 GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj | head -1)"
+          test "$version" = "1.0.6"
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag already exists; refusing to overwrite an immutable stable release."
+            exit 0
+          fi
+          gh release create "$tag" \
+            release-assets/Microsoft365AuthRepair-win-x64.zip \
+            release-assets/Microsoft365AuthRepair-win-arm64.zip \
+            release-assets/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" \
+            --title "Microsoft 365 Auth Repair $version (Stable)" \
+            --notes-file docs/releases/v1.0.6.md \
+            --latest
+) {
+                throw 'Unexpected scheduler inventory status protocol.'
+              }
+              foreach ($line in ($lines | Select-Object -SkipLast 1)) {
+                if ($line -notmatch '^TASK\|WAM_S_1_5_21_(?:[0-9]+_){3}[0-9]+_[a-f0-9]{8}\|S-1-5-21-(?:[0-9]+-){3}[0-9]+\|(Pending|Running|Completed|Expired|Attention)\|(EXE|PowerShell)\|(reregister|full|reinstall)\|-?\d+
+        uses: actions/upload-artifact@v4
+        with:
+          name: Microsoft365AuthRepair-v1.0.6-x64-arm64
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 14
+
+
+  publish-stable:
+    name: Publish immutable Stable v1.0.6 release
+    needs: windows-publish
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the exact tested stable commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch verified x64 and ARM64 packages
+        uses: actions/download-artifact@v4
+        with:
+          name: Microsoft365AuthRepair-v1.0.6-x64-arm64
+          path: release-assets
+      - name: Validate stable version, archive contents and both SHA-256 packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
+          $version = [string]$project.Project.PropertyGroup.Version
+          if ($version -cne '1.0.6') {
+            throw "Stable v1.0.6 required, got: $version"
+          }
+          $repairVersion = Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw
+          if (-not $repairVersion.Contains('internal const string Version = "' + $version + '";')) {
+            throw 'Stable runtime version and build metadata differ.'
+          }
+          $expected = @('Microsoft365AuthRepair-win-x64.zip', 'Microsoft365AuthRepair-win-arm64.zip')
+          $checksums = @(Get-Content release-assets/SHA256SUMS.txt)
+          if ($checksums.Count -ne 2) { throw 'SHA256SUMS must contain exactly two packages.' }
+          foreach ($filename in $expected) {
+            $path = Join-Path release-assets $filename
+            if (-not (Test-Path -LiteralPath $path)) { throw "Missing: $filename" }
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($checksums -notcontains "$hash  $filename") { throw "Checksum mismatch: $filename" }
+            Add-Type -AssemblyName System.IO.Compression
+            $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $path).Path)
+            try {
+              if ($archive.Entries.Count -ne 1 -or
+                  $archive.Entries[0].FullName -cne 'Microsoft365AuthRepair.exe' -or
+                  $archive.Entries[0].Length -lt 1000000) {
+                throw "Invalid EXE package: $filename"
+              }
+            }
+            finally { $archive.Dispose() }
+          }
+          Write-Host "Stable package verification passed: $version"
+      - name: Publish immutable Stable v1.0.6 GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj | head -1)"
+          test "$version" = "1.0.6"
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag already exists; refusing to overwrite an immutable stable release."
+            exit 0
+          fi
+          gh release create "$tag" \
+            release-assets/Microsoft365AuthRepair-win-x64.zip \
+            release-assets/Microsoft365AuthRepair-win-arm64.zip \
+            release-assets/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" \
+            --title "Microsoft 365 Auth Repair $version (Stable)" \
+            --notes-file docs/releases/v1.0.6.md \
+            --latest
+) {
+                  throw 'Unexpected scheduler inventory record.'
+                }
+              }
+              Write-Host 'Native task inventory protocol: PASS (no task names or user IDs printed).'
+            }
           }
           finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
       - name: Upload verified build artifacts
