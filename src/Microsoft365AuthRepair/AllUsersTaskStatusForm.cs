@@ -35,10 +35,14 @@ internal sealed class AllUsersTaskStatusForm : Form
     private readonly Button retry = UiTheme.CreateActionButton(
         UpdateUiText.T("Retry WAM at next sign-in", "Повторить WAM при следующем входе",
             "ניסיון חוזר בכניסה הבאה"));
+    private readonly Button viewLog = UiTheme.CreateActionButton(
+        UpdateUiText.T("View selected log", "Журнал выбранного задания", "הצג יומן משימה"));
+    private readonly string? targetSid;
     private bool checking;
 
-    internal AllUsersTaskStatusForm()
+    internal AllUsersTaskStatusForm(string? targetSid = null)
     {
+        this.targetSid = targetSid;
         Text = "Microsoft 365 Auth Repair v" + Repair.Version + " — " +
             UpdateUiText.T("All users task status", "Состояние заданий всех пользователей",
                 "מצב משימות לכל המשתמשים");
@@ -62,8 +66,9 @@ internal sealed class AllUsersTaskStatusForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        headline.Text = UpdateUiText.T("All users · Task status",
-            "Все пользователи · Состояние заданий", "כל המשתמשים · מצב משימות");
+        headline.Text = targetSid is null
+            ? UpdateUiText.T("All users · Task status", "Все пользователи · Состояние заданий", "כל המשתמשים · מצב משימות")
+            : UpdateUiText.T("Current desktop user · Task status", "Текущий пользователь · Состояние заданий", "משתמש נוכחי · מצב משימות");
         explanation.Text = UpdateUiText.T(
             "Viewing task status makes no changes. To retry an explicitly failed WAM task, select it and approve a new next-sign-in task. This never retries an Office reset. A worker success does not prove Office sign-in.",
             "Просмотр статусов ничего не изменяет. Для повторного запуска WAM выберите подтверждённо ошибочное задание и разрешите создание нового при следующем входе. Сброс Office не повторяется. Успех worker не доказывает вход в Office.",
@@ -107,6 +112,8 @@ internal sealed class AllUsersTaskStatusForm : Form
         footer.Controls.Add(close);
         retry.Enabled = false;
         footer.Controls.Add(retry);
+        viewLog.Enabled = false;
+        footer.Controls.Add(viewLog);
         footer.Controls.Add(refresh);
         root.Controls.Add(footer, 0, 4);
         root.SizeChanged += (_, _) =>
@@ -126,6 +133,7 @@ internal sealed class AllUsersTaskStatusForm : Form
         refresh.Click += async (_, _) => await RefreshAsync();
         rows.SelectionChanged += (_, _) => UpdateRetrySelection();
         retry.Click += async (_, _) => await RetrySelectedAsync();
+        viewLog.Click += async (_, _) => await ViewSelectedLogAsync();
         Shown += async (_, _) => await RefreshAsync();
         RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
         RightToLeftLayout = UiStrings.Language == "he";
@@ -139,6 +147,7 @@ internal sealed class AllUsersTaskStatusForm : Form
             "Worker сообщил об ошибке", "ה-worker דיווח שגיאה"),
         "Running" => UpdateUiText.T("Running", "Выполняется", "פעיל"),
         "Queued" => UpdateUiText.T("Waiting / queued", "Ожидает запуска", "ממתין"),
+        "StartRejected" => UpdateUiText.T("Queued · start not confirmed", "Назначено · запуск не подтверждён", "בתור · הפעלה לא אומתה"),
         "Expired" => UpdateUiText.T("Expired", "Срок истёк", "פג תוקף"),
         "SchedulerNeedsAttention" => UpdateUiText.T("Task error",
             "Ошибка задания", "שגיאת משימה"),
@@ -167,6 +176,10 @@ internal sealed class AllUsersTaskStatusForm : Form
             "Registered, waiting for logon/start.",
             "Зарегистрировано, ожидает входа или запуска.",
             "נרשמה משימה וממתינה להפעלה."),
+        "StartRejected" => UpdateUiText.T(
+            "Task registered but immediate start was not confirmed. See administrator dispatch log.",
+            "Задание зарегистрировано, но запуск не подтверждён. См. журнал администратора.",
+            "המשימה נרשמה אך הפעלה מיידית לא אומתה."),
         "Expired" => UpdateUiText.T(
             "No verified worker success before expiry.",
             "До истечения срока успех не подтверждён.",
@@ -194,23 +207,27 @@ internal sealed class AllUsersTaskStatusForm : Form
         if (checking || IsDisposed || Disposing) return;
         checking = true;
         refresh.Enabled = false;
-        retry.Enabled = false;
+        retry.Enabled = viewLog.Enabled = false;
         summary.Text = UpdateUiText.T("Reading protected local task records...",
             "Читаю локальную историю заданий...", "קורא את היסטוריית המשימות...");
         try
         {
-            var data = await Task.Run(TaskRunHistory.Snapshot);
+            var data = await Task.Run(() => TaskRunHistory.Snapshot(targetSid));
             if (IsDisposed || Disposing) return;
             rows.Rows.Clear();
             foreach (var item in data)
             {
-                var action = item.Action == "full"
-                    ? UpdateUiText.T("Office sign-in reset", "Сброс входа Office", "איפוס כניסה")
-                    : UpdateUiText.T("WAM re-registration", "Восстановление WAM", "רישום WAM");
+                var action = item.Action switch
+                {
+                    "reinstall" => UpdateUiText.T("Deep WAM Repair", "Глубокое восстановление WAM", "תיקון WAM מעמיק"),
+                    "full" => UpdateUiText.T("Office sign-in reset", "Сброс входа Office", "איפוס כניסה"),
+                    _ => UpdateUiText.T("WAM re-registration", "Восстановление WAM", "רישום WAM")
+                };
                 var local = item.SubmittedUtc?.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
                     ?? UpdateUiText.T("Older task", "Старое задание", "משימה ישנה");
                 int index = rows.Rows.Add(item.User, action + " · " + item.Mode, local,
-                    StateText(item.State), EvidenceText(item.State));
+                    StateText(item.State), EvidenceText(item.State) +
+                    (item.SchedulerResult is int code ? $"\nScheduler: 0x{code:X8} ({code})" : ""));
                 rows.Rows[index].Tag = item;
             }
             UpdateRetrySelection();
@@ -227,12 +244,12 @@ internal sealed class AllUsersTaskStatusForm : Form
             if (!IsDisposed && !Disposing)
                 summary.Text = UpdateUiText.T("Status could not be read: ",
                     "Не удалось прочитать статусы: ", "קריאת המצב נכשלה: ") +
-                    ex.GetType().Name;
+                    RepairLog.ExceptionDetail(ex);
         }
         finally
         {
             checking = false;
-            if (!IsDisposed && !Disposing) refresh.Enabled = true;
+            if (!IsDisposed && !Disposing) { refresh.Enabled = true; UpdateRetrySelection(); }
         }
     }
 
@@ -242,6 +259,55 @@ internal sealed class AllUsersTaskStatusForm : Form
     private void UpdateRetrySelection()
     {
         retry.Enabled = !checking && TaskRetryService.CanRetry(SelectedTask()) && Identity.IsElevated();
+        viewLog.Enabled = !checking && SelectedTask() is not null && Identity.IsElevated();
+    }
+
+    private async Task ViewSelectedLogAsync()
+    {
+        var selected = SelectedTask();
+        if (checking || selected is null || !Identity.IsElevated()) return;
+        checking = true;
+        refresh.Enabled = retry.Enabled = viewLog.Enabled = false;
+        string content;
+        try { content = await Task.Run(() => TaskRunHistory.ReadSelectedLog(selected)); }
+        catch (Exception ex) { content = RepairLog.ExceptionDetail(ex); }
+        finally
+        {
+            checking = false;
+            if (!IsDisposed && !Disposing) { refresh.Enabled = true; UpdateRetrySelection(); }
+        }
+        if (IsDisposed || Disposing) return;
+        using var dialog = new Form
+        {
+            Text = UpdateUiText.T("Local repair log", "Локальный журнал", "יומן תיקון מקומי"),
+            StartPosition = FormStartPosition.CenterParent, AutoScaleMode = AutoScaleMode.Dpi,
+            Size = new Size(880, 600), MinimumSize = new Size(460, 300),
+            Font = UiTheme.BodyFont()
+        };
+        UiIcons.SetWindowIcon(dialog);
+        var output = new TextBox
+        {
+            Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both,
+            WordWrap = false, Text = content, MaxLength = 40000
+        };
+        var footer = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom, AutoSize = true, WrapContents = true
+        };
+        var copy = UiTheme.CreateActionButton(UpdateUiText.T("Copy log", "Копировать журнал", "העתק יומן"));
+        var done = UiTheme.CreateActionButton(UpdateUiText.T("Close", "Закрыть", "סגור"));
+        copy.Click += (_, _) =>
+        {
+            try { if (content.Length != 0) Clipboard.SetText(content); }
+            catch (System.Runtime.InteropServices.ExternalException) { }
+        };
+        done.Click += (_, _) => dialog.Close();
+        footer.Controls.Add(copy);
+        footer.Controls.Add(done);
+        dialog.Controls.Add(output);
+        dialog.Controls.Add(footer);
+        dialog.CancelButton = done;
+        dialog.ShowDialog(this);
     }
 
     private async Task RetrySelectedAsync()
@@ -257,7 +323,7 @@ internal sealed class AllUsersTaskStatusForm : Form
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         checking = true;
-        refresh.Enabled = retry.Enabled = false;
+        refresh.Enabled = retry.Enabled = viewLog.Enabled = false;
         try
         {
             var message = await Task.Run(() => TaskRetryService.QueueAfterApproval(selected));
@@ -270,7 +336,7 @@ internal sealed class AllUsersTaskStatusForm : Form
         {
             if (!IsDisposed && !Disposing)
                 summary.Text = UpdateUiText.T("Retry was not confirmed: ",
-                    "Повторное задание не подтверждено: ", "המשימה לא אושרה: ") + ex.GetType().Name;
+                    "Повторное задание не подтверждено: ", "המשימה לא אושרה: ") + RepairLog.ExceptionDetail(ex);
         }
         finally
         {
@@ -286,5 +352,6 @@ internal sealed class AllUsersTaskStatusForm : Form
     internal bool SelfTest() =>
         rows.Columns.Count == 5 && rows.ReadOnly && !rows.AllowUserToAddRows &&
         !rows.AllowUserToDeleteRows && !string.IsNullOrWhiteSpace(headline.Text) &&
-        UiTheme.VerifyButtons(this, 3);
+        viewLog.Parent is not null && !string.IsNullOrWhiteSpace(viewLog.Text) &&
+        UiTheme.VerifyButtons(this, 4);
 }

@@ -26,8 +26,8 @@ internal sealed class DiagnosticsCenter : Form
     {
         AutoSize = true, TabStop = true,
         LinkBehavior = LinkBehavior.HoverUnderline,
-        Text = UpdateUiText.T("Open local repair logs", "Открыть журналы восстановления",
-            "פתח יומני תיקון"),
+        Text = UpdateUiText.T("Open this account's logs", "Журналы текущей учётной записи",
+            "פתח יומני חשבון זה"),
         Margin = new Padding(0, 7, 6, 5)
     };
     private readonly Button close = UiTheme.CreateActionButton(
@@ -80,6 +80,22 @@ internal sealed class DiagnosticsCenter : Form
         };
         links.Controls.Add(open);
         links.Controls.Add(repairLogs);
+        if (Identity.IsElevated())
+        {
+            var taskLogs = new LinkLabel
+            {
+                AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
+                Text = UpdateUiText.T("Task status & user logs", "Задания и журналы пользователей", "משימות ויומני משתמשים"),
+                Margin = new Padding(0, 7, 6, 5)
+            };
+            taskLogs.LinkClicked += (_, _) =>
+            {
+                if (collecting) return;
+                using var viewer = new AllUsersTaskStatusForm();
+                viewer.ShowDialog(this);
+            };
+            links.Controls.Add(taskLogs);
+        }
         root.Controls.Add(links, 0, 3);
         status.Text = UpdateUiText.T(
             "Nothing has been submitted. Reports stay in the local queue until GitHub confirms delivery.",

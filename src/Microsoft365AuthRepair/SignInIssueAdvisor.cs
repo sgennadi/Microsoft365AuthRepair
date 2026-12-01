@@ -64,6 +64,17 @@ internal static class SignInIssueAdvisor
                   "Проверьте UPN и tenant, обновите истёкший пароль или попросите IT проверить статус и синхронизацию учётной записи. WAM сбрасывать сначала не нужно.",
                   "בדוק שם משתמש והדייר, חידוש סיסמה וסטטוס חשבון עם התמיכה."),
                 SignInIssueScope.UserAction),
+            "CAA20003" => new(code,
+                T("Outlook desktop sign-in error (0xCAA20003 / -895352829)",
+                  "Ошибка входа Outlook (0xCAA20003 / -895352829)",
+                  "שגיאת כניסה ל-Outlook (0xCAA20003 / -895352829)"),
+                T("Reported case on 2026-12-01: Outlook Online worked, but New and Classic Outlook failed. Classic Outlook also reported AADSTS70008 / invalid_grant. The outer HRESULT alone does not identify the cause.",
+                  "Случай от 01.12.2026: Outlook Online работал, но New и Classic Outlook не выполняли вход. Classic Outlook также показал AADSTS70008 / invalid_grant. Один HRESULT не устанавливает причину.",
+                  "מקרה מ-01.12.2026: Outlook בדפדפן עבד, אך New ו-Classic Outlook נכשלו. הופיע גם AADSTS70008 / invalid_grant. קוד HRESULT לבדו אינו קובע את הסיבה."),
+                T("Check the accompanying AADSTS code and retry interactive sign-in. In this reported case Re-register WAM and Reset Office sign-in failed, but cleanup-first WAM recovery resolved the issue. Deep WAM Repair implements that recovery sequence. Consider it only for matching symptoms, with explicit confirmation; sign in again and verify Outlook. Do not clear TPM.",
+                  "Проверьте сопутствующий AADSTS и повторите интерактивный вход. В этом случае Re-register WAM и Reset Office sign-in не помогли, а восстановление WAM с предварительной очисткой устранило ошибку. Этот порядок реализован в Deep WAM Repair. При совпадении симптомов рассмотрите его с подтверждением; повторите вход и проверьте Outlook. Не очищайте TPM.",
+                  "בדוק את קוד AADSTS הנלווה ונסה להתחבר מחדש. במקרה זה רישום WAM ואיפוס Office לא עזרו; תיקון WAM עם ניקוי מקדים פתר את התקלה. Deep WAM Repair מיישם סדר פעולות זה. שקול אותו רק אם התסמינים תואמים ובאישור מפורש; התחבר מחדש ובדוק את Outlook. אין לנקות TPM."),
+                SignInIssueScope.Investigation),
             "AADSTS70008" or "AADSTS700082" or "AADSTS700084" => new(code,
                 T("Expired sign-in grant: interactive login needed",
                   "Срок действия токена истёк: нужен повторный вход",
@@ -71,9 +82,9 @@ internal static class SignInIssueAdvisor
                 T("The authorization grant or refresh token expired or became unusable. This is a normal token lifecycle condition, not proof of a TPM or BitLocker failure.",
                   "Токен обновления или код авторизации истёк либо больше не действует. Это не доказательство неисправности TPM или BitLocker.",
                   "פג תוקף אסימון הרענון או קוד ההרשאה. אין בכך הוכחה לתקלה ב-TPM או ב-BitLocker."),
-                T("Restart interactive sign-in from the affected Microsoft 365 application and complete MFA if prompted. If the error repeats, ask IT to review Entra Sign-in Logs and token/session policies. Do not clear TPM or reset all Office identities for an expired token alone.",
-                  "Запустите новый интерактивный вход в проблемном приложении Microsoft 365 и завершите MFA при запросе. Если ошибка повторится, проверьте Sign-in Logs и политики сессий Entra. Не очищайте TPM и не сбрасывайте все учётные данные Office из-за одного истёкшего токена.",
-                  "התחבר מחדש ביישום Microsoft 365 והשלים MFA לפי הצורך. אם התקלה נמשכת, בדוק יומני Entra ומדיניות הפעלה. אין לנקות TPM או לאפס את כל זהויות Office בשל אסימון שפג תוקפו."),
+                T("Restart interactive sign-in from the affected Microsoft 365 application and complete MFA if prompted. If the error repeats, ask IT to review Entra Sign-in Logs and token/session policies. Do not clear TPM or reset all Office identities for an expired token alone. For the documented Outlook AADSTS70008 / 0xCAA20003 case, if web access works and regular repairs failed, consider the separately confirmed Deep WAM Repair fallback.",
+                  "Запустите новый интерактивный вход в проблемном приложении Microsoft 365 и завершите MFA при запросе. Если ошибка повторится, проверьте Sign-in Logs и политики сессий Entra. Не очищайте TPM и не сбрасывайте все учётные данные Office из-за одного истёкшего токена. Для зафиксированного случая Outlook AADSTS70008 / 0xCAA20003, если веб-версия работает и обычное восстановление не помогло, рассмотрите Deep WAM Repair с отдельным подтверждением.",
+                  "התחבר מחדש ביישום Microsoft 365 והשלים MFA לפי הצורך. אם התקלה נמשכת, בדוק יומני Entra ומדיניות הפעלה. אין לנקות TPM או לאפס את כל זהויות Office בשל אסימון שפג תוקפו. במקרה Outlook AADSTS70008 / 0xCAA20003, אם הכניסה בדפדפן עובדת ותיקונים רגילים נכשלו, שקול Deep WAM Repair באישור נפרד."),
                 SignInIssueScope.UserAction),
             "AADSTS50058" or "AADSTS70046" => new(code,
                 T("Incomplete or expired sign-in session", "Неполный вход или истекшая сессия", "התחברות לא מלאה או שפג תוקפה"),
@@ -165,7 +176,7 @@ internal static class SignInIssueAdvisor
     // verified fixes, and never query a remote service as the user types.
     private static readonly string[] KnownCodes =
     [
-        "1001", "80070005", "80090011", "80090016", "80090030", "80090031", "80090034",
+        "1001", "80070005", "80090011", "80090016", "80090030", "80090031", "80090034", "CAA20003",
         "AADSTS50034", "AADSTS50055", "AADSTS50057", "AADSTS50058",
         "AADSTS50072", "AADSTS50076", "AADSTS50079", "AADSTS500121",
         "AADSTS50126", "AADSTS50127", "AADSTS50131", "AADSTS50155",
@@ -187,6 +198,11 @@ internal static class SignInIssueAdvisor
             return ["80070005"];
         if (prefix.Length >= 5 && "2147942405".StartsWith(prefix, StringComparison.Ordinal))
             return ["80070005"];
+        if (prefix.Length >= 3 && "CAA20003".StartsWith(prefix, StringComparison.Ordinal))
+            return ["CAA20003"];
+        if (prefix.Length >= 5 && ("-895352829".StartsWith(prefix, StringComparison.Ordinal) ||
+            "3399614467".StartsWith(prefix, StringComparison.Ordinal)))
+            return ["CAA20003"];
         // Avoid echoing or retaining pasted account data, tokens or logs.
         if (prefix.Length == 0 || prefix.Length > 8 ||
             !Regex.IsMatch(prefix, @"^\d{1,8}$", RegexOptions.CultureInvariant))
@@ -211,6 +227,11 @@ internal static class SignInIssueAdvisor
         var crypto = Regex.Match(normalized, @"(?i)(?:^|\b)(?:0x)?(?<code>800900(?:11|16|30|31|34))\b",
             RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
         if (crypto.Success) return crypto.Groups["code"].Value;
+        // The accompanying AADSTS code takes precedence over the outer HRESULT.
+        if (Regex.IsMatch(normalized,
+                @"(?i)(?:\b(?:0x)?CAA20003\b|(?<![\w-])(?:-895352829|3399614467)(?!\w))",
+                RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
+            return "CAA20003";
         // Exact HRESULT in either hexadecimal or decimal representation.
         if (Regex.IsMatch(normalized,
                 @"(?i)(?:\b(?:0x)?80070005\b|(?<!\d)2147942405(?!\d))",
@@ -260,6 +281,18 @@ internal static class SignInIssueAdvisor
             Explain("AADSTS700082").Scope == SignInIssueScope.UserAction &&
             Explain("AADSTS700084").Scope == SignInIssueScope.UserAction &&
             MatchingCodes("70008").Contains("AADSTS70008") &&
+            MatchingCodes("0xCAA").Contains("CAA20003") &&
+            MatchingCodes("-89535").Contains("CAA20003") &&
+            MatchingCodes("3399614467").Contains("CAA20003") &&
+            ExtractCode("-895352829") == "CAA20003" &&
+            ExtractCode("Code: 3399614467") == "CAA20003" &&
+            ExtractCode("0xCAA20003") == "CAA20003" &&
+            ExtractCode("CAA20003 AADSTS70008") == "AADSTS70008" &&
+            ExtractCode("-8953528290") == "" &&
+            ExtractCode("xCAA20003") == "" &&
+            Explain("CAA20003").Scope == SignInIssueScope.Investigation &&
+            Explain("CAA20003").NextStep.Contains("Deep WAM Repair", StringComparison.Ordinal) &&
+            Explain("AADSTS70008").NextStep.Contains("Deep WAM Repair", StringComparison.Ordinal) &&
             ExtractCode("Message: AADSTS70008: token expired; request-id: abc") == "AADSTS70008" &&
             !Explain("AADSTS70008").NextStep.Contains("Clear TPM", StringComparison.Ordinal) &&
             Explain("person@example.com").Scope == SignInIssueScope.Investigation &&

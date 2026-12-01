@@ -17,7 +17,7 @@ internal static class TaskRetryService
 
         // Re-read current task and worker receipts after the human confirmation.
         // A changed/deleted/stale selection must never silently enqueue work.
-        var latest = TaskRunHistory.Snapshot().FirstOrDefault(x =>
+        var latest = TaskRunHistory.Snapshot(selection.UserSid).FirstOrDefault(x =>
             x.TaskName == selection.TaskName &&
             string.Equals(x.UserSid, selection.UserSid, StringComparison.OrdinalIgnoreCase));
         if (!CanRetry(latest) || latest?.State != selection.State)
@@ -36,7 +36,7 @@ internal static class TaskRetryService
         // this trusted EXE with their own interactive Windows logon token.
         Scheduling.PrepareProtectedExe();
         return Scheduling.QueueForSid(profile, userOnline: false, "reregister",
-            ScheduledWorkerMode.Exe, scheduleOnly: true);
+            ScheduledWorkerMode.Exe, scheduleOnly: true).Details;
     }
 
     internal static bool SelfTest()
@@ -48,6 +48,7 @@ internal static class TaskRetryService
                !CanRetry(valid with { State = "Queued" }) &&
                !CanRetry(valid with { State = "AttemptedUnconfirmed" }) &&
                !CanRetry(valid with { Action = "full" }) &&
+               !CanRetry(valid with { Action = "reinstall" }) &&
                !CanRetry(valid with { TaskName = null });
     }
 }

@@ -1,3 +1,14 @@
+## 1.0.5 — Stable
+
+1. Add Deep WAM Repair, a cleanup-first recovery for matching cases after ordinary WAM/Office repairs fail. Supports EXE and standalone PowerShell workers for existing user profiles; explicit approval and fresh sign-in are required.
+2. Add New Outlook MSIX and WebView2 detection, Outlook tools for local switching/migration preferences, Windows Repair settings and app-only Reset.
+3. Record the reported desktop Outlook case with `AADSTS70008`, `0xCAA20003`, signed decimal `-895352829` and unsigned decimal `3399614467` in the EN/RU/HE offline error guide.
+4. Keep repair failure details accessible without an initial scan. Correlate per-user worker logs with scheduler history, show HRESULT/Win32 errors, and distinguish task registration from actual repair completion.
+5. Preserve the affected-user context, explicit confirmation, bounded diagnostics, report privacy, TPM/BitLocker/Entra safeguards, and existing receiver configuration.
+6. Extend Windows CI with Windows PowerShell 5.1 native-helper compilation, pure credential predicate tests and legacy-task compatibility checks. Live Outlook sign-in and disruptive repairs still require field verification.
+
+[Stable v1.0.5 notes](docs/releases/v1.0.5.md)
+
 ## 1.0.4 — 2026-12-01 — Stable
 
 1. Add exact offline recognition for Microsoft sign-in tag `4o6fs`, decimal code `2147942405`, and `0x80070005` (E_ACCESSDENIED) without asserting TPM/WAM hardware failure.

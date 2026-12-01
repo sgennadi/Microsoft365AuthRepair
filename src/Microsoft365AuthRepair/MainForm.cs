@@ -82,6 +82,7 @@ internal sealed class MainForm : Form
     };
     private bool diagnosticsCollapsed;
     private bool technicalWasOpen;
+    private bool repairDetailsAvailable;
     private bool suppressScopeWizard;
     private bool allUsersWizardOpen;
     private readonly AllUsersWizardAction pendingAction;
@@ -112,6 +113,7 @@ internal sealed class MainForm : Form
     private TableLayoutPanel? subtitleRow;
     private readonly Button repair = UiTheme.CreateActionButton(string.Empty, primary: true);
     private readonly Button reset = UiTheme.CreateActionButton(string.Empty, destructive: true);
+    private readonly Button reinstallTokenBroker = UiTheme.CreateActionButton(string.Empty, destructive: true);
     private readonly Button diagnose = UiTheme.CreateActionButton(string.Empty);
     private readonly LinkLabel signInErrors = new()
     {
@@ -121,6 +123,7 @@ internal sealed class MainForm : Form
     };
     private readonly Button updates = UiTheme.CreateActionButton(string.Empty);
     private readonly Button diagnostics = UiTheme.CreateActionButton(string.Empty);
+    private readonly Button outlookTools = UiTheme.CreateActionButton(string.Empty);
     // Scope-specific Setup is for All users only; Current user has direct actions.
     private readonly LinkLabel settings = new()
     {
@@ -292,8 +295,10 @@ internal sealed class MainForm : Form
         actions.Controls.Add(resetExplanation, 0, 2);
         var resetActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
         resetActions.Controls.Add(reset);
+        resetActions.Controls.Add(reinstallTokenBroker);
         actions.Controls.Add(resetActions, 0, 3);
         var tools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+        tools.Controls.Add(outlookTools);
         tools.Controls.Add(diagnostics);
         tools.Controls.Add(updates);
         actions.Controls.Add(tools, 0, 4);
@@ -409,20 +414,29 @@ internal sealed class MainForm : Form
         UiIcons.SetWindowIcon(this);
         UiIcons.Assign(repair, UiGlyph.Repair, primary: true);
         UiIcons.Assign(reset, UiGlyph.Reset, destructive: true);
+        UiIcons.Assign(reinstallTokenBroker, UiGlyph.Reset, destructive: true);
         UiIcons.Assign(diagnose, UiGlyph.Search);
         UiIcons.Assign(applyRecommendation, UiGlyph.Repair, primary: true);
         UiIcons.Assign(signInWorks, UiGlyph.Success, primary: true);
         UiIcons.Assign(signInFailed, UiGlyph.Search);
+        UiIcons.Assign(outlookTools, UiGlyph.Repair);
         UiIcons.Assign(diagnostics, UiGlyph.Reports);
         diagnostics.UseMnemonic = false; // show literal & instead of treating it as accelerator
         UiIcons.Assign(updates, UiGlyph.Updates);
         UiIcons.TrackDpi(this);
         technicalToggle.LinkClicked += (_, _) =>
         {
-            detail.Visible = !detail.Visible;
-            technicalWasOpen = detail.Visible;
+            // A collapsed TableLayoutPanel row is Absolute(0); Visible alone
+            // cannot reopen it after a repair without WAM diagnostic results.
+            technicalWasOpen = !technicalWasOpen;
+            bool detailsAvailable = repairDetailsAvailable ||
+                lastRawDiagnostic is not null && !diagnosticsCollapsed;
+            SetContentRow(detail, detailsAvailable && technicalWasOpen);
             UpdateTechnicalLink();
-            if (detail.Visible) scrollViewport?.ScrollControlIntoView(detail);
+            scrollViewport?.PerformLayout();
+            QueueAutoHeight();
+            if (detailsAvailable && technicalWasOpen)
+                scrollViewport?.ScrollControlIntoView(detail);
         };
         diagnosticToggle.LinkClicked += (_, _) => SetDiagnosticsCollapsed(!diagnosticsCollapsed);
         officeVolumeLink.LinkClicked += (_, _) =>
@@ -438,6 +452,7 @@ internal sealed class MainForm : Form
         };
         var hints = new ToolTip { AutoPopDelay = 12000, InitialDelay = 500, ReshowDelay = 200 };
         hints.SetToolTip(repair, "Re-register Microsoft.AAD.BrokerPlugin for the selected user. No credentials or sign-in caches are deleted; apps may briefly close.");
+        hints.SetToolTip(reinstallTokenBroker, "Alternative to Full Reset: clear matching Microsoft generic credentials and three identity caches, then register BrokerPlugin. Requires confirmation and fresh sign-in.");
         hints.SetToolTip(reset, "Destructive: remove Office/WAM identity and sign-in caches for the selected users. Re-authentication required; explicit confirmation.");
         hints.SetToolTip(diagnose, "Read-only check of this application's Windows account and session, NOT every profile. It does not prove Office app sign-in works.");
         hints.SetToolTip(signInErrors, "Offline Microsoft 365 error-code guide: no report is sent and no account is changed.");
@@ -479,8 +494,8 @@ internal sealed class MainForm : Form
         };
         taskStatusLink.LinkClicked += (_, _) =>
         {
-            if (busy || scope.SelectedIndex != 1 || !elevated) return;
-            using var viewer = new AllUsersTaskStatusForm();
+            if (busy || !elevated || scope.SelectedIndex == 0 && !desktopUser.Verified) return;
+            using var viewer = new AllUsersTaskStatusForm(scope.SelectedIndex == 0 ? desktopUser.Sid : null);
             viewer.ShowDialog(this);
         };
         diagnosticTimer.Tick += (_, _) =>
@@ -509,6 +524,7 @@ internal sealed class MainForm : Form
         };
         repair.Click += async (_, _) => await RunRepairAsync(false);
         reset.Click += async (_, _) => await RunRepairAsync(true);
+        reinstallTokenBroker.Click += async (_, _) => await RunRepairAsync(true, reinstall: true);
         diagnose.Click += async (_, _) => await RunDiagnoseAsync();
         applyRecommendation.Click += async (_, _) =>
         {
@@ -571,6 +587,12 @@ internal sealed class MainForm : Form
             using var errorGuide = new SignInErrorDialog(recommendedHelpKey);
             errorGuide.ShowDialog(this);
         };
+        outlookTools.Click += (_, _) =>
+        {
+            if (busy || scope.SelectedIndex != 0) return;
+            using var viewer = new OutlookToolsForm(desktopUser, elevated);
+            viewer.ShowDialog(this);
+        };
         diagnostics.Click += (_, _) => new DiagnosticsCenter().ShowDialog(this);
         updates.Click += async (_, _) =>
         {
@@ -597,7 +619,8 @@ internal sealed class MainForm : Form
             if (UserScopeSupport.SafePendingAction(pendingAction, elevated,
                 scope.SelectedIndex == 1))
             {
-                await RunRepairAsync(pendingAction == AllUsersWizardAction.ResetOffice);
+                await RunRepairAsync(pendingAction != AllUsersWizardAction.RepairWam,
+                    reinstall: pendingAction == AllUsersWizardAction.ReinstallTokenBroker);
                 if (IsDisposed || Disposing) return;
             }
             await CheckForUpdatesAsync();
@@ -631,7 +654,8 @@ internal sealed class MainForm : Form
 
         UpdateScopeExplanation();
         if (action != AllUsersWizardAction.SaveOnly)
-            await RunRepairAsync(action == AllUsersWizardAction.ResetOffice);
+            await RunRepairAsync(action != AllUsersWizardAction.RepairWam,
+                reinstall: action == AllUsersWizardAction.ReinstallTokenBroker);
         return true;
     }
 
@@ -712,9 +736,9 @@ internal sealed class MainForm : Form
         settings.Text = UpdateUiText.T("All users setup", "Мастер: все пользователи",
             "הגדרות כל המשתמשים");
         taskStatusLink.Text = UpdateUiText.T(
-            "View task status (read-only)",
-            "Состояние заданий (только просмотр)",
-            "מצב המשימות (קריאה בלבד)");
+            "Task status & user logs",
+            "Состояние заданий и журналы",
+            "מצב משימות ויומני משתמשים");
         taskStatusLink.AccessibleName = taskStatusLink.Text;
         settings.AccessibleDescription = UpdateUiText.T(
             "Open the all-users task wizard and review protected worker cleanup",
@@ -728,14 +752,15 @@ internal sealed class MainForm : Form
             "שינוי שפת הממשק");
         repair.Text = UiStrings.T("repair");
         reset.Text = UiStrings.T("full");
+        reinstallTokenBroker.Text = UpdateUiText.T("Deep WAM Repair", "Глубокое восстановление WAM", "תיקון WAM מעמיק");
         repairExplanation.Text = UpdateUiText.T(
             "Check & Diagnose only checks sign-in health. Re-register WAM fixes broker registration without deleting Office sign-in caches.",
             "Диагностика проверяет авторизацию без изменений. Re-register WAM восстанавливает регистрацию без удаления кеша входа Office.",
             "האבחון בודק את מצב הכניסה ללא שינוי. רישום WAM מחדש אינו מוחק מטמוני כניסה של Office.");
         resetExplanation.Text = UpdateUiText.T(
-            "Last resort: Reset Office sign-in deletes saved identity caches and requires signing in again.",
-            "Крайняя мера: Reset Office sign-in удаляет кеш авторизации и потребует повторного входа.",
-            "מוצא אחרון: איפוס Office מוחק מטמוני זהות ומחייב כניסה מחדש.");
+            "Last resort: Reset Office sign-in or Deep WAM Repair. Both delete identity data and require sign-in again. Deep repair uses a cleanup-first sequence.",
+            "Крайняя мера: Reset Office sign-in или Deep WAM Repair. Оба удаляют данные входа и требуют повторной авторизации. Глубокое восстановление сначала очищает кеши.",
+            "מוצא אחרון: איפוס Office או תיקון WAM מעמיק. שניהם מוחקים נתוני כניסה ומחייבים כניסה מחדש. התיקון המעמיק מתחיל בניקוי.");
         diagnose.Text = UpdateUiText.T("Check & Diagnose", "Проверить и объяснить", "בדוק ואבחן");
         applyRecommendation.Text = UpdateUiText.T(
             "Re-register WAM (confirm first)", "Восстановить WAM (с подтверждением)",
@@ -758,6 +783,11 @@ internal sealed class MainForm : Form
             "Office / Visio / Project — лицензирование KMS / MAK",
             "Office / Visio / Project — רישוי KMS / MAK");
         officeVolumeLink.AccessibleName = officeVolumeLink.Text;
+        outlookTools.Text = UpdateUiText.T("Outlook tools", "Инструменты Outlook", "כלי Outlook");
+        outlookTools.AccessibleDescription = UpdateUiText.T(
+            "Inspect, repair or switch Outlook for the current desktop user.",
+            "Проверка, восстановление и переключение Outlook для текущего пользователя.",
+            "בדיקה, תיקון והחלפה של Outlook למשתמש הנוכחי.");
         diagnostics.Text = UiStrings.T("debug");
         updates.Text = availableUpdate is null ? UiStrings.T("updater") :
             $"{UiStrings.T("updater")}  •  v{availableUpdate.Version}";
@@ -771,7 +801,7 @@ internal sealed class MainForm : Form
                 ? Color.White : Color.FromArgb(221, 245, 230);
             modern.Invalidate();
         }
-        foreach (Control button in new Control[] { repair, reset, diagnose, diagnostics, updates, settings,
+        foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, outlookTools, diagnostics, updates, settings,
             applyRecommendation, signInWorks, signInFailed })
             button.AccessibleName = button.Text;
         UpdateScopeExplanation();
@@ -974,6 +1004,7 @@ internal sealed class MainForm : Form
     {
         if (mainLayout is null) return;
         var show = expanded && lastRawDiagnostic is not null;
+        var showTechnicalDetails = show || repairDetailsAvailable;
         mainLayout.SuspendLayout();
         try
         {
@@ -983,12 +1014,47 @@ internal sealed class MainForm : Form
             SetContentRow(smartPanel, show);
             SetContentRow(activationDetail, show && lastOfficeActivation is not null);
             SetContentRow(verificationPanel, show);
-            SetContentRow(technicalToggle, show);
-            SetContentRow(detail, show && technicalWasOpen);
+            SetContentRow(technicalToggle, showTechnicalDetails);
+            SetContentRow(detail, showTechnicalDetails && technicalWasOpen);
         }
         finally { mainLayout.ResumeLayout(true); }
         scrollViewport?.PerformLayout();
         QueueAutoHeight();
+    }
+
+    // Regression: failed repair details must remain reachable even when
+    // no WAM/Office diagnostic scan has ever been run in this window.
+    internal bool RepairDetailsVisibilitySelfTest()
+    {
+        if (mainLayout is null ||
+            mainLayout.GetRow(technicalToggle) != 13 ||
+            mainLayout.GetRow(detail) != 14) return false;
+        var savedAvailable = repairDetailsAvailable;
+        var savedOpen = technicalWasOpen;
+        try
+        {
+            repairDetailsAvailable = true;
+            technicalWasOpen = false;
+            SetWamResultsVisible(false);
+            bool canOpen = mainLayout.RowStyles[13].SizeType == SizeType.AutoSize &&
+                mainLayout.RowStyles[14].SizeType == SizeType.Absolute;
+            technicalWasOpen = true;
+            SetWamResultsVisible(false);
+            var failure = new InvalidOperationException("scheduler-local-detail");
+            var failureDetail = LocalRepairFailureDetail(failure);
+            var boundedDetail = LocalRepairFailureDetail(new IOException(new string('x', 5000)));
+            return canOpen && mainLayout.RowStyles[14].SizeType == SizeType.AutoSize &&
+                failureDetail.Contains("scheduler-local-detail", StringComparison.Ordinal) &&
+                failureDetail.Contains($"0x{failure.HResult:X8}", StringComparison.Ordinal) &&
+                boundedDetail.EndsWith(" [truncated]", StringComparison.Ordinal) &&
+                boundedDetail.Length < 4200;
+        }
+        finally
+        {
+            repairDetailsAvailable = savedAvailable;
+            technicalWasOpen = savedOpen;
+            SetWamResultsVisible(false);
+        }
     }
 
     private void UpdateActivityLink()
@@ -1130,7 +1196,7 @@ internal sealed class MainForm : Form
     private void SetBusy(bool isBusy)
     {
         busy = isBusy;
-        repair.Enabled = reset.Enabled = diagnose.Enabled = diagnostics.Enabled =
+        repair.Enabled = reset.Enabled = reinstallTokenBroker.Enabled = diagnose.Enabled = outlookTools.Enabled = diagnostics.Enabled =
             updates.Enabled = settings.Enabled = taskStatusLink.Enabled =
             applyRecommendation.Enabled = entraReview.Enabled =
             signInWorks.Enabled = signInFailed.Enabled = !isBusy;
@@ -1152,7 +1218,7 @@ internal sealed class MainForm : Form
         // All users uses the scope-specific wizard, not a second set of
         // repair buttons. Current user always acts directly on this screen.
         settings.Visible = everyone;
-        taskStatusLink.Visible = everyone && elevated;
+        taskStatusLink.Visible = elevated && (everyone || desktopUser.Verified);
         // This diagnosis runs as the app's current Windows account only.
         // An elevated All users view must not imply a scan of every profile.
         diagnose.Text = everyone
@@ -1165,21 +1231,23 @@ internal sealed class MainForm : Form
             "Only the account running this application is diagnosed, not all users.",
             "Диагностируется только учётная запись этой программы, а не все пользователи.",
             "רק החשבון שמפעיל את התוכנה נבדק.");
-        repair.Visible = !everyone;
-        reset.Visible = !everyone;
+        repair.Visible = outlookTools.Visible = !everyone;
+        reset.Visible = reinstallTokenBroker.Visible = !everyone;
         if (reset.Parent is not null) reset.Parent.Visible = !everyone;
         repairExplanation.Visible = !everyone;
         resetExplanation.Visible = !everyone;
         repair.Text = UiStrings.T("repair");
         reset.Text = UiStrings.T("full");
+        reinstallTokenBroker.Text = UpdateUiText.T("Deep WAM Repair", "Глубокое восстановление WAM", "תיקון WAM מעמיק");
         repair.AccessibleName = repair.Text;
         reset.AccessibleName = reset.Text;
+        reinstallTokenBroker.AccessibleName = reinstallTokenBroker.Text;
         allUsersSettingsSummary.Visible = everyone;
         allUsersSettingsSummary.Text = UpdateUiText.T(
-            $"All users: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell (WAM only)" : "EXE")} · " +
+            $"All users: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell" : "EXE")} · " +
                 (allUsersScheduleOnly ? "at next sign-in" : "now for online users") +
                 ". Configure in All users setup. Sign-in diagnostics below check this account only.",
-            $"Все пользователи: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell (только WAM)" : "EXE")} · " +
+            $"Все пользователи: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell" : "EXE")} · " +
                 (allUsersScheduleOnly ? "при следующем входе" : "сейчас для активных") +
                 ". Настройка — в мастере. Диагностика ниже относится только к текущей учётной записи.",
             $"כל המשתמשים: {(allUsersTaskMethod == ScheduledWorkerMode.PowerShell ? "PowerShell" : "EXE")} · " +
@@ -1197,9 +1265,9 @@ internal sealed class MainForm : Form
                 ? UpdateUiText.T("Elevated window; actions will be scheduled as the desktop user (never as a different administrator).",
                     "Окно администратора; действие выполняется под пользователем сеанса, а не чужой учётной записью администратора.",
                     "חלון מנהל: הפעולה תרוץ בחשבון משתמש שולחן העבודה.")
-                : UpdateUiText.T("No administrator rights required. Only this user's sign-in is affected.",
-                    "Права администратора не нужны. Затрагивается только авторизация этого пользователя.",
-                    "אין צורך בהרשאת מנהל. רק התחברות המשתמש הזה תושפע.");
+                : UpdateUiText.T("Current-user repairs normally need no elevation. AppX or access restrictions may require IT review. Only this account is affected.",
+                    "Для текущего пользователя обычно не нужны права администратора. Ограничения AppX или доступа могут потребовать проверки IT. Затрагивается только этот аккаунт.",
+                    "תיקון למשתמש הנוכחי לרוב אינו דורש העלאה. מגבלות AppX או גישה עשויות לדרוש בדיקת IT. רק חשבון זה מושפע.");
 
         privilege.Text = admin;
         var target = everyone
@@ -1208,6 +1276,7 @@ internal sealed class MainForm : Form
                 "כל הפרופילים הקיימים במחשב זה")
             : desktopUser.Name;
         reset.AccessibleDescription = $"Full identity reset, target: {target}. {admin}";
+        reinstallTokenBroker.AccessibleDescription = $"Deep WAM Repair after other repair fails, target: {target}. {admin}";
         repair.AccessibleDescription = $"Re-register WAM, target: {target}. {admin}";
     }
 
@@ -1220,20 +1289,21 @@ internal sealed class MainForm : Form
         !ShouldRecheckAfterRepair(false, true, false) &&
         !ShouldRecheckAfterRepair(false, false, true);
 
-    private async Task RunRepairAsync(bool full)
+    private async Task RunRepairAsync(bool full, bool reinstall = false)
     {
         if (busy) return;
+        if (reinstall && !full) throw new ArgumentException("Reinstall requires destructive repair confirmation.");
         var everyone = scope.SelectedIndex == 1;
         var selectedMode = everyone ? allUsersTaskMethod : ScheduledWorkerMode.Exe;
         var onlySchedule = everyone && allUsersScheduleOnly;
         bool verifyCurrentUserAfterSuccess = false;
 
-        if (everyone && full && selectedMode == ScheduledWorkerMode.PowerShell)
+        if (everyone && full && !reinstall && selectedMode == ScheduledWorkerMode.PowerShell)
         {
             ShowStatus(UpdateUiText.T(
-                "Full identity reset requires EXE mode. PowerShell mode only re-registers WAM.",
-                "Полный сброс требует режим EXE. PowerShell только регистрирует WAM.",
-                "איפוס מלא דורש EXE. מצב PowerShell רושם רק WAM."), UiGlyph.Error);
+                "Full Office identity reset requires EXE mode. PowerShell supports WAM registration and Deep WAM Repair.",
+                "Полный сброс Office требует EXE. PowerShell поддерживает регистрацию WAM и Deep WAM Repair.",
+                "איפוס Office מלא דורש EXE. PowerShell תומך ברישום ובתיקון WAM מעמיק."), UiGlyph.Error);
             return;
         }
 
@@ -1251,7 +1321,8 @@ internal sealed class MainForm : Form
                 return;
             if (UserScopeSupport.TryElevateForAll(
                 selectedMode == ScheduledWorkerMode.PowerShell, onlySchedule,
-                full ? AllUsersWizardAction.ResetOffice : AllUsersWizardAction.RepairWam,
+                reinstall ? AllUsersWizardAction.ReinstallTokenBroker :
+                    full ? AllUsersWizardAction.ResetOffice : AllUsersWizardAction.RepairWam,
                 out var reason))
             {
                 Close(); // Only after Windows confirms the new process started.
@@ -1367,6 +1438,11 @@ internal sealed class MainForm : Form
                     "Запустить восстановление WAM у ВСЕХ пользователей с профилями на этом ПК? У активных пользователей могут закрыться приложения Office; у остальных — при следующем входе.",
                     "להריץ תיקון WAM לכל המשתמשים? ייתכן שיישומי Office ייסגרו.")
                 : target;
+            if (reinstall)
+                prompt += Environment.NewLine + Environment.NewLine + UpdateUiText.T(
+                    "Deep WAM Repair: clear Microsoft generic credentials and BrokerPlugin, IdentityCache and OneAuth caches, then register the system package. Close Office, both Outlook variants and Teams. This may sign you out of other Microsoft apps; no TPM or Entra device changes. Each worker acts only in its own Windows account.",
+                    "Глубокое восстановление WAM: удалить Microsoft generic credentials и кеши BrokerPlugin, IdentityCache, OneAuth, затем зарегистрировать системный пакет. Закройте Office, оба Outlook и Teams. Возможен выход из других приложений Microsoft; без изменений TPM и регистрации Entra. Каждый worker работает только в своём аккаунте.",
+                    "תיקון WAM מעמיק: מחיקת אישורי Microsoft כלליים ומטמוני BrokerPlugin, IdentityCache ו-OneAuth ואז רישום החבילה. סגור Office, Outlook ו-Teams. ייתכן צורך בכניסה מחדש; ללא שינוי TPM או רישום Entra. כל עובד פועל בחשבון שלו.");
             if (everyone)
             {
                 prompt += Environment.NewLine + UpdateUiText.T(
@@ -1387,6 +1463,7 @@ internal sealed class MainForm : Form
                     "Selected desktop user: ", "Выбранный пользователь: ", "המשתמש שנבחר: ") + desktopUser.Name;
             var caption = !full && everyone
                 ? UpdateUiText.T("Confirm repair for all users", "Подтвердите восстановление всех пользователей", "אישור תיקון לכל המשתמשים")
+                : reinstall ? UpdateUiText.T("Confirm Deep WAM Repair", "Подтвердите глубокое восстановление WAM", "אשר תיקון WAM מעמיק")
                 : UiStrings.T("confirmTitle");
             if (MessageBox.Show(this, prompt, caption, MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -1413,10 +1490,11 @@ internal sealed class MainForm : Form
         technicalWasOpen = false;
         diagnosticToggle.Visible = false;
         diagnosticResult.ClearResult();
+        repairDetailsAvailable = false;
         SetWamResultsVisible(false);
         statusBanner!.Visible = true;
         SetBusy(true);
-        var operationStep = full ? ActivityStep.OfficeReset :
+        var operationStep = reinstall ? ActivityStep.TokenBrokerReinstall : full ? ActivityStep.OfficeReset :
             everyone ? ActivityStep.UserTaskScheduling : ActivityStep.WamRegistration;
         activityJournal.Add(operationStep, ActivityOutcome.Started);
         ShowStatus(UiStrings.T("running"), UiGlyph.Working);
@@ -1424,36 +1502,83 @@ internal sealed class MainForm : Form
         {
             var result = await Task.Run(() =>
             {
-                if (!elevated) return full ? Repair.Run(quiet: true) == 0 ? "SUCCESS" : "FAILED" :
-                    Repair.ReRegister(quiet: true) == 0 ? "SUCCESS" : "FAILED";
-                return ScheduleAdminRepair(everyone, full, selectedMode, onlySchedule, reviewedProfiles);
+                if (!elevated)
+                {
+                    var runId = Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        int exitCode = reinstall ? Repair.ReinstallTokenBroker(quiet: true, runId: runId) :
+                            full ? Repair.Run(quiet: true, runId: runId) : Repair.ReRegister(quiet: true, runId: runId);
+                        return new RepairDispatchResult(
+                            (exitCode == 0 ? "SUCCESS" : "FAILED") + " | Exit code: " + exitCode +
+                            Environment.NewLine + "Local log: " + Path.Combine(RepairLog.LocalLogRoot, RepairLog.RunLogName(runId)),
+                            exitCode != 0, false);
+                    }
+                    catch (Exception ex)
+                    {
+                        RepairLog.TryRecordRunFailure(runId, "Current user repair", ex);
+                        throw;
+                    }
+                }
+                return ScheduleAdminRepair(everyone, reinstall ? "reinstall" : full ? "full" : "reregister",
+                    selectedMode, onlySchedule, desktopUser.Sid, reviewedProfiles);
             });
-            detail.Text = result;
-            detail.Visible = false;
-            technicalToggle.Visible = true;
+            detail.Text = result.Details;
+            technicalWasOpen = false;
+            repairDetailsAvailable = true;
+            SetWamResultsVisible(false);
             UpdateTechnicalLink();
-            var failed = result.Contains("FAILED", StringComparison.Ordinal);
+            var failed = result.Failed;
             activityJournal.Add(operationStep, failed ? ActivityOutcome.Failed :
+                result.RequiresAttention ? ActivityOutcome.Partial :
                 elevated ? ActivityOutcome.Scheduled : ActivityOutcome.Finished);
             // The local user has already finished repair synchronously.
             // A scheduled all-users / elevated worker has NOT necessarily
             // finished: never auto-claim a queued task as a successful repair.
             verifyCurrentUserAfterSuccess = ShouldRecheckAfterRepair(failed, everyone, elevated);
             awaitingAppSignInCheck = verifyCurrentUserAfterSuccess;
-            ShowStatus(failed ? UiStrings.T("failed") : elevated
-                ? UpdateUiText.T("Per-user tasks queued; check user logs for completion.",
-                    "Задачи пользователей назначены. Проверяйте результат в их журналах.",
-                    "המשימות תוזמנו. בדוק את יומני המשתמשים.")
-                : UiStrings.T("done"), failed ? UiGlyph.Error : UiGlyph.Success);
+            ShowStatus(failed
+                ? elevated
+                    ? UpdateUiText.T(
+                        "Repair scheduling was not fully confirmed. Open technical details below; check task status before retrying.",
+                        "Не все задания восстановления подтверждены. Откройте технические подробности и проверьте состояние заданий перед повтором.",
+                        "לא כל משימות התיקון אושרו. בדוק פרטים טכניים ומצב משימות לפני ניסיון נוסף.")
+                    : UpdateUiText.T(
+                        "Identity repair did not complete successfully. Open technical details and local repair logs.",
+                        "Восстановление не завершилось успешно. Откройте технические подробности и локальные журналы.",
+                        "תיקון הזהות לא הושלם בהצלחה. בדוק פרטים טכניים ויומנים מקומיים.")
+                : elevated
+                    ? result.RequiresAttention
+                        ? UpdateUiText.T("Task registered, but start/history needs review. Open task status & user logs.",
+                            "Задание зарегистрировано, но запуск или история требуют проверки. Откройте статусы и журналы.",
+                            "המשימה נרשמה אך יש לבדוק הפעלה או היסטוריה.")
+                        : UpdateUiText.T("Tasks submitted, not yet verified. Open task status & user logs.",
+                            "Задания назначены, результат ещё не подтверждён. Откройте статусы и журналы.",
+                            "משימות נרשמו אך התוצאה טרם אומתה. בדוק מצב ויומנים.")
+                    : UiStrings.T("done"),
+                failed ? UiGlyph.Error : elevated ? UiGlyph.Info : UiGlyph.Success);
 
         }
         catch (Exception ex)
         {
             activityJournal.Add(operationStep, ActivityOutcome.Failed);
-            ShowStatus(UiStrings.T("failed"), UiGlyph.Error);
-            detail.Text = ex.GetType().Name + ": " + ex.Message;
-            detail.Visible = false;
-            technicalToggle.Visible = true;
+            // Only the exception type goes in the banner; profile paths and
+            // user identities, if any, remain in separately opened local detail.
+            var type = ex.GetType().Name;
+            ShowStatus(elevated
+                ? UpdateUiText.T(
+                    "Repair scheduling failed (" + type + "). Open technical details below and check task status before retrying.",
+                    "Ошибка подготовки заданий (" + type + "). Откройте технические подробности и проверьте задания перед повтором.",
+                    "תזמון התיקון נכשל (" + type + "). בדוק פרטים טכניים ומצב המשימה.")
+                : UpdateUiText.T(
+                    "WAM repair failed (" + type + "). Open technical details and local repair logs.",
+                    "Ошибка восстановления WAM (" + type + "). Откройте технические подробности и журналы.",
+                    "תיקון WAM נכשל (" + type + "). בדוק פרטים טכניים ויומנים."),
+                UiGlyph.Error);
+            detail.Text = LocalRepairFailureDetail(ex);
+            technicalWasOpen = false;
+            repairDetailsAvailable = true;
+            SetWamResultsVisible(false);
             UpdateTechnicalLink();
         }
         finally { SetBusy(false); }
@@ -1465,17 +1590,39 @@ internal sealed class MainForm : Form
             await RunDiagnoseAsync();
     }
 
-    private static string ScheduleAdminRepair(bool everyone, bool full,
-        ScheduledWorkerMode mode, bool onlySchedule,
+    // Local technical detail only: never include this in anonymous reports or
+    // the stage-only activity journal. Keep potentially verbose output bounded.
+    private static string LocalRepairFailureDetail(Exception ex)
+    {
+        const int limit = 4096;
+        var message = ex.Message.Trim();
+        if (message.Length > limit)
+            message = message[..limit] + " [truncated]";
+        return $"{ex.GetType().Name} (0x{ex.HResult:X8}): {message}";
+    }
+
+    private sealed record RepairDispatchResult(string Details, bool Failed, bool RequiresAttention);
+
+    private static RepairDispatchResult ScheduleAdminRepair(bool everyone, string repairAction,
+        ScheduledWorkerMode mode, bool onlySchedule, string confirmedDesktopSid,
         List<WindowsProfile>? reviewedProfiles = null)
     {
+        // The administrator dispatch log and the actual per-user worker log
+        // are distinct. Never put scheduler details in anonymous reports.
+        using var log = new RepairLog(quiet: true);
+        log.Info($"Administrator dispatch: action={repairAction}; engine={mode}; allUsers={everyone}; nextSignInOnly={onlySchedule}");
+        var results = new List<string>();
+        bool failed = false, attention = false;
+        try
+        {
         var profiles = reviewedProfiles ?? UserProfiles.Enumerate();
         var sessions = Native.FindExplorerSessions();
         var selected = profiles;
         if (!everyone)
         {
-            if (!sessions.TryGetValue(Identity.SessionId(), out var owners) || owners.Count != 1)
-                throw new InvalidOperationException("The active desktop owner could not be determined uniquely. Run the program as the affected user.");
+            if (!sessions.TryGetValue(Identity.SessionId(), out var owners) || owners.Count != 1 ||
+                !owners.Contains(confirmedDesktopSid))
+                throw new InvalidOperationException("The confirmed desktop owner changed or could not be determined uniquely. Reopen as the affected user.");
             selected = profiles.Where(p => owners.Contains(p.Sid)).ToList();
             if (selected.Count != 1) throw new InvalidOperationException("The desktop user profile could not be matched.");
         }
@@ -1485,7 +1632,7 @@ internal sealed class MainForm : Form
         else
             Scheduling.PrepareProtectedExe();
         var onlineSids = sessions.Values.SelectMany(s => s).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var results = new List<string>();
+        log.Info($"Reviewed existing profiles selected: {selected.Count}");
         // Preview.5 mistakenly enrolled accounts with NO existing profile.
         // Only actual entries in Windows ProfileList should be processed.
         // Remove our own legacy machine-wide first-logon trigger, if present.
@@ -1498,19 +1645,37 @@ internal sealed class MainForm : Form
             }
             catch (Exception ex)
             {
-                results.Add("FAILED to remove legacy new-user trigger: " + ex.GetType().Name);
+                failed = true;
+                results.Add("FAILED to remove legacy new-user trigger: " + LocalRepairFailureDetail(ex));
             }
         }
         foreach (var profile in selected)
         {
             try
             {
-                results.Add(Scheduling.QueueForSid(profile, onlineSids.Contains(profile.Sid),
-                    full ? "full" : "reregister", mode, onlySchedule));
+                var queued = Scheduling.QueueForSid(profile, onlineSids.Contains(profile.Sid),
+                    repairAction, mode, onlySchedule);
+                results.Add(queued.Details);
+                attention |= queued.RequiresAttention;
             }
-            catch (Exception ex) { results.Add("FAILED to queue " + profile.Account + ": " + ex.GetType().Name); }
+            catch (Exception ex)
+            {
+                failed = true;
+                results.Add("FAILED to queue " + profile.Account + ": " + LocalRepairFailureDetail(ex));
+            }
         }
-        return string.Join(Environment.NewLine, results);
+        }
+        catch (Exception ex)
+        {
+            failed = true;
+            results.Add("Administrator dispatch failed: " + LocalRepairFailureDetail(ex));
+        }
+        foreach (var item in results) log.Info(item);
+        if (failed) log.Error("Some tasks were not confirmed. Review task status before retrying.");
+        else if (attention) log.Warn("Registration confirmed; immediate start or history needs review.");
+        else log.Info("Task registration confirmed; worker completion and Office sign-in are not verified.");
+        results.Add("Administrator dispatch log: " + log.PathName);
+        return new RepairDispatchResult(string.Join(Environment.NewLine, results), failed, attention);
     }
 
     private static string DiagnosticSectionLabel(string key) => key switch
@@ -1586,6 +1751,7 @@ internal sealed class MainForm : Form
         detail.Visible = false;
         diagnosticToggle.Visible = false;
         diagnosticResult.ClearResult();
+        repairDetailsAvailable = false;
         SetWamResultsVisible(false);
         statusBanner!.Visible = true;
         // The TPM/BitLocker area must not remain blank while other checks run.

@@ -521,10 +521,10 @@ internal sealed class DeviceSecurityCard : TableLayoutPanel
             !card.advancedLink.Enabled || !card.bitlockerSettingsLink.Enabled ||
             card.tiles.Length != 14 ||
             card.signalGrid.Controls.Count != 14 ||
-            !card.tiles[0].AccessibleDescription.Contains("positive", StringComparison.OrdinalIgnoreCase) ||
-            !card.tiles[3].AccessibleDescription.Contains("positive", StringComparison.OrdinalIgnoreCase) ||
+            card.tiles[0].AccessibleDescription?.Contains("positive", StringComparison.OrdinalIgnoreCase) != true ||
+            card.tiles[3].AccessibleDescription?.Contains("positive", StringComparison.OrdinalIgnoreCase) != true ||
             !card.tiles[8].Value.Text.Contains("2.0", StringComparison.Ordinal) ||
-            !card.tiles[10].AccessibleDescription.Contains("positive", StringComparison.OrdinalIgnoreCase) ||
+            card.tiles[10].AccessibleDescription?.Contains("positive", StringComparison.OrdinalIgnoreCase) != true ||
             !card.tiles[11].Value.Text.Contains("QEMU", StringComparison.Ordinal) ||
             !card.tiles[12].Value.Text.Contains("VeraCrypt", StringComparison.Ordinal) ||
             !card.tiles[13].Value.Text.Contains(
@@ -535,12 +535,12 @@ internal sealed class DeviceSecurityCard : TableLayoutPanel
         {
             TpmLockedOut = "YES", OsVolumeProtection = "OFF"
         });
-        if (!card.tiles[2].AccessibleDescription.Contains("review", StringComparison.OrdinalIgnoreCase) ||
-            !card.tiles[3].AccessibleDescription.Contains("review", StringComparison.OrdinalIgnoreCase))
+        if (card.tiles[2].AccessibleDescription?.Contains("review", StringComparison.OrdinalIgnoreCase) != true ||
+            card.tiles[3].AccessibleDescription?.Contains("review", StringComparison.OrdinalIgnoreCase) != true)
             return false;
         card.ShowResult(TpmBitLockerSnapshot.Unknown);
         return card.tiles.All(t =>
-            t.AccessibleDescription.Contains("No verified status", StringComparison.Ordinal)) &&
+            t.AccessibleDescription?.Contains("No verified status", StringComparison.Ordinal) == true) &&
             card.Controls.Count == 5;
     }
 }

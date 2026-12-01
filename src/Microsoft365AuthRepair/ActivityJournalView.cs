@@ -14,7 +14,7 @@ internal enum ActivityStep
     DomainDc, TpmLockout, DpapiAttestation, SecureBoot, VirtualMachine,
     Preflight,
     WamRegistration, OfficeReset, CredentialCleanup, RegistryCleanup,
-    CacheCleanup, BrokerVerification, UserTaskScheduling
+    CacheCleanup, BrokerVerification, UserTaskScheduling, TokenBrokerReinstall
 }
 
 internal enum ActivityOutcome
@@ -158,6 +158,8 @@ internal sealed class ActivityJournalView : TableLayoutPanel
             "Перерегистрация WAM", "רישום WAM מחדש"),
         ActivityStep.OfficeReset => UpdateUiText.T("Reset Office sign-in",
             "Сброс входа Office", "איפוס כניסה ל-Office"),
+        ActivityStep.TokenBrokerReinstall => UpdateUiText.T("Deep WAM Repair",
+            "Глубокое восстановление WAM", "תיקון WAM מעמיק"),
         ActivityStep.CredentialCleanup => UpdateUiText.T("Credential Manager",
             "Диспетчер учётных данных", "מנהל אישורים"),
         ActivityStep.RegistryCleanup => UpdateUiText.T("Office identity registry",
@@ -192,7 +194,7 @@ internal sealed class ActivityJournalView : TableLayoutPanel
     {
         if (IsDisposed || Disposing) return;
         if (step is ActivityStep.ReadOnlyCheck or ActivityStep.WamRegistration
-            or ActivityStep.OfficeReset or ActivityStep.UserTaskScheduling &&
+            or ActivityStep.OfficeReset or ActivityStep.TokenBrokerReinstall or ActivityStep.UserTaskScheduling &&
             status == ActivityOutcome.Started)
             startedAt = DateTimeOffset.UtcNow;
         var now = DateTimeOffset.Now;

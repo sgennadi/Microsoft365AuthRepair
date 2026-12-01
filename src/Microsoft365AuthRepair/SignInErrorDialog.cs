@@ -398,6 +398,12 @@ internal sealed class SignInErrorDialog : Form
         form.code.Text = "70008";
         var expired = form.diagnosis.Text.Contains("AADSTS70008", StringComparison.Ordinal) &&
             form.HasVerifiedSource;
+        form.code.Text = "-895352829";
+        var outlookDecimal = form.diagnosis.Text.Contains("CAA20003", StringComparison.Ordinal) &&
+            form.next.Text.Contains("Deep WAM Repair", StringComparison.Ordinal) && form.HasVerifiedSource;
+        form.code.Text = "0xCAA20003";
+        var outlookHex = form.diagnosis.Text.Contains("CAA20003", StringComparison.Ordinal) &&
+            form.HasVerifiedSource;
         form.code.Text = "2147942405";
         var decimalCode = form.diagnosis.Text.Contains("80070005", StringComparison.Ordinal) &&
             form.HasVerifiedSource;
@@ -411,7 +417,7 @@ internal sealed class SignInErrorDialog : Form
             !form.diagnosis.Text.Contains("some.person", StringComparison.Ordinal);
         form.ShowExplanation("AADSTS53003");
         return hasMatches && liveExact && wam && expired &&
-            decimalCode && tagCode && bySubject && noSensitiveEcho &&
+            outlookDecimal && outlookHex && decimalCode && tagCode && bySubject && noSensitiveEcho &&
             form.LookupIsOffline && form.HasResult && form.HasVerifiedSource &&
             form.scenario.Items.Count >= 12 && UiTheme.VerifyButtons(form, 1);
     }

@@ -1,12 +1,31 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 using System.Text.RegularExpressions;
 
 namespace Microsoft365AuthRepair;
 
 internal static class Native
 {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true,
+        EntryPoint = "GetFinalPathNameByHandleW")]
+    private static extern uint GetFinalPathNameByHandle(SafeFileHandle handle,
+        StringBuilder path, uint size, uint flags);
+
+    // Only normalized DOS paths from an open file handle are accepted.
+    // No elevated shell launch, no log-provided path, no redirected target.
+    internal static bool IsExpectedLocalFile(SafeFileHandle handle, string expected)
+    {
+        var buffer = new StringBuilder(32768);
+        var length = GetFinalPathNameByHandle(handle, buffer, (uint)buffer.Capacity, 0);
+        if (length == 0 || length >= buffer.Capacity) return false;
+        var actual = buffer.ToString();
+        return actual.StartsWith(@"\\?\", StringComparison.Ordinal) &&
+            string.Equals(actual[4..], Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase);
+    }
+
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint TokenQuery = 0x0008;
     private const int TokenUser = 1;
@@ -71,7 +90,27 @@ internal static class Native
         "microsoft", "office", "adal", "oneauth", "msoid", "sso_pop", "tokenbroker"
     ];
 
-    internal static int DeleteOfficeGenericCredentials()
+    // Compatibility mode matches Microsoft target names as in the reported
+    // working script, while keeping generic-only and RDP/domain safeguards.
+    private static bool ShouldDeleteCredential(uint type, string? target, bool microsoftOnly)
+    {
+        if (type != CredentialGeneric || string.IsNullOrWhiteSpace(target)) return false;
+        if (target.StartsWith("TERMSRV/", StringComparison.OrdinalIgnoreCase) ||
+            target.StartsWith("TERMSRV\\", StringComparison.OrdinalIgnoreCase) ||
+            target.StartsWith("Domain:target=", StringComparison.OrdinalIgnoreCase)) return false;
+        return microsoftOnly ? target.Contains("microsoft", StringComparison.OrdinalIgnoreCase) :
+            CredentialParts.Any(part => target.Contains(part, StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool CredentialSelectionSelfTest() =>
+        ShouldDeleteCredential(CredentialGeneric, "MicrosoftOffice16_Data", true) &&
+        !ShouldDeleteCredential(CredentialGeneric, "office-only", true) &&
+        ShouldDeleteCredential(CredentialGeneric, "office-only", false) &&
+        !ShouldDeleteCredential(2, "MicrosoftOffice16_Data", true) &&
+        !ShouldDeleteCredential(CredentialGeneric, "TERMSRV/microsoft-host", true) &&
+        !ShouldDeleteCredential(CredentialGeneric, "Domain:target=microsoft-host", true);
+
+    internal static int DeleteOfficeGenericCredentials(bool microsoftOnly = false)
     {
         if (!CredEnumerate(null, 0, out var count, out var list))
         {
@@ -81,6 +120,7 @@ internal static class Native
         }
         var removed = 0;
         var failed = 0;
+        var errors = new HashSet<int>();
         try
         {
             for (var i = 0; i < count; i++)
@@ -89,21 +129,24 @@ internal static class Native
                 var credential = Marshal.PtrToStructure<Credential>(address);
                 if (credential.Type != CredentialGeneric || credential.TargetName == 0) continue;
                 var target = Marshal.PtrToStringUni(credential.TargetName);
-                if (string.IsNullOrWhiteSpace(target)) continue;
-                // Do not touch domain, Windows sign-in, or RDP/TERMSRV credentials.
-                if (target.StartsWith("TERMSRV/", StringComparison.OrdinalIgnoreCase) ||
-                    target.StartsWith("TERMSRV\\", StringComparison.OrdinalIgnoreCase) ||
-                    target.StartsWith("Domain:target=", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!CredentialParts.Any(part => target.Contains(part, StringComparison.OrdinalIgnoreCase))) continue;
+                if (target is null || !ShouldDeleteCredential(credential.Type, target, microsoftOnly)) continue;
                 if (CredDelete(target, credential.Type, 0)) removed++;
-                else failed++;
+                else
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    errors.Add(error);
+                    failed++;
+                }
             }
         }
         finally
         {
             CredFree(list);
         }
-        if (failed > 0) throw new IOException($"Credential Manager failed to delete {failed} matching entries; {removed} removed.");
+        if (failed > 0)
+            throw new IOException($"Credential Manager failed to delete {failed} matching entries; {removed} removed. " +
+                "Win32 errors: " + string.Join(", ", errors.Order().Select(x =>
+                    $"{x} (0x{unchecked((uint)(0x80070000 | (x & 0xFFFF))):X8})")));
         return removed;
     }
 

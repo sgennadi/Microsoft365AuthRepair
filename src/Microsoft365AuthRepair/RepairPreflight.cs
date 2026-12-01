@@ -20,9 +20,9 @@ internal static class RepairPreflightProbe
 {
     private static readonly string[] OfficeProcessNames =
         ["WINWORD", "EXCEL", "POWERPNT", "OUTLOOK", "ONENOTE", "MSACCESS",
-         "MSPUB", "VISIO", "WINPROJ", "Teams", "ms-teams"];
+         "MSPUB", "VISIO", "WINPROJ", "Teams", "ms-teams", "olk"];
 
-    private static (bool, string) DetectOfficeApps()
+    internal static (bool, string) DetectOfficeApps(int? sessionId = null)
     {
         var active = new List<string>();
         foreach (var processName in OfficeProcessNames)
@@ -30,11 +30,11 @@ internal static class RepairPreflightProbe
             try
             {
                 var found = Process.GetProcessesByName(processName);
-                try { if (found.Length > 0) active.Add(processName); }
+                try { if (found.Any(p => sessionId is null || p.SessionId == sessionId.Value)) active.Add(processName); }
                 finally { foreach (var process in found) process.Dispose(); }
             }
-            catch (Exception ex) when (ex is InvalidOperationException
-                or System.ComponentModel.Win32Exception) { }
+            catch (Exception ex) when (sessionId is null &&
+                ex is (InvalidOperationException or System.ComponentModel.Win32Exception)) { }
         }
         return (active.Count > 0, string.Join(", ", active.Distinct(StringComparer.OrdinalIgnoreCase)));
     }
