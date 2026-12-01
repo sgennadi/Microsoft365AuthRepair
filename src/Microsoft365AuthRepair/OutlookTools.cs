@@ -157,6 +157,23 @@ internal static class OutlookToolsService
         _ => throw new ArgumentException("Invalid Outlook preference action.")
     };
 
+    // Windows Settings provides the supported OS-native Repair / Reset flow.
+    // The automatic legacy PowerShell reset is a separate explicit action.
+    internal static bool CanOpenRepairSettings(OutlookLocalSnapshot evidence) =>
+        evidence.NewOutlook == "PRESENT";
+
+    internal static void OpenWindowsRepairSettings(string expectedSid)
+    {
+        RequireTarget(expectedSid);
+        var package = NativeAppxProbe.Capture("outlook", 12);
+        if (package.State != "PRESENT")
+            throw new InvalidOperationException("New Outlook registration is not verified. Refresh the package check before opening its settings.");
+        RequireTarget(expectedSid);
+        using var process = Process.Start(new ProcessStartInfo(SettingsUri) { UseShellExecute = true });
+        // Shell launch is not a receipt for Repair or Reset. Only the user
+        // can complete either operation inside the Windows Settings page.
+    }
+
     internal static string ResetScript() =>
         "$ErrorActionPreference='Stop';try{" +
         "$null=Get-Command Reset-AppxPackage -ErrorAction Stop;" +
@@ -181,7 +198,7 @@ internal static class OutlookToolsService
             RequireOutlookClosed();
             if (action == OutlookAction.ResetNew)
             {
-                log.Warn("Reset New Outlook: local app data, preferences and sign-in state can be lost.");
+                log.Warn("Explicit PowerShell fallback: reset New Outlook. Local app data, preferences and sign-in state can be lost.");
                 var result = ExternalCommand.RunPowerShell(ResetScript(), 180);
                 if (result.ExitCode != 0 ||
                     !result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
@@ -221,6 +238,10 @@ internal static class OutlookToolsService
             !ContextAllowed(true, true, false) &&
             Allowed(evidence, OutlookAction.Classic) && Allowed(evidence, OutlookAction.New) &&
             Allowed(evidence, OutlookAction.ResetNew) && Allowed(evidence, OutlookAction.StopLocalMigration) &&
+            CanOpenRepairSettings(evidence) &&
+            !CanOpenRepairSettings(evidence with { NewOutlook = "UNKNOWN" }) &&
+            !CanOpenRepairSettings(evidence with { NewOutlook = "NOT_REGISTERED" }) &&
+            SettingsUri == "ms-settings:appsfeatures-app?Microsoft.OutlookForWindows_8wekyb3d8bbwe" &&
             !Allowed(evidence with { ClassicDetected = false }, OutlookAction.Classic) &&
             !Allowed(evidence with { NewOutlook = "UNKNOWN" }, OutlookAction.ResetNew) &&
             !Allowed(evidence with { CanSwitchNew = false }, OutlookAction.New) &&
@@ -254,8 +275,13 @@ internal sealed class OutlookToolsForm : Form
     private readonly Button classic = UiTheme.CreateActionButton(T("Switch to Classic", "Вернуть Classic Outlook", "מעבר ל-Classic"));
     private readonly Button modern = UiTheme.CreateActionButton(T("Switch to New", "Перейти на New Outlook", "מעבר ל-New"));
     private readonly Button migration = UiTheme.CreateActionButton(T("Stop local auto-migration", "Отключить локальную миграцию", "עצור מעבר מקומי"));
-    private readonly Button repair = UiTheme.CreateActionButton(T("Repair settings", "Параметры восстановления", "הגדרות תיקון"));
-    private readonly Button reset = UiTheme.CreateActionButton(T("Reset New Outlook", "Сбросить New Outlook", "אפס New Outlook"), destructive: true);
+    private readonly Button repair = UiTheme.CreateActionButton(T("Repair / Reset in Windows", "Repair / Reset в Windows", "תיקון / איפוס ב-Windows"));
+    private readonly LinkLabel reset = new()
+    {
+        AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
+        Margin = new Padding(0, 9, 10, 5),
+        Text = T("PowerShell reset (optional)", "Сброс через PowerShell (опция)", "איפוס PowerShell (אופציונלי)")
+    };
     private readonly Button copy = UiTheme.CreateActionButton(T("Copy details", "Копировать данные", "העתק פרטים"));
     private readonly Button close = UiTheme.CreateActionButton(T("Close", "Закрыть", "סגור"));
 
@@ -285,9 +311,9 @@ internal sealed class OutlookToolsForm : Form
         root.Controls.Add(UiTheme.Caption(T("Outlook tools", "Инструменты Outlook", "כלי Outlook"), heading: true), 0, 0);
         description.Text = allowedContext
             ? T("Target: ", "Пользователь: ", "משתמש: ") + target.Name + Environment.NewLine +
-              T("Only local settings and app registration are inspected. Repair settings opens Windows; reset affects only New Outlook. Local migration controls do not override managed policy.",
-                "Проверяются локальные параметры и регистрация приложения. Repair settings открывает Windows; сброс затрагивает только New Outlook. Локальные параметры не отменяют политики организации.",
-                "נבדקים רק הגדרות ורישום מקומי. Repair settings פותח את Windows; האיפוס חל רק על New Outlook. הגדרות מקומיות אינן עוקפות מדיניות.")
+              T("Use Repair / Reset in Windows first (no PowerShell). Repair keeps app data; Reset deletes local app data. The optional PowerShell reset is a separate fallback. Local migration settings cannot override organizational policy.",
+                "Сначала используйте Repair / Reset в Windows (без PowerShell). Repair сохраняет данные приложения, Reset удаляет локальные данные. Сброс через PowerShell — отдельный резервный вариант. Локальные настройки не отменяют политики организации.",
+                "תחילה השתמש בתיקון / איפוס ב-Windows (ללא PowerShell). תיקון שומר נתונים; איפוס מוחק נתונים מקומיים. איפוס PowerShell הוא אפשרות נפרדת. הגדרות מקומיות אינן עוקפות מדיניות ארגונית.")
             : T("Open this tool normally as the affected desktop user. It will not read or modify the unrelated administrator's Outlook profile.",
                 "Откройте программу без повышения прав от имени проблемного пользователя. Профиль Outlook другого администратора не будет прочитан или изменён.",
                 "פתח את הכלי כמשתמש שולחן העבודה המושפע. לא ייקרא ולא ישונה פרופיל Outlook של מנהל אחר.");
@@ -297,7 +323,7 @@ internal sealed class OutlookToolsForm : Form
         switching.Controls.AddRange([classic, modern, migration]);
         root.Controls.Add(switching, 0, 3);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        actions.Controls.AddRange([check, repair, reset, copy, close]);
+        actions.Controls.AddRange([check, repair, copy, close, reset]);
         root.Controls.Add(actions, 0, 4);
         root.Controls.Add(status, 0, 5);
         root.SizeChanged += (_, _) =>
@@ -309,14 +335,16 @@ internal sealed class OutlookToolsForm : Form
         UiIcons.SetWindowIcon(this);
         UiIcons.Assign(check, UiGlyph.Search, primary: true);
         UiIcons.Assign(repair, UiGlyph.Repair);
-        UiIcons.Assign(reset, UiGlyph.Reset, destructive: true);
+        reset.AccessibleDescription = T("Optional destructive PowerShell reset; separate confirmation required.",
+            "Необязательный сброс с удалением данных через PowerShell; требуется подтверждение.",
+            "איפוס PowerShell אופציונלי המוחק נתונים; נדרש אישור.");
         UiIcons.TrackDpi(this);
         check.Click += async (_, _) => await RefreshAsync();
         classic.Click += async (_, _) => await RunAsync(OutlookAction.Classic);
         modern.Click += async (_, _) => await RunAsync(OutlookAction.New);
         migration.Click += async (_, _) => await RunAsync(OutlookAction.StopLocalMigration);
-        reset.Click += async (_, _) => await RunAsync(OutlookAction.ResetNew);
-        repair.Click += (_, _) => OpenRepairSettings();
+        reset.LinkClicked += async (_, _) => await RunAsync(OutlookAction.ResetNew);
+        repair.Click += async (_, _) => await OpenRepairSettingsAsync();
         copy.Click += (_, _) =>
         {
             try { if (output.Text.Length != 0) Clipboard.SetText(output.Text); }
@@ -338,7 +366,8 @@ internal sealed class OutlookToolsForm : Form
         classic.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.Classic);
         modern.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.New);
         migration.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.StopLocalMigration);
-        repair.Enabled = reset.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.ResetNew);
+        repair.Enabled = ready && snapshot is not null && OutlookToolsService.CanOpenRepairSettings(snapshot);
+        reset.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.ResetNew);
         close.Enabled = !working;
         copy.Enabled = !working && output.Text.Length > 0;
     }
@@ -372,17 +401,27 @@ internal sealed class OutlookToolsForm : Form
         finally { working = false; UpdateButtons(); }
     }
 
-    private void OpenRepairSettings()
+    private async Task OpenRepairSettingsAsync()
     {
-        if (!repair.Enabled) return;
+        if (working || !repair.Enabled) return;
+        working = true;
+        UpdateButtons();
+        status.Text = T("Verifying New Outlook before opening Windows Settings...",
+            "Проверяю New Outlook перед открытием параметров Windows...", "בודק New Outlook לפני פתיחת הגדרות Windows...");
         try
         {
-            OutlookToolsService.RequireTarget(target.Sid);
-            Process.Start(new ProcessStartInfo(OutlookToolsService.SettingsUri) { UseShellExecute = true });
-            status.Text = T("In Advanced options choose Repair. This tool does not claim Windows Repair completed.",
-                "В дополнительных параметрах выберите Repair. Программа не считает восстановление завершённым.", "בחר Repair בהגדרות המתקדמות. השלמת התיקון לא אומתה.");
+            await Task.Run(() => OutlookToolsService.OpenWindowsRepairSettings(target.Sid));
+            status.Text = T(
+                "In Windows choose Repair first. Reset deletes local data and requires fresh sign-in. Close Outlook before either action. Return here and Refresh afterward; opening Settings does not verify repair completion.",
+                "В Windows сначала выберите Repair. Reset удаляет локальные данные и требует повторного входа. Закройте Outlook перед действием. Затем вернитесь и нажмите Refresh; открытие настроек не подтверждает восстановление.",
+                "ב-Windows בחר תחילה תיקון. איפוס מוחק נתונים מקומיים ודורש כניסה מחדש. סגור Outlook לפני הפעולה. לאחר מכן חזור ורענן; פתיחת ההגדרות אינה אישור לתיקון.");
         }
-        catch (Exception ex) { status.Text = RepairLog.ExceptionDetail(ex); }
+        catch (Exception ex)
+        {
+            snapshot = null;
+            status.Text = RepairLog.ExceptionDetail(ex);
+        }
+        finally { working = false; UpdateButtons(); }
     }
 
     private async Task RunAsync(OutlookAction action)
@@ -390,9 +429,9 @@ internal sealed class OutlookToolsForm : Form
         if (working || !allowedContext || snapshot is null || !OutlookToolsService.Allowed(snapshot, action)) return;
         var prompt = action switch
         {
-            OutlookAction.ResetNew => T("Reset only New Outlook? Local app data, preferences, unsynced work and sign-in state may be lost. Close both Outlook apps and confirm you can sign in again.",
-                "Сбросить только New Outlook? Локальные данные, настройки, несинхронизированные изменения и авторизация могут быть потеряны. Закройте оба Outlook и убедитесь, что сможете войти снова.",
-                "לאפס רק New Outlook? נתונים מקומיים, העדפות, שינויים שלא סונכרנו וכניסה עלולים להימחק. סגור את שני היישומים וודא שתוכל להיכנס שוב."),
+            OutlookAction.ResetNew => T("Use the optional PowerShell reset for New Outlook? Windows Repair / Reset is the preferred method. Local app data, preferences, unsynced work and sign-in state may be lost. Close both Outlook apps and confirm you can sign in again.",
+                "Использовать резервный сброс New Outlook через PowerShell? Предпочтительны Repair / Reset в Windows. Локальные данные, настройки, несинхронизированные изменения и авторизация могут быть потеряны. Закройте оба Outlook и убедитесь, что сможете войти снова.",
+                "להשתמש באיפוס PowerShell האופציונלי עבור New Outlook? תיקון / איפוס ב-Windows עדיף. נתונים מקומיים, העדפות, שינויים שלא סונכרנו וכניסה עלולים להימחק. סגור את שני היישומים וודא שתוכל להיכנס שוב."),
             OutlookAction.StopLocalMigration => T("Set the local automatic migration setting to off? Organizational policy and other migration mechanisms are not changed.",
                 "Отключить локальную автоматическую миграцию? Политики организации и другие механизмы миграции не изменяются.",
                 "לכבות את הגדרת המעבר המקומית? מדיניות הארגון ומנגנוני מעבר אחרים לא ישתנו."),
@@ -417,9 +456,12 @@ internal sealed class OutlookToolsForm : Form
 
     internal bool SelfTest() => rootControlsPresent() && !allowedContext &&
         !check.Enabled && !classic.Enabled && !modern.Enabled && !migration.Enabled &&
-        !repair.Enabled && !reset.Enabled && UiIcons.Verify(this) && UiTheme.VerifyButtons(this, 8);
+        !repair.Enabled && !reset.Enabled && reset is LinkLabel &&
+        !string.IsNullOrWhiteSpace(reset.AccessibleDescription) &&
+        UiIcons.Verify(this) && UiTheme.VerifyButtons(this, 7);
 
     private bool rootControlsPresent() =>
         output.ReadOnly && output.Parent is not null && classic.Parent is not null &&
-        repair.Parent is not null && close.Parent is not null && !string.IsNullOrWhiteSpace(description.Text);
+        repair.Parent is not null && reset.Parent == repair.Parent &&
+        close.Parent is not null && !string.IsNullOrWhiteSpace(description.Text);
 }

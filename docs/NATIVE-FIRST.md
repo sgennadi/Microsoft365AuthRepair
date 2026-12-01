@@ -30,9 +30,15 @@ The ordinary EXE paths for Re-register WAM, Full Reset and Deep WAM Repair now u
 
 References: https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.registerpackageasync and https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.deploymentoptions.
 
+## Phase 3c — New Outlook native Windows repair entry point
+
+Windows.Management.Deployment.PackageManager in the OS Windows SDK does not expose the documented Windows App SDK PackageDeploymentManager.ResetPackageAsync API. Adding the separate Windows App SDK solely for this destructive operation would add packaging/runtime requirements and widen the supported-OS change. The preferred Advanced > Outlook tools action now explicitly opens Windows Repair / Reset via the documented fixed package-family Settings URI. The package is rechecked through native AppX inventory and the affected-user context is verified before launch. Repair is recommended first because it retains app data; Reset is performed by the user in Windows and deletes local app data. Opening Settings is not recorded as successful repair. Refresh reads package state, not actual sign-in. The existing automatic PowerShell reset remains an explicitly labeled optional link with separate confirmation and exact-package verification; there is no automatic fallback. No private AppX COM interface or simulated manual cache deletion is introduced. GUI and pure guards are covered by CI; actual Settings navigation and reset still need a pilot Windows workstation.
+
+References: https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings and https://learn.microsoft.com/en-us/windows/msix/desktop/managing-your-msix-reset-and-repair and https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.windows.management.deployment.packagedeploymentmanager.resetpackageasync.
+
 ## Remaining phases
 
-- Phase 3c: replace New Outlook reset with the supported Windows Deployment reset API, with exact package matching and version gating. Validate all native mutations on pilot profiles before broad deployment.
+- Audit remaining runtime PowerShell call sites, verify explicit fallbacks are isolated, and validate all native mutations on pilot profiles before broad deployment. Fully automated native Outlook Reset is deferred unless the separate Windows App SDK deployment is explicitly adopted.
 - Retain the independent PowerShell scheduled-worker option only as an explicit Advanced fallback until deployment parity and existing-task migration are verified.
 
 No changes to the published Stable version or release assets. Version and release workflow are not advanced until migration and tests are ready.
