@@ -111,21 +111,25 @@ internal static partial class NativeTaskScheduler
             InventoryKind(state, hasRun, result, verified, expired), plan.Engine, plan.Action, result));
     }
 
-    private static NativeTaskInventory ReadInventoryNative(bool removeStale)
+    private static NativeTaskInventory ReadInventoryNative(bool removeStale, ref string stage)
     {
         if (!Identity.IsElevated()) throw new UnauthorizedAccessException();
+        stage = "CONNECT";
         using var scope = new ComScope();
         dynamic service = scope.Connect();
+        stage = "FOLDER";
         dynamic folder;
         try { folder = scope.Own((object)service.GetFolder(FolderPath)); }
-        catch (COMException ex) when (MissingFolder(ex)) { return new(0, 0, 0, []); }
+        catch (Exception ex) when (MissingFolder(ex)) { return new(0, 0, 0, []); }
 
         // Include hidden tasks. Child folders are separate cleanup blockers.
+        stage = "COLLECTION";
         dynamic tasks = scope.Own((object)folder.GetTasks(1));
         dynamic folders = scope.Own((object)folder.GetFolders(0));
         int total = (int)tasks.Count, subfolders = (int)folders.Count;
         if (total < 0 || total > InventoryLimit || subfolders < 0 || subfolders > InventoryLimit)
             throw new IOException("Task inventory exceeds safety limit.");
+        stage = "ENUMERATE";
         var owned = new List<OwnedTask>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         int foreign = 0;
@@ -146,6 +150,7 @@ internal static partial class NativeTaskScheduler
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { foreign++; }
         }
+        stage = "RECHECK";
         dynamic currentTasks = scope.Own((object)folder.GetTasks(1));
         dynamic currentFolders = scope.Own((object)folder.GetFolders(0));
         if ((int)currentTasks.Count != total || (int)currentFolders.Count != subfolders)
@@ -154,6 +159,7 @@ internal static partial class NativeTaskScheduler
         int removed = 0, retained = 0;
         if (removeStale)
         {
+            stage = "CLEANUP";
             foreach (var prior in owned.Where(item => Removable(item.Runtime)))
             {
                 try
@@ -231,12 +237,32 @@ internal static partial class NativeTaskScheduler
     internal static int RunInventoryWorker(string operation)
     {
         if (operation is not ("inspect" or "cleanup") || !Identity.IsElevated()) return 2;
+        string stage = "CONNECT";
         try
         {
-            Write(EncodeInventory(ReadInventoryNative(operation == "cleanup")));
+            var snapshot = ReadInventoryNative(operation == "cleanup", ref stage);
+            stage = "ENCODE";
+            Write(EncodeInventory(snapshot));
             return 0;
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { return 3; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            try { Write("ERROR|" + stage + "|" + Hr(ex).ToString("X8", CultureInfo.InvariantCulture)); }
+            catch { /* Never emit arbitrary exception text. */ }
+            return 3;
+        }
+    }
+
+    internal static string InventoryFailureDetail(string output)
+    {
+        if (output.Length > 80) return "Unclassified scheduler error.";
+        var p = output.Trim().Split('|');
+        if (p.Length != 3 || p[0] != "ERROR" ||
+            p[1] is not ("CONNECT" or "FOLDER" or "COLLECTION" or "ENUMERATE" or "RECHECK" or "CLEANUP" or "ENCODE") ||
+            p[2].Length != 8 ||
+            !uint.TryParse(p[2], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint hr))
+            return "Unclassified scheduler error.";
+        return "Stage: " + p[1] + " | HRESULT=0x" + hr.ToString("X8", CultureInfo.InvariantCulture);
     }
 
     internal static NativeTaskInventory Inventory(bool removeStale)
@@ -246,7 +272,8 @@ internal static partial class NativeTaskScheduler
             ["--native-task-inventory", removeStale ? "cleanup" : "inspect"], InventoryTimeout);
         if (response.ExitCode != 0 || ParseInventory(response.StdOut, removeStale) is not { } inventory)
             throw new IOException("Native scheduler inventory not verified (exit " + response.ExitCode +
-                "). No worker file cleanup is authorized. Refresh before retrying.");
+                "). " + InventoryFailureDetail(response.StdOut) +
+                ". No worker file cleanup is authorized. Refresh before retrying.");
         return inventory;
     }
 
@@ -288,6 +315,14 @@ internal static partial class NativeTaskScheduler
             ParseInventory("STATUS|0|0|0|0|0", false)?.Rows.Count == 0 &&
             ParseInventory(encoded.Replace(sid, "private@example.test", StringComparison.Ordinal), false) is null &&
             ParseInventory(encoded + "\nPRIVATE", false) is null &&
+            MissingFolder(new FileNotFoundException()) &&
+            MissingFolder(new DirectoryNotFoundException()) &&
+            MissingFolder(new COMException("synthetic", unchecked((int)0x80070002u))) &&
+            !MissingFolder(new UnauthorizedAccessException()) &&
+            !MissingFolder(new COMException("synthetic", unchecked((int)0x800706BAu))) &&
+            InventoryFailureDetail("ERROR|FOLDER|80070005") == "Stage: FOLDER | HRESULT=0x80070005" &&
+            InventoryFailureDetail("ERROR|private@example.test|80070005") == "Unclassified scheduler error." &&
+            ParseInventory("ERROR|FOLDER|80070005", false) is null &&
             RunInventoryWorker("INVALID") == 2;
     }
 }

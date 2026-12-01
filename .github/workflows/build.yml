@@ -229,6 +229,10 @@ jobs:
             if ($p.ExitCode -eq 2) {
               Write-Host 'Native inventory requires elevated token; runner did not grant one.'
             } elseif ($p.ExitCode -ne 0) {
+              $failure = (Get-Content -LiteralPath $out -Raw)
+              if ($failure -and $failure.Trim() -match '^ERROR\|(CONNECT|FOLDER|COLLECTION|ENUMERATE|RECHECK|CLEANUP|ENCODE)\|[0-9A-F]{8}$') {
+                Write-Host $failure.Trim()
+              }
               throw "Native task inventory failed ($($p.ExitCode))."
             } else {
               $lines = @(Get-Content -LiteralPath $out)

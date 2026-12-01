@@ -94,17 +94,19 @@ internal static partial class NativeTaskScheduler
     }
 
     private static uint Hr(Exception ex) => unchecked((uint)ex.HResult);
-    private static bool MissingFolder(COMException ex) => Hr(ex) is 0x80070002u or 0x80070003u;
+    // CLR maps common HRESULTs to managed exception types, not always
+    // COMException. Only the exact file/path-not-found HRESULTs mean absent.
+    private static bool MissingFolder(Exception ex) => Hr(ex) is 0x80070002u or 0x80070003u;
 
     private static dynamic OpenOrCreateFolder(ComScope scope, dynamic service)
     {
         try { return scope.Own((object)service.GetFolder(FolderPath)); }
-        catch (COMException ex) when (MissingFolder(ex))
+        catch (Exception ex) when (MissingFolder(ex))
         {
             // Access denied / RPC failure is NOT evidence of a missing folder.
             dynamic root = scope.Own((object)service.GetFolder(@"\"));
             try { return scope.Own((object)root.CreateFolder(FolderName, (object?)null)); }
-            catch (COMException race) when (Hr(race) == 0x800700B7u)
+            catch (Exception race) when (Hr(race) == 0x800700B7u)
             { return scope.Own((object)service.GetFolder(FolderPath)); }
         }
     }
