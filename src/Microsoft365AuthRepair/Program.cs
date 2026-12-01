@@ -24,6 +24,8 @@ internal static class Program
                 return NativeTaskScheduler.RunInventoryWorker(args[1]);
             if (args.Length == 1 && args[0] == "--read-only-task-scheduler")
                 return NativeTaskScheduler.RunReadOnlyProbe();
+            if (args.Length == 2 && args[0] == "--read-only-appx")
+                return NativeAppxProbe.RunWorker(args[1]);
             if (args.Length == 1 && args[0] == "--read-only-wam-services")
                 return WamServiceProbe.RunReadOnlyWorker();
             if (args.Length == 3 && args[0] == "--read-only-event-log")
@@ -114,6 +116,7 @@ internal static class Program
                     ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),
+                    ("Native AppX evidence, fixed families and strict worker protocol", NativeAppxProbe.SelfTest),
                     ("WAM services viewer", WamServiceForm.SelfTest),
                     ("Microsoft network classification and fixed destinations", MicrosoftNetworkProbe.SelfTest),
                     ("Network and time viewer", MicrosoftNetworkForm.SelfTest),

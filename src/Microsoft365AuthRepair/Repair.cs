@@ -233,13 +233,16 @@ internal static class Repair
         output.AppendLine("Microsoft 365 Auth Repair - read-only diagnostics");
         output.AppendLine($"Account: {Environment.UserDomainName}\\{Environment.UserName}");
         output.AppendLine($"Elevated: {Identity.IsElevated()}, Session: {Identity.SessionId()}");
-        try
+        var broker = NativeAppxProbe.Capture("broker", 20);
+        output.AppendLine("BrokerPlugin: " + (broker.State switch
         {
-            var result = ExternalCommand.RunPowerShell(
-                "$p=Get-AppxPackage -Name Microsoft.AAD.BrokerPlugin -ErrorAction Stop; if($p){'BrokerPlugin: PRESENT ('+$p.Version+')'}else{'BrokerPlugin: MISSING'}", 40);
-            output.AppendLine(result.ExitCode == 0 ? result.StdOut.Trim() : "BrokerPlugin: CHECK FAILED");
-        }
-        catch (Exception ex) { output.AppendLine("BrokerPlugin: check failed (" + ex.GetType().Name + ")"); }
+            "PRESENT" => "PRESENT (" + broker.Version + ")",
+            "NOT_REGISTERED" => "MISSING",
+            _ => "UNKNOWN"
+        }));
+        output.AppendLine("BrokerPluginPackageStatus: " + broker.Status);
+        if (broker.State == "UNKNOWN")
+            output.AppendLine("BrokerPluginQuery: " + broker.Detail);
         try
         {
             var dsregPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "dsregcmd.exe");
@@ -369,18 +372,6 @@ internal static class NewOutlookProbe
         return Version.TryParse(value, out version) && version > Zero;
     }
 
-    private static (string State, string Version, string Status) ParsePackage(ExternalCommand.Result result)
-    {
-        if (result.ExitCode != 0) return ("UNKNOWN", "UNKNOWN", "UNKNOWN");
-        var lines = result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (lines.Length != 1) return ("UNKNOWN", "UNKNOWN", "UNKNOWN");
-        if (lines[0] == "NOT_REGISTERED") return ("NOT_REGISTERED", "UNKNOWN", "UNKNOWN");
-        var fields = lines[0].Split('|');
-        if (fields.Length != 3 || fields[0] != "PRESENT") return ("UNKNOWN", "UNKNOWN", "UNKNOWN");
-        return ("PRESENT", ValidVersion(fields[1], out var version) ? version!.ToString() : "UNKNOWN",
-            fields[2] is "OK" or "ATTENTION" ? fields[2] : "UNKNOWN");
-    }
-
     private static (string State, string Version) ReadRuntime()
     {
         Version? best = null;
@@ -415,31 +406,15 @@ internal static class NewOutlookProbe
 
     internal static string Capture()
     {
-        var (state, version, status) = ("UNKNOWN", "UNKNOWN", "UNKNOWN");
-        try
-        {
-            const string script = "$ErrorActionPreference='Stop';" +
-                "$p=Get-AppxPackage -Name Microsoft.OutlookForWindows -PackageTypeFilter Main -ErrorAction Stop | " +
-                "Sort-Object Version -Descending | Select-Object -First 1;" +
-                "if(-not $p){'NOT_REGISTERED'}else{" +
-                "$s=if($null -eq $p.Status){'UNKNOWN'}elseif([string]$p.Status -eq 'Ok'){'OK'}else{'ATTENTION'};" +
-                "'PRESENT|'+[string]$p.Version+'|'+$s}";
-            (state, version, status) = ParsePackage(ExternalCommand.RunPowerShell(script, 12));
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { }
-
+        var package = NativeAppxProbe.Capture("outlook", 12);
         var runtime = ReadRuntime();
-        return $"NewOutlook: {state}\nNewOutlookVersion: {version}\nNewOutlookPackageStatus: {status}\n" +
-            $"WebView2Runtime: {runtime.State}\nWebView2Version: {runtime.Version}";
+        return $"NewOutlook: {package.State}\nNewOutlookVersion: {package.Version}\nNewOutlookPackageStatus: {package.Status}\n" +
+            $"WebView2Runtime: {runtime.State}\nWebView2Version: {runtime.Version}" +
+            (package.State == "UNKNOWN" ? "\nNewOutlookQuery: " + package.Detail : "");
     }
 
     internal static bool SelfTest() =>
-        ParsePackage(new ExternalCommand.Result(0, "PRESENT|1.2026.101.100|OK\r\n", "")) ==
-            ("PRESENT", "1.2026.101.100", "OK") &&
-        ParsePackage(new ExternalCommand.Result(0, "NOT_REGISTERED\r\n", "")).State == "NOT_REGISTERED" &&
-        ParsePackage(new ExternalCommand.Result(1, "NOT_REGISTERED", "denied")).State == "UNKNOWN" &&
-        ParsePackage(new ExternalCommand.Result(0, "PRESENT|not-a-version|ATTENTION", "")).Version == "UNKNOWN" &&
-        ParsePackage(new ExternalCommand.Result(0, "PRESENT|1.0.0.0|OK\nunexpected", "")).State == "UNKNOWN" &&
+        NativeAppxProbe.SelfTest() &&
         !ValidVersion("0.0.0.0", out _) &&
         ValidVersion("142.0.3595.1", out _);
 }

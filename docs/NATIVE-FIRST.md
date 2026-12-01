@@ -18,6 +18,12 @@ The dedicated task folder inventory and explicitly approved stale-task cleanup u
 
 References: https://learn.microsoft.com/en-us/windows/win32/taskschd/registeredtask-state and https://learn.microsoft.com/en-us/windows/win32/taskschd/registeredtask-getinstances.
 
+## Phase 3a — native current-user AppX inventory
+
+The BrokerPlugin and New Outlook read-only registration probes now use the Windows Runtime PackageManager API directly. Only their exact Microsoft package families and main packages for the process user are queried, never an alternate SID. Empty successful enumeration means not registered; API errors remain UNKNOWN with a classified HRESULT. PackageStatus.VerifyIsOK checks every returned main package, with the highest version displayed. An explicitly unverified BrokerPlugin status no longer produces a healthy WAM prerequisite. No package full names, paths or account data cross the worker protocol. Queries run in the same EXE with bounded parent-process waits. WebView2 registry checks are unchanged. Registration and reset mutation code is unchanged in this phase. Target framework now references Windows SDK 19041 and declares 17763 as the supported OS platform floor (Windows 10 LTSC 2019); older Windows targets are not validated. This does not require installing a separate .NET runtime. CI builds x64 and ARM64, checks classification and reads actual current-user package state on the Windows runner. A missing package on the runner is not evidence that an affected user's package is missing. Native deployment and older Windows runtime behavior still require pilot verification.
+
+References: https://learn.microsoft.com/en-us/uwp/api/windows.management.deployment.packagemanager.findpackagesforuserwithpackagetypes and https://learn.microsoft.com/en-us/uwp/api/windows.applicationmodel.packagestatus.verifyisok.
+
 ## Remaining phases
 
 - Replace AppX queries/registration/reset with equivalent Windows deployment APIs, including actual supported Windows builds and worker security context.
