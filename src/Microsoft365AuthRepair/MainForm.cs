@@ -1018,7 +1018,14 @@ internal sealed class MainForm : Form
                 mainLayout.RowStyles[14].SizeType == SizeType.Absolute;
             technicalWasOpen = true;
             SetWamResultsVisible(false);
-            return canOpen && mainLayout.RowStyles[14].SizeType == SizeType.AutoSize;
+            var failure = new InvalidOperationException("scheduler-local-detail");
+            var failureDetail = LocalRepairFailureDetail(failure);
+            var boundedDetail = LocalRepairFailureDetail(new IOException(new string('x', 5000)));
+            return canOpen && mainLayout.RowStyles[14].SizeType == SizeType.AutoSize &&
+                failureDetail.Contains("scheduler-local-detail", StringComparison.Ordinal) &&
+                failureDetail.Contains($"0x{failure.HResult:X8}", StringComparison.Ordinal) &&
+                boundedDetail.EndsWith(" [truncated]", StringComparison.Ordinal) &&
+                boundedDetail.Length < 4200;
         }
         finally
         {
@@ -1513,7 +1520,7 @@ internal sealed class MainForm : Form
                     "Ошибка восстановления WAM (" + type + "). Откройте технические подробности и журналы.",
                     "תיקון WAM נכשל (" + type + "). בדוק פרטים טכניים ויומנים."),
                 UiGlyph.Error);
-            detail.Text = type + ": " + ex.Message;
+            detail.Text = LocalRepairFailureDetail(ex);
             technicalWasOpen = false;
             repairDetailsAvailable = true;
             SetWamResultsVisible(false);
@@ -1526,6 +1533,17 @@ internal sealed class MainForm : Form
         // Do not run it for queued per-user jobs.
         if (verifyCurrentUserAfterSuccess && !IsDisposed && !Disposing)
             await RunDiagnoseAsync();
+    }
+
+    // Local technical detail only: never include this in anonymous reports or
+    // the stage-only activity journal. Keep potentially verbose output bounded.
+    private static string LocalRepairFailureDetail(Exception ex)
+    {
+        const int limit = 4096;
+        var message = ex.Message.Trim();
+        if (message.Length > limit)
+            message = message[..limit] + " [truncated]";
+        return $"{ex.GetType().Name} (0x{ex.HResult:X8}): {message}";
     }
 
     private static string ScheduleAdminRepair(bool everyone, bool full,
@@ -1561,7 +1579,7 @@ internal sealed class MainForm : Form
             }
             catch (Exception ex)
             {
-                results.Add("FAILED to remove legacy new-user trigger: " + ex.GetType().Name);
+                results.Add("FAILED to remove legacy new-user trigger: " + LocalRepairFailureDetail(ex));
             }
         }
         foreach (var profile in selected)
@@ -1571,7 +1589,7 @@ internal sealed class MainForm : Form
                 results.Add(Scheduling.QueueForSid(profile, onlineSids.Contains(profile.Sid),
                     full ? "full" : "reregister", mode, onlySchedule));
             }
-            catch (Exception ex) { results.Add("FAILED to queue " + profile.Account + ": " + ex.GetType().Name); }
+            catch (Exception ex) { results.Add("FAILED to queue " + profile.Account + ": " + LocalRepairFailureDetail(ex)); }
         }
         return string.Join(Environment.NewLine, results);
     }
