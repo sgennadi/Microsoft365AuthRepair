@@ -61,7 +61,26 @@ internal static class OfficeActivationProbe
     }
 
     internal static OfficeActivationHealth Capture(OfficeLicenseSnapshot? info,
-        bool sameWindowsAccount)
+        bool sameWindowsAccount) => CaptureCore(info, sameWindowsAccount, false);
+
+    // The only explicit entry point for the Office-supplied PowerShell tool.
+    // A different administrator or SYSTEM/session 0 is not an eligible user.
+    internal static OfficeActivationHealth CaptureSubscriptionWithMicrosoftTool()
+    {
+        Identity.RequireInteractiveUser();
+        if (Identity.IsElevated() || !UserScopeSupport.Resolve().SameAsProcess)
+            throw new UnauthorizedAccessException("Run as the affected Windows user without elevation.");
+        var info = OfficeLicenseDiagnostics.Capture(true);
+        if (!info.Installed || !info.ProductFamily.Contains("subscription", StringComparison.OrdinalIgnoreCase))
+            return new("Microsoft 365 subscription",
+                T("Subscription installation not confirmed", "Установка подписки не подтверждена", "התקנת מנוי לא אומתה"),
+                T("Microsoft subscription tool was not run.", "Средство проверки подписки не запускалось.", "כלי בדיקת המנוי לא הופעל."),
+                false, true);
+        return CaptureCore(info, true, true);
+    }
+
+    private static OfficeActivationHealth CaptureCore(OfficeLicenseSnapshot? info,
+        bool sameWindowsAccount, bool explicitMicrosoftTool)
     {
         if (info is null || !info.Installed)
             return new("Unknown",
@@ -120,6 +139,11 @@ internal static class OfficeActivationProbe
                   "Запустите без повышения прав от проблемного пользователя; HKCU администратора не относится к нему.",
                   "הפעל כמשתמש הרלוונטי ללא הרשאות מנהל."), false, true);
 
+        if (!explicitMicrosoftTool)
+            return SubscriptionLocalOnly(info);
+
+        // The official script is only invoked by the explicitly selected
+        // Advanced action above, never by Check, Repair or report collection.
         var script = FindVNextDiag();
         if (script is null)
             return new("Microsoft 365 subscription",
@@ -164,7 +188,22 @@ internal static class OfficeActivationProbe
         }
     }
 
+    private static OfficeActivationHealth SubscriptionLocalOnly(OfficeLicenseSnapshot info) =>
+        new("Microsoft 365 subscription",
+            T("Subscription activation unverified (native check)", "Активация подписки не подтверждена (нативная проверка)",
+                "הפעלת מנוי לא אומתה (בדיקה מקומית)"),
+            OfficeLicenseDiagnostics.Summary(info) + Environment.NewLine + T(
+                "Check uses only local licensing indicators. For the Microsoft tool's detailed state, choose Advanced > Diagnostics & reports > Subscription check (PowerShell), or check File > Account in Office. No script or license contents were read.",
+                "Check использует только локальные признаки лицензии. Для подробного статуса выберите Advanced > Диагностика и отчёты > Проверка подписки (PowerShell) либо Файл > Учётная запись в Office. Скрипты и содержимое лицензий не читались.",
+                "הבדיקה משתמשת בסימני רישוי מקומיים בלבד. לפרטים בחר במתקדם > אבחון ודוחות > בדיקת מנוי (PowerShell), או בדוק חשבון ב-Office. לא הורצו סקריפטים."),
+            false, true);
+
     internal static bool SelfTest() =>
+        !Capture(new OfficeLicenseSnapshot(true, "Microsoft 365 Apps subscription", "16.0.1.1",
+            false, false, true, true, 3, 0, true), true).VerifiedActivation &&
+        Capture(new OfficeLicenseSnapshot(true, "Microsoft 365 Apps subscription", "16.0.1.1",
+            false, false, true, true, 3, 0, true), true).RequiresReview &&
+
         InterpretVNextState("License State: Licensed") == "LICENSED" &&
         InterpretVNextState("License State: Unlicensed") == "UNLICENSED" &&
         InterpretVNextState("Activation Status: Grace") == "GRACE" &&

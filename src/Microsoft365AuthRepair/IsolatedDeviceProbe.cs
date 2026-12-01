@@ -266,7 +266,12 @@ internal static class IsolatedDeviceProbe
                 if (item.State != "FINISHED") unknown.Add(item.Part);
             }
             if (result.TpmPresent == "NO")
+            {
                 result = result with { TpmLockedOut = "NOT_APPLICABLE" };
+                // Confirmed absence makes lockout inapplicable, not a
+                // failed diagnostic section.
+                unknown.Remove("TPM_LOCKOUT");
+            }
             return new(result, unknown.ToArray());
         }
         finally { gate.Dispose(); }

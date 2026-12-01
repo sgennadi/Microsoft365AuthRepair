@@ -36,6 +36,14 @@ Windows.Management.Deployment.PackageManager in the OS Windows SDK does not expo
 
 References: https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings and https://learn.microsoft.com/en-us/windows/msix/desktop/managing-your-msix-reset-and-repair and https://learn.microsoft.com/en-us/windows/windows-app-sdk/api/winrt/microsoft.windows.management.deployment.packagedeploymentmanager.resetpackageasync.
 
+## Phase 4 — residual runtime PowerShell audit
+
+Native TPM lockout reads the TPM 2.0 permanent attributes using a single fixed, unauthenticated TPM2_GetCapability command through TPM Base Services (System32 tbs.dll). It parses the complete bounded reply, transport result, header, property and inLockout bit; any unavailable, malformed or unsupported result is UNKNOWN. TPM 1.2 lockout is not implemented in this native path. The existing isolated provider deadline applies. No owner authorization or TPM write/clear/reset is used. Confirmed absence is NOT_APPLICABLE and does not block the scan solely for lockout.
+
+Default Office subscription Check no longer runs Microsoft's installed PowerShell tool. Local registry and token-file counts remain read-only hints, never verified activation. Advanced > Diagnostics & reports > Subscription check (PowerShell) exposes the original optional read-only list operation with an explicit Check button, non-elevated affected-user guard and categorized local output. It does not modify repair decisions or send raw license data. Office volume licensing remains native. The Office-supplied tool is not reimplemented, and its output is not assumed equivalent to local file counts.
+
+References: https://learn.microsoft.com/en-us/windows/win32/api/tbs/nf-tbs-tbsip_submit_command ; https://learn.microsoft.com/en-us/windows/win32/api/tbs/ns-tbs-tbs_context_params2 ; https://learn.microsoft.com/en-us/deployoffice/licensing-activation/vnextdiag.
+
 ## Remaining phases
 
 - Audit remaining runtime PowerShell call sites, verify explicit fallbacks are isolated, and validate all native mutations on pilot profiles before broad deployment. Fully automated native Outlook Reset is deferred unless the separate Windows App SDK deployment is explicitly adopted.

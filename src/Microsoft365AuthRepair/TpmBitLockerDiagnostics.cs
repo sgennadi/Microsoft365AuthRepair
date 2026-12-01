@@ -616,29 +616,9 @@ internal static class TpmBitLockerProbe
         return ("UNKNOWN", "UNKNOWN");
     }
 
-    // Optional read-only supplemental probe for a state not exposed by the
-    // existing Win32_Tpm IsReady/Enabled/Owned calls. UNKNOWN is never a fault.
-    // The script never accesses TPM owner authorization or BitLocker keys.
-    internal static string ReadTpmLockout()
-    {
-        const string script =
-            "$ErrorActionPreference='Stop'; $t=Get-Tpm -ErrorAction Stop; " +
-            "if($null -eq $t){'UNKNOWN'} " +
-            "elseif($t.LockedOut -is [bool]){if($t.LockedOut){'YES'}else{'NO'}} " +
-            "else{'UNKNOWN'}";
-        try
-        {
-            var output = ExternalCommand.RunPowerShell(script, 20);
-            var status = output.StdOut.Trim().ToUpperInvariant();
-            return output.ExitCode == 0 && (status is "YES" or "NO") ? status : "UNKNOWN";
-        }
-        catch (Exception ex) when (ex is IOException or TimeoutException or
-            InvalidOperationException or UnauthorizedAccessException or
-            System.Security.SecurityException or System.ComponentModel.Win32Exception)
-        {
-            return "UNKNOWN";
-        }
-    }
+    // Native TPM 2.0 lockout evidence. Older/blocked TPM providers remain
+    // UNKNOWN; no password, clear, reset, self-test or ownership command.
+    internal static string ReadTpmLockout() => NativeTpmLockout.Read();
 
     // Strict internal modes for one read-only task per subprocess. Running
     // native WMI calls out-of-process allows a hung client to be killed
