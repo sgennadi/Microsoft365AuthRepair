@@ -58,8 +58,15 @@ internal static class WamHealthAnalysis
         var hasCloudRejection = raw.Contains("AADSTS50155", StringComparison.OrdinalIgnoreCase);
         var brokerMissing = Begins(broker, "MISSING");
         var brokerPresent = Begins(broker, "PRESENT");
+        var brokerStatus = ReadValue(raw, "BrokerPluginPackageStatus");
+        // Reports from earlier versions only contained registration presence.
+        // A new native report explicitly distinguishes package status.
+        var brokerStatusReported = raw.Split('\n').Any(line =>
+            line.TrimStart().StartsWith("BrokerPluginPackageStatus:", StringComparison.Ordinal));
+        var brokerReady = brokerPresent && (!brokerStatusReported || brokerStatus == "OK");
         var cloudFailure = hasCloudRejection || Begins(auth, "FAILED");
         var missingData = !brokerPresent && !brokerMissing ||
+            (brokerPresent && brokerStatusReported && brokerStatus != "OK") ||
             joined is not ("YES" or "NO") ||
             prt is not ("YES" or "NO") ||
             wam is not ("YES" or "NO") ||
@@ -125,9 +132,21 @@ internal static class WamHealthAnalysis
                 "Невозможно проверить BrokerPlugin; проверка AppX могла быть заблокирована.",
                 "לא ניתן לבדוק את BrokerPlugin. ייתכן שבדיקת AppX נחסמה."));
             advice.Add(T(
-                "Run the check as the affected user. If it stays unavailable, ask IT to inspect AppX/PowerShell restrictions.",
-                "Повторите проверку под нужным пользователем. Если не удаётся — проверьте ограничения AppX/PowerShell с IT.",
+                "Run the check as the affected user. If it stays unavailable, ask IT to inspect Windows AppX and account permissions.",
+                "Повторите проверку под нужным пользователем. Если не удаётся — проверьте AppX и разрешения учётной записи с IT.",
                 "הפעל את הבדיקה בחשבון הרלוונטי. אם הבדיקה עדיין חסומה פנה לתמיכה."));
+        }
+
+        if (brokerPresent && brokerStatusReported && brokerStatus != "OK")
+        {
+            findings.Add(T(
+                "BrokerPlugin is registered, but its package health requires review or could not be verified. Registration is not the same as a healthy package.",
+                "BrokerPlugin зарегистрирован, но состояние пакета требует проверки или не подтверждено. Наличие регистрации не означает исправность пакета.",
+                "התוסף BrokerPlugin רשום, אך מצב החבילה דורש בדיקה או לא אומת."));
+            advice.Add(T(
+                "Review the package status and AppX event log before resetting identity caches.",
+                "Проверьте состояние пакета и журнал AppX до сброса кешей авторизации.",
+                "בדוק את מצב החבילה ואת יומן AppX לפני איפוס מטמון הזהות."));
         }
 
         if (prt == "NO")
@@ -182,7 +201,7 @@ internal static class WamHealthAnalysis
         WamHealthLevel level;
         if (currentDesktopContext && brokerMissing && !cloudFailure && !deviceKeys.NeedsReview)
             level = WamHealthLevel.RepairRecommended;
-        else if (currentDesktopContext && brokerPresent && joined == "YES" &&
+        else if (currentDesktopContext && brokerReady && joined == "YES" &&
             auth == "SUCCESS" && prt == "YES" && wam == "YES" && !hasCloudRejection &&
             !deviceKeys.NeedsReview)
             level = WamHealthLevel.Healthy;
@@ -239,6 +258,7 @@ internal static class WamHealthAnalysis
         sb.AppendLine();
         sb.AppendLine(T("WHAT WE FOUND", "РЕЗУЛЬТАТЫ", "תוצאות"));
         sb.AppendLine("  AAD BrokerPlugin: " + broker);
+        sb.AppendLine("  BrokerPluginPackageStatus: " + brokerStatus);
         sb.AppendLine("  AzureAdJoined: " + joined);
         sb.AppendLine("  DomainJoined: " + domain);
         sb.AppendLine("  DeviceAuthStatus: " + auth);
@@ -273,9 +293,10 @@ internal static class WamHealthAnalysis
         var signals = new WamHealthSignal[]
         {
             new("BrokerPlugin", "AAD BrokerPlugin",
-                brokerPresent ? T("Present", "Есть", "קיים") :
+                brokerReady ? T("Present", "Есть", "קיים") :
+                brokerPresent ? T("Present; status unverified", "Есть; статус требует проверки", "קיים; המצב דורש בדיקה") :
                 brokerMissing ? T("Missing", "Отсутствует", "חסר") : unknown,
-                brokerPresent ? WamSignalState.Good : brokerMissing ? WamSignalState.Attention : WamSignalState.Unknown),
+                brokerReady ? WamSignalState.Good : brokerMissing ? WamSignalState.Attention : WamSignalState.Unknown),
             new("AzureAdJoined", T("Entra join", "Entra ID", "צירוף Entra"),
                 joined == "YES" ? yes : joined == "NO" ? no : unknown,
                 joined == "YES" ? WamSignalState.Good : joined == "NO" ? WamSignalState.Neutral : WamSignalState.Unknown),

@@ -16,8 +16,22 @@ internal static class Program
                 return UpdateHandoff.RunHelper(args[1]);
             // Internal only. Fixed, read-only stages for bounded native
             // Windows WMI/TPM providers; no identity or account changes.
+            if (args.Length == 6 && args[0] == "--native-task-register")
+                return NativeTaskScheduler.RunRegisterWorker(args[1], args[2], args[3], args[4], args[5]);
+            if (args.Length == 4 && args[0] == "--native-task-delete-own")
+                return NativeTaskScheduler.RunDeleteOwnWorker(args[1], args[2], args[3]);
+            if (args.Length == 2 && args[0] == "--native-task-inventory")
+                return NativeTaskScheduler.RunInventoryWorker(args[1]);
+            if (args.Length == 1 && args[0] == "--read-only-task-scheduler")
+                return NativeTaskScheduler.RunReadOnlyProbe();
+            if (args.Length == 3 && args[0] == "--native-wam-deployment")
+                return NativeWamDeployment.RunWorker(args[1], args[2]);
+            if (args.Length == 2 && args[0] == "--read-only-appx")
+                return NativeAppxProbe.RunWorker(args[1]);
             if (args.Length == 1 && args[0] == "--read-only-wam-services")
                 return WamServiceProbe.RunReadOnlyWorker();
+            if (args.Length == 3 && args[0] == "--read-only-event-log")
+                return WindowsEventLogProbe.RunReadOnlyWorker(args[1], args[2]);
             if (args.Length == 2 && args[0] == "--read-only-device-probe")
                 return IsolatedDeviceProbe.RunReadOnlyWorker(args[1]);
             // First-logon auto-repair was removed: users without an existing
@@ -96,7 +110,7 @@ internal static class Program
                     ("Smart repair evidence priority", SmartRepairEngine.SelfTest),
                     ("Smart Repair 2.0 scenario routing and guarded escalation", SmartRepairEngine.ScenarioSelfTest),
                     ("Sign-in symptoms input and local-only evidence", SignInSymptomsDialog.SelfTest),
-                    ("Windows event log bounded query, redaction and status parsing", WindowsEventLogProbe.SelfTest),
+                    ("Native Windows event log fixed query, scope filtering and protocol", WindowsEventLogProbe.SelfTest),
                     ("Windows event log viewer and controls", WindowsEventLogForm.SelfTest),
                     ("Before/after typed evidence, timing and correlation", RepairComparison.SelfTest),
                     ("Before/after comparison viewer", RepairComparisonForm.SelfTest),
@@ -104,10 +118,13 @@ internal static class Program
                     ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),
+                    ("Native AppX evidence, fixed families and strict worker protocol", NativeAppxProbe.SelfTest),
                     ("WAM services viewer", WamServiceForm.SelfTest),
                     ("Microsoft network classification and fixed destinations", MicrosoftNetworkProbe.SelfTest),
                     ("Network and time viewer", MicrosoftNetworkForm.SelfTest),
-                    ("Office subscription activation parser", OfficeActivationProbe.SelfTest),
+                    ("Office subscription activation parser and native-only default", OfficeActivationProbe.SelfTest),
+                    ("Explicit optional subscription tool UI", OfficeSubscriptionCheckForm.SelfTest),
+                    ("Native TPM 2.0 lockout read-only command and response validation", NativeTpmLockout.SelfTest),
                     ("BitKeyBridge-style Graph session policy", GraphSignInSession.SelfTest),
                     ("Optional Entra review UI", entraReview.SelfTest),
                     ("TPM and BitLocker local-only diagnostics", TpmBitLockerSnapshot.SelfTest),
@@ -146,6 +163,7 @@ internal static class Program
                         advancedSecurity.SelfTest),
                     ("User scope", UserScopeSupport.SelfTest),
                     ("Scheduled worker resource", Scheduling.SelfTest),
+                    ("Native scheduler fixed plan, bounded protocol and own-task guards", NativeTaskScheduler.SelfTest),
                     ("Protected worker maintenance rules", ScheduledWorkerMaintenance.SelfTest),
                     ("Legacy logon cleanup", FirstLogonDeployment.SelfTest),
                     ("Main buttons", () => UiTheme.VerifyButtons(form, 5)),

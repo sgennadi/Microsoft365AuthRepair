@@ -5,7 +5,7 @@ namespace Microsoft365AuthRepair;
 
 internal static class Repair
 {
-    internal const string Version = "1.0.6";
+    internal const string Version = "1.0.7";
     private static readonly string[] RegistryKeys =
     [
         @"Software\Microsoft\Office\16.0\Common\Identity",
@@ -43,7 +43,13 @@ internal static class Repair
 
         // Force the broker to release resources, as successfully tested in an interactive user session.
         try { RegisterAppx(manifest); log.Info("Pre-reset WAM registration/shutdown complete."); }
-        catch (Exception ex) { log.Warn($"Could not prepare WAM before reset: {RepairLog.ExceptionDetail(ex)}"); }
+        catch (Exception ex)
+        {
+            // Do not remove identity data after an unconfirmed preparation,
+            // especially after a deployment request that may still be active.
+            log.Error("WAM preparation not verified; no identity cleanup started: " + RepairLog.ExceptionDetail(ex));
+            return 2;
+        }
 
         try { log.Ok($"Office/Microsoft generic credentials removed: {Native.DeleteOfficeGenericCredentials()}"); }
         catch (Exception ex) { log.Error($"Credential Manager: {RepairLog.ExceptionDetail(ex)}"); }
@@ -104,13 +110,11 @@ internal static class Repair
                 var path = CheckedReinstallCachePath(localRoot, relative);
                 if (SafeDirectoryExists(path)) VerifyNoReparsePoint(path);
             }
-            var capability = ExternalCommand.RunPowerShell(
-                "$ErrorActionPreference='Stop';$c=Get-Command Add-AppxPackage -ErrorAction Stop;" +
-                "if(-not $c.Parameters.ContainsKey('ForceApplicationShutdown')){throw 'Required AppX shutdown parameter unavailable.'};" +
-                "$null=Get-Command Get-AppxPackage -ErrorAction Stop;'REINSTALL_READY'", 20);
-            if (capability.ExitCode != 0 || !capability.StdOut.Split('\n',
-                StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Contains("REINSTALL_READY"))
-                throw new IOException("AppX capability check failed: " + capability.StdErr.Trim());
+            NativeWamDeployment.CheckBeforeDeepRepair(manifest);
+            // A capability query can take time: recheck this session before
+            // starting the cleanup-first sequence.
+            if (RepairPreflightProbe.DetectOfficeApps(session).Item1)
+                throw new InvalidOperationException("Close Office, Outlook and Teams before cleanup.");
         }
         catch (Exception ex)
         {
@@ -188,13 +192,9 @@ internal static class Repair
 
     internal static bool TokenBrokerReinstallSelfTest()
     {
-        var script = AppxRegistrationScript("C:\\Windows\\SystemApps\\AppxManifest.xml", reinstall: true);
         return ReinstallCacheRelativePaths.SequenceEqual(CacheRelativePaths.Take(3)) &&
             RegistryKeys.Length == 2 &&
-            script.Contains("$a.ForceApplicationShutdown=$true", StringComparison.Ordinal) &&
-            !script.Contains("ForceTargetApplicationShutdown", StringComparison.Ordinal) &&
-            script.Contains("Get-AppxPackage", StringComparison.Ordinal) &&
-            script.Contains("$p.Status", StringComparison.Ordinal) &&
+            NativeWamDeployment.SelfTest() &&
             Native.CredentialSelectionSelfTest() &&
             Scheduling.IsSupportedAction("reinstall", ScheduledWorkerMode.Exe) &&
             Scheduling.IsSupportedAction("reinstall", ScheduledWorkerMode.PowerShell) &&
@@ -233,13 +233,16 @@ internal static class Repair
         output.AppendLine("Microsoft 365 Auth Repair - read-only diagnostics");
         output.AppendLine($"Account: {Environment.UserDomainName}\\{Environment.UserName}");
         output.AppendLine($"Elevated: {Identity.IsElevated()}, Session: {Identity.SessionId()}");
-        try
+        var broker = NativeAppxProbe.Capture("broker", 20);
+        output.AppendLine("BrokerPlugin: " + (broker.State switch
         {
-            var result = ExternalCommand.RunPowerShell(
-                "$p=Get-AppxPackage -Name Microsoft.AAD.BrokerPlugin -ErrorAction Stop; if($p){'BrokerPlugin: PRESENT ('+$p.Version+')'}else{'BrokerPlugin: MISSING'}", 40);
-            output.AppendLine(result.ExitCode == 0 ? result.StdOut.Trim() : "BrokerPlugin: CHECK FAILED");
-        }
-        catch (Exception ex) { output.AppendLine("BrokerPlugin: check failed (" + ex.GetType().Name + ")"); }
+            "PRESENT" => "PRESENT (" + broker.Version + ")",
+            "NOT_REGISTERED" => "MISSING",
+            _ => "UNKNOWN"
+        }));
+        output.AppendLine("BrokerPluginPackageStatus: " + broker.Status);
+        if (broker.State == "UNKNOWN")
+            output.AppendLine("BrokerPluginQuery: " + broker.Detail);
         try
         {
             var dsregPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "dsregcmd.exe");
@@ -266,30 +269,8 @@ internal static class Repair
         return output.ToString();
     }
 
-    private static string AppxRegistrationScript(string manifest, bool reinstall)
-    {
-        // Only AppX registration uses the Windows PowerShell AppX cmdlet. All cleanup logic is native .NET.
-        var escaped = manifest.Replace("'", "''", StringComparison.Ordinal);
-        var shutdown = reinstall
-            ? "if($c.Parameters.ContainsKey('ForceApplicationShutdown')){$a.ForceApplicationShutdown=$true}else{throw 'Required AppX shutdown parameter unavailable.'};"
-            : "if($c.Parameters.ContainsKey('ForceTargetApplicationShutdown')){$a.ForceTargetApplicationShutdown=$true}" +
-                "elseif($c.Parameters.ContainsKey('ForceApplicationShutdown')){$a.ForceApplicationShutdown=$true};";
-        return "$ErrorActionPreference='Stop';" +
-            "$c=Get-Command Add-AppxPackage -ErrorAction Stop;" +
-            "$a=@{ Path='" + escaped + "'; Register=$true; DisableDevelopmentMode=$true; ErrorAction='Stop' };" +
-            shutdown + "Add-AppxPackage @a | Out-Null;" +
-            "$p=Get-AppxPackage -Name Microsoft.AAD.BrokerPlugin -ErrorAction Stop;" +
-            (reinstall ? "$p=$p | Sort-Object Version -Descending | Select-Object -First 1;" : "") +
-            "if(-not $p){throw 'WAM registration could not be verified.'};" +
-            (reinstall ? "if([string]$p.Status -ne 'Ok'){throw 'BrokerPlugin package status not verified as Ok.'};" : "");
-    }
-
-    private static void RegisterAppx(string manifest, bool reinstall = false)
-    {
-        var result = ExternalCommand.RunPowerShell(AppxRegistrationScript(manifest, reinstall), 180);
-        if (result.ExitCode != 0)
-            throw new IOException($"Add-AppxPackage failed (exit {result.ExitCode}, 0x{result.ExitCode:X8}): {result.StdErr.Trim()} {result.StdOut.Trim()}");
-    }
+    private static void RegisterAppx(string manifest, bool reinstall = false) =>
+        NativeWamDeployment.Register(manifest, reinstall);
 
     private static void DeleteRegistryKey(string path, RepairLog log)
     {
@@ -369,18 +350,6 @@ internal static class NewOutlookProbe
         return Version.TryParse(value, out version) && version > Zero;
     }
 
-    private static (string State, string Version, string Status) ParsePackage(ExternalCommand.Result result)
-    {
-        if (result.ExitCode != 0) return ("UNKNOWN", "UNKNOWN", "UNKNOWN");
-        var lines = result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (lines.Length != 1) return ("UNKNOWN", "UNKNOWN", "UNKNOWN");
-        if (lines[0] == "NOT_REGISTERED") return ("NOT_REGISTERED", "UNKNOWN", "UNKNOWN");
-        var fields = lines[0].Split('|');
-        if (fields.Length != 3 || fields[0] != "PRESENT") return ("UNKNOWN", "UNKNOWN", "UNKNOWN");
-        return ("PRESENT", ValidVersion(fields[1], out var version) ? version!.ToString() : "UNKNOWN",
-            fields[2] is "OK" or "ATTENTION" ? fields[2] : "UNKNOWN");
-    }
-
     private static (string State, string Version) ReadRuntime()
     {
         Version? best = null;
@@ -415,31 +384,15 @@ internal static class NewOutlookProbe
 
     internal static string Capture()
     {
-        var (state, version, status) = ("UNKNOWN", "UNKNOWN", "UNKNOWN");
-        try
-        {
-            const string script = "$ErrorActionPreference='Stop';" +
-                "$p=Get-AppxPackage -Name Microsoft.OutlookForWindows -PackageTypeFilter Main -ErrorAction Stop | " +
-                "Sort-Object Version -Descending | Select-Object -First 1;" +
-                "if(-not $p){'NOT_REGISTERED'}else{" +
-                "$s=if($null -eq $p.Status){'UNKNOWN'}elseif([string]$p.Status -eq 'Ok'){'OK'}else{'ATTENTION'};" +
-                "'PRESENT|'+[string]$p.Version+'|'+$s}";
-            (state, version, status) = ParsePackage(ExternalCommand.RunPowerShell(script, 12));
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { }
-
+        var package = NativeAppxProbe.Capture("outlook", 12);
         var runtime = ReadRuntime();
-        return $"NewOutlook: {state}\nNewOutlookVersion: {version}\nNewOutlookPackageStatus: {status}\n" +
-            $"WebView2Runtime: {runtime.State}\nWebView2Version: {runtime.Version}";
+        return $"NewOutlook: {package.State}\nNewOutlookVersion: {package.Version}\nNewOutlookPackageStatus: {package.Status}\n" +
+            $"WebView2Runtime: {runtime.State}\nWebView2Version: {runtime.Version}" +
+            (package.State == "UNKNOWN" ? "\nNewOutlookQuery: " + package.Detail : "");
     }
 
     internal static bool SelfTest() =>
-        ParsePackage(new ExternalCommand.Result(0, "PRESENT|1.2026.101.100|OK\r\n", "")) ==
-            ("PRESENT", "1.2026.101.100", "OK") &&
-        ParsePackage(new ExternalCommand.Result(0, "NOT_REGISTERED\r\n", "")).State == "NOT_REGISTERED" &&
-        ParsePackage(new ExternalCommand.Result(1, "NOT_REGISTERED", "denied")).State == "UNKNOWN" &&
-        ParsePackage(new ExternalCommand.Result(0, "PRESENT|not-a-version|ATTENTION", "")).Version == "UNKNOWN" &&
-        ParsePackage(new ExternalCommand.Result(0, "PRESENT|1.0.0.0|OK\nunexpected", "")).State == "UNKNOWN" &&
+        NativeAppxProbe.SelfTest() &&
         !ValidVersion("0.0.0.0", out _) &&
         ValidVersion("142.0.3595.1", out _);
 }

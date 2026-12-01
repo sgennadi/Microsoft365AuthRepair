@@ -4,7 +4,7 @@ Technical information for **Microsoft 365 Auth Repair**. The [README](../README.
 
 ## Build from source
 
-The application uses .NET 10 and Windows Forms. Initialize the pinned shared modules and publish a self-contained binary:
+The application uses .NET 10 and Windows Forms with Windows SDK 19041 and a declared OS platform floor of 17763. The ordinary EXE Check/Repair paths use native Windows APIs; PowerShell is optional for advanced fallback operations and still used by build scripts. Initialize the pinned shared modules and publish a self-contained binary:
 
 ```powershell
 .\scripts\setup-modules.ps1
@@ -16,7 +16,7 @@ Shared modules are maintained in their canonical repositories, not forked here. 
 
 ## CI and release verification
 
-The Windows workflow builds self-contained x64 and ARM64 executables, runs Windows x64 GUI/policy self-tests, parses the protected PowerShell fallback without executing it, rejects invalid background-worker arguments and checks both ZIP contents and SHA-256 hashes before publishing a Stable release.
+The Windows workflow builds self-contained x64 and ARM64 executables, runs Windows x64 GUI/policy self-tests, parses the protected PowerShell fallback without executing it, rejects invalid background-worker arguments guards direct runtime PowerShell call sites, exercises bounded read-only native event log, scheduler, AppX and WAM capability probes, and checks both ZIP contents and SHA-256 hashes before publishing a Stable release.
 
 For a read-only GUI/policy smoke test on Windows:
 
@@ -47,4 +47,4 @@ An approved report creates a **public GitHub Issue**. No raw WMI/Graph responses
 - Optional Microsoft Graph Correlation ID lookup is read-only, using Device Code or a separate approved audit-only certificate application with `AuditLog.Read.All`. No ROPC and no reuse of more privileged apps.
 - Office/Visio/Project Volume licensing tools distinguish installed products from licensing WMI templates, avoid unrelated products and require explicit review for key removal or replacement.
 
-For user-visible changes consult [Stable release notes](releases/v1.0.3.md) and the [changelog](../CHANGELOG.md).
+For user-visible changes consult [Stable release notes](releases/v1.0.7.md), [Native First architecture](NATIVE-FIRST.md) and the [changelog](../CHANGELOG.md).

@@ -54,6 +54,12 @@ internal sealed class DiagnosticsCenter : Form
         Text = UpdateUiText.T("Repair history", "История восстановления", "היסטוריית תיקונים"),
         Margin = new Padding(0, 7, 8, 5)
     };
+    private readonly LinkLabel subscriptionCheck = new()
+    {
+        AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
+        Text = UpdateUiText.T("Subscription check (PowerShell)", "Проверка подписки (PowerShell)", "בדיקת מנוי (PowerShell)"),
+        Margin = new Padding(0, 7, 8, 5)
+    };
     private readonly Button close = UiTheme.CreateActionButton(
         UpdateUiText.T("Close", "Закрыть", "סגור"));
     private bool collecting;
@@ -133,6 +139,14 @@ internal sealed class DiagnosticsCenter : Form
         links.Controls.Add(windowsEvents);
         links.Controls.Add(wamServices);
         links.Controls.Add(networkDiagnostics);
+        links.Controls.Add(subscriptionCheck);
+        subscriptionCheck.Enabled = !Identity.IsElevated();
+        subscriptionCheck.LinkClicked += (_, _) =>
+        {
+            if (collecting || !subscriptionCheck.Enabled) return;
+            using var viewer = new OfficeSubscriptionCheckForm();
+            viewer.ShowDialog(this);
+        };
         networkDiagnostics.LinkClicked += (_, _) =>
         {
             if (collecting) return;
@@ -226,6 +240,7 @@ internal sealed class DiagnosticsCenter : Form
         repairHistory.Parent == open.Parent && !string.IsNullOrWhiteSpace(repairHistory.Text) &&
         wamServices.Parent == open.Parent && !string.IsNullOrWhiteSpace(wamServices.Text) &&
         networkDiagnostics.Parent == open.Parent && !string.IsNullOrWhiteSpace(networkDiagnostics.Text) &&
+        subscriptionCheck.Parent == open.Parent && !string.IsNullOrWhiteSpace(subscriptionCheck.Text) &&
         !string.IsNullOrWhiteSpace(windowsEvents.Text) &&
         !string.IsNullOrWhiteSpace(open.Text) &&
         !string.IsNullOrWhiteSpace(repairLogs.Text);

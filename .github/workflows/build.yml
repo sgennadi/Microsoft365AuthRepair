@@ -81,6 +81,33 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Guard explicit runtime PowerShell entry points
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # App sources only; build scripts and the separately selected
+          # embedded fallback are not default executable repair paths.
+          $root = 'src/Microsoft365AuthRepair'
+          $allowed = @{
+            'OutlookTools.cs' = 1
+            'OfficeActivationHealth.cs' = 1
+            'NativeTaskScheduler.cs' = 1
+            'NativeTaskInventory.cs' = 1
+          }
+          $seen = @{}
+          foreach ($file in (Get-ChildItem $root -Recurse -Filter '*.cs' | Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })) {
+            $source = Get-Content -LiteralPath $file.FullName -Raw
+            $calls = [regex]::Matches($source, 'ExternalCommand\s*\.\s*(?:RunPowerShell|PowerShellPath)\s*\(').Count
+            if ($calls -eq 0) { continue }
+            if (-not $allowed.ContainsKey($file.Name) -or $allowed[$file.Name] -ne $calls -or $seen.ContainsKey($file.Name)) {
+              throw "Unexpected direct runtime PowerShell call site: $($file.Name) ($calls)"
+            }
+            $seen[$file.Name] = $calls
+          }
+          if ($seen.Count -ne $allowed.Count) {
+            throw 'Runtime PowerShell call-site allowlist changed; review the explicit optional paths.'
+          }
+          Write-Host 'Direct runtime PowerShell call-site allowlist verified; optional fallbacks only.'
       - name: Build self-contained x64 and ARM64 executables
         shell: pwsh
         run: |
@@ -163,24 +190,149 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
-          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall')) {
+          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall', '--read-only-event-log Application 24', '--read-only-event-log Microsoft-Windows-AAD/Operational 25', '--native-task-register INVALID INVALID reregister EXE 0', '--native-task-register S-1-5-21-1-2-3-4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa full PowerShell 0', '--native-task-delete-own INVALID INVALID reregister', '--native-task-inventory INVALID', '--read-only-appx INVALID', '--native-wam-deployment INVALID INVALID', '--native-wam-deployment register INVALID', '--native-wam-deployment deep INVALID')) {
             $test = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait
             if ($test.ExitCode -ne 2) {
               throw "Background worker accepted invalid input: $arguments ($($test.ExitCode))"
             }
           }
           Write-Host 'Invalid worker requests were rejected without running any repair.'
+      - name: Smoke-test read-only native event log worker
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP ("auth-event-" + [guid]::NewGuid().ToString("N") + ".txt")
+          try {
+            $p = Start-Process -FilePath $exe -ArgumentList '--read-only-event-log Microsoft-Windows-AAD/Operational 24' -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(25000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Native event-log worker exceeded CI deadline.'
+            }
+            if ($p.ExitCode -ne 0) { throw 'Native event-log worker did not return a classified result.' }
+            $lines = @(Get-Content -LiteralPath $out)
+            if ($lines.Count -lt 1 -or $lines.Count -gt 21 -or
+                $lines[-1] -notmatch '^STATUS\|(OK|EMPTY|DISABLED|MISSING|ACCESS_DENIED|UNAVAILABLE|TIMEOUT)\|([0-9]|1[0-9]|20)\|[01]$') {
+              throw 'Invalid native event-log status protocol.'
+            }
+            foreach ($line in ($lines | Select-Object -SkipLast 1)) {
+              if ($line.Length -gt 220 -or $line -notmatch '^EVENT\|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}\+00:00\|\d{1,5}\|[123]\|(PROCESS_USER|SYSTEM|UNATTRIBUTED)\|(-|(?:AADSTS\d{5,6}|0X[0-9A-F]{8})(?:,(?:AADSTS\d{5,6}|0X[0-9A-F]{8})){0,2})$') {
+                throw 'Unexpected native event-log record protocol.'
+              }
+            }
+            Write-Host 'Native event-log worker returned bounded, classified output (event contents not printed).'
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+      - name: Smoke-test local native Task Scheduler connection (read-only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP ("scheduler-probe-" + [guid]::NewGuid().ToString("N") + ".txt")
+          try {
+            $p = Start-Process -FilePath $exe -ArgumentList '--read-only-task-scheduler' -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(20000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Native scheduler probe exceeded deadline.'
+            }
+            if ($p.ExitCode -ne 0 -or (Get-Content -LiteralPath $out -Raw).Trim() -cne 'SCHEDULER|CONNECTED') {
+              throw 'Native scheduler COM connection was not verified.'
+            }
+            Write-Host 'Native Task Scheduler COM connection: PASS (no tasks registered or removed).'
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+      - name: Smoke-test native task inventory (read-only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP ("scheduler-inventory-" + [guid]::NewGuid().ToString("N") + ".txt")
+          try {
+            $p = Start-Process -FilePath $exe -ArgumentList '--native-task-inventory inspect' -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(45000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Native task inventory exceeded deadline.'
+            }
+            if ($p.ExitCode -eq 2) {
+              Write-Host 'Native inventory requires elevated token; runner did not grant one.'
+            } elseif ($p.ExitCode -ne 0) {
+              $failure = (Get-Content -LiteralPath $out -Raw)
+              if ($failure -and $failure.Trim() -match '^ERROR\|(CONNECT|FOLDER|COLLECTION|ENUMERATE|RECHECK|CLEANUP|ENCODE)\|[0-9A-F]{8}$') {
+                Write-Host $failure.Trim()
+              }
+              throw "Native task inventory failed ($($p.ExitCode))."
+            } else {
+              $lines = @(Get-Content -LiteralPath $out)
+              if ($lines.Count -lt 1 -or $lines.Count -gt 513 -or
+                  $lines[-1] -notmatch '^STATUS\|\d+\|\d+\|\d+\|0\|0$') {
+                throw 'Unexpected scheduler inventory status protocol.'
+              }
+              foreach ($line in ($lines | Select-Object -SkipLast 1)) {
+                if ($line -notmatch '^TASK\|WAM_S_1_5_21_(?:[0-9]+_){3}[0-9]+_[a-f0-9]{8}\|S-1-5-21-(?:[0-9]+-){3}[0-9]+\|(Pending|Running|Completed|Expired|Attention)\|(EXE|PowerShell)\|(reregister|full|reinstall)\|-?\d+$') {
+                  throw 'Unexpected scheduler inventory record.'
+                }
+              }
+              Write-Host 'Native task inventory protocol: PASS (no task names or user IDs printed).'
+            }
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+      - name: Smoke-test native current-user AppX queries (read-only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          foreach ($kind in @('broker', 'outlook')) {
+            $out = Join-Path $env:RUNNER_TEMP ("appx-probe-" + [guid]::NewGuid().ToString("N") + ".txt")
+            try {
+              $p = Start-Process -FilePath $exe -ArgumentList "--read-only-appx $kind" -RedirectStandardOutput $out -PassThru
+              if (-not $p.WaitForExit(30000)) {
+                try { $p.Kill($true) } catch {}
+                throw 'Native AppX probe exceeded deadline.'
+              }
+              $line = (Get-Content -LiteralPath $out -Raw).Trim()
+              if ($p.ExitCode -ne 0 -or $line -notmatch '^PACKAGE\|(PRESENT\|\d{1,5}\.\d{1,5}\.\d{1,5}\.\d{1,5}\|(OK|ATTENTION)\|00000000|NOT_REGISTERED\|UNKNOWN\|UNKNOWN\|00000000|UNKNOWN\|UNKNOWN\|UNKNOWN\|[0-9A-F]{8})$') {
+                throw "Invalid native AppX worker protocol ($kind)."
+              }
+              Write-Host "$kind : $line"
+              if ($line.StartsWith('PACKAGE|UNKNOWN|')) {
+                throw "Native AppX query not verified ($kind); inspect classified HRESULT."
+              }
+            }
+            finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+          }
+      - name: Smoke-test native WAM deployment capability (read-only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $out = Join-Path $env:RUNNER_TEMP ("wam-capability-" + [guid]::NewGuid().ToString("N") + ".txt")
+          try {
+            # API discovery only; never register a package or clear caches in CI.
+            $p = Start-Process -FilePath $exe -ArgumentList "--native-wam-deployment probe $sid" -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(30000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Native WAM capability probe exceeded deadline.'
+            }
+            $line = (Get-Content -LiteralPath $out -Raw).Trim()
+            if ($p.ExitCode -ne 0 -or $line -cne 'WAM|READY|CAPABILITY|00000000') {
+              if ($line -match '^WAM\|NOT_VERIFIED\|(CONTEXT|MANIFEST|CAPABILITY|QUERY|REGISTER|VERIFY)\|[0-9A-F]{8}$') { Write-Host $line }
+              throw 'Native WAM API capability not verified.'
+            }
+            Write-Host 'Native WAM deployment API available: PASS (no registration attempted).'
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Microsoft365AuthRepair-v1.0.6-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.7-x64-arm64
           path: artifacts/*
           if-no-files-found: error
           retention-days: 14
 
 
   publish-stable:
-    name: Publish immutable Stable v1.0.6 release
+    name: Publish immutable Stable v1.0.7 release
     needs: windows-publish
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
@@ -194,7 +346,7 @@ jobs:
       - name: Fetch verified x64 and ARM64 packages
         uses: actions/download-artifact@v4
         with:
-          name: Microsoft365AuthRepair-v1.0.6-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.7-x64-arm64
           path: release-assets
       - name: Validate stable version, archive contents and both SHA-256 packages
         shell: pwsh
@@ -202,8 +354,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
           $version = [string]$project.Project.PropertyGroup.Version
-          if ($version -cne '1.0.6') {
-            throw "Stable v1.0.6 required, got: $version"
+          if ($version -cne '1.0.7') {
+            throw "Stable v1.0.7 required, got: $version"
           }
           $repairVersion = Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw
           if (-not $repairVersion.Contains('internal const string Version = "' + $version + '";')) {
@@ -229,7 +381,7 @@ jobs:
             finally { $archive.Dispose() }
           }
           Write-Host "Stable package verification passed: $version"
-      - name: Publish immutable Stable v1.0.6 GitHub release
+      - name: Publish immutable Stable v1.0.7 GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -237,7 +389,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj | head -1)"
-          test "$version" = "1.0.6"
+          test "$version" = "1.0.7"
           tag="v$version"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag already exists; refusing to overwrite an immutable stable release."
@@ -249,5 +401,5 @@ jobs:
             release-assets/SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
             --title "Microsoft 365 Auth Repair $version (Stable)" \
-            --notes-file docs/releases/v1.0.6.md \
+            --notes-file docs/releases/v1.0.7.md \
             --latest
