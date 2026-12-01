@@ -20,6 +20,9 @@ internal static class SignInKnowledgeBase
     private const string Connectivity = "https://learn.microsoft.com/en-us/microsoft-365/enterprise/assessing-network-connectivity";
     private const string TpmTroubleshooting = "https://learn.microsoft.com/en-us/troubleshoot/windows-client/windows-security/bitlocker-and-tpm-other-known-issues";
 
+    private const string NewOutlook = "https://learn.microsoft.com/en-us/microsoft-365-apps/outlook/get-started/deployment-new-outlook";
+    private const string NewOutlookAccess = "https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/outlook-on-the-web/enable-disable-employee-access-new-outlook";
+
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
 
     internal static IReadOnlyList<SignInHelpArticle> All() =>
@@ -256,9 +259,9 @@ internal static class SignInKnowledgeBase
             T("Microsoft sign-in shows tag 4o6fs, decimal code 2147942405 or 0x80070005.",
               "В окне входа Microsoft появляется метка 4o6fs, код 2147942405 или 0x80070005.",
               "חלון הכניסה מציג תג 4o6fs או קוד 2147942405."),
-            T("If the same account works in the browser but not the desktop Office application, examine the affected Windows profile, WAM/BrokerPlugin and device state first. Run Check & Diagnose as that Windows user and inspect WAM, PRT and device join. For a work account, correlate the error timestamp and correlation ID in Entra sign-in logs.",
-              "Если вход через браузер работает, а в настольном Office нет, сначала исследуйте профиль Windows, WAM/BrokerPlugin, PRT и регистрацию устройства в сеансе этого пользователя. Для рабочей учётной записи сопоставьте время и Correlation ID с Entra Sign-in Logs.",
-              "אם הכניסה בדפדפן עובדת אך Office במחשב נכשל, בדוק תחילה את פרופיל Windows, WAM, PRT ו-Entra. בחשבון עבודה בדוק זמן ומזהה אירוע ביומני Entra."),
+            T("If the same account works in the browser but not the desktop Office application, examine the affected Windows profile, WAM/BrokerPlugin and device state first. Run Check & Diagnose as that Windows user and inspect WAM, PRT and device join. For New Outlook, select the dedicated New Outlook scenario instead of repeating an Office reset. For a work account, correlate the error timestamp and correlation ID in Entra sign-in logs.",
+              "Если вход через браузер работает, а в настольном Office нет, сначала исследуйте профиль Windows, WAM/BrokerPlugin, PRT и регистрацию устройства в сеансе этого пользователя. Для New Outlook выберите отдельный сценарий вместо повторного сброса Office. Для рабочей учётной записи сопоставьте время и Correlation ID с Entra Sign-in Logs.",
+              "אם הכניסה בדפדפן עובדת אך Office במחשב נכשל, בדוק תחילה את פרופיל Windows, WAM, PRT ו-Entra. עבור New Outlook בחר את התרחיש הייעודי במקום איפוס נוסף של Office. בחשבון עבודה בדוק זמן ומזהה אירוע ביומני Entra."),
             T("E_ACCESSDENIED identifies an access refusal, but not the denied object, profile permission, WAM broker, device registration, or tenant policy. None is proven by this code alone.",
               "E_ACCESSDENIED указывает на отказ в доступе, но не определяет конкретный ресурс, профиль, WAM, регистрацию устройства или политику. Это нужно проверить отдельно.",
               "E_ACCESSDENIED אינו מזהה את המשאב שנחסם או את הסיבה לכך."),
@@ -267,6 +270,42 @@ internal static class SignInKnowledgeBase
               "בדוק תחילה WAM/PRT ויומני כניסה. אין לנקות TPM או למחוק מטמוני Office רק בשל הקוד."),
             "Microsoft Learn — Microsoft 365 desktop sign-in troubleshooting",
             Wam),
+        new("new-outlook",
+            T("New Outlook — sign-in still fails after WAM repair",
+              "New Outlook — вход не работает после восстановления WAM",
+              "New Outlook — הכניסה נכשלת אחרי תיקון WAM"),
+            T("Outlook (new) fails to add an account or sign in, even after WAM re-registration or an Office identity reset.",
+              "Outlook (new) не добавляет учётную запись или не выполняет вход даже после Re-register WAM или сброса Office.",
+              "Outlook (new) אינו מתחבר לחשבון גם לאחר רישום WAM מחדש או איפוס Office."),
+            T("Test the same mailbox in Outlook on the web (work: outlook.office.com; personal: outlook.live.com). In the affected Windows session, run Get-AppxPackage -Name Microsoft.OutlookForWindows and check the installed Edge WebView2 Runtime version. If only New Outlook fails, investigate its own app state.",
+              "Проверьте тот же ящик через веб-версию (рабочий: outlook.office.com; личный: outlook.live.com). В сеансе пользователя выполните Get-AppxPackage -Name Microsoft.OutlookForWindows и проверьте версию Edge WebView2 Runtime. Если ошибка только в New Outlook, исследуйте состояние самого приложения.",
+              "בדוק את אותה תיבת הדואר בדפדפן (עבודה: outlook.office.com; אישי: outlook.live.com). הפעל Get-AppxPackage -Name Microsoft.OutlookForWindows אצל המשתמש ובדוק את גרסת Edge WebView2 Runtime."),
+            T("New Outlook is a separate MSIX app with a WebView2 dependency. Healthy WAM does not prove that the app, mailbox access, network or authentication policy is working.",
+              "New Outlook — отдельное приложение MSIX с зависимостью от WebView2. Исправный WAM не доказывает, что приложение, доступ к ящику, сеть и политики входа исправны.",
+              "New Outlook הוא יישום MSIX נפרד התלוי ב-WebView2. WAM תקין אינו מוכיח שהיישום או הגישה לתיבה תקינים."),
+            T("Update New Outlook and WebView2. Close Outlook and use Windows Settings > Apps > Installed apps > Outlook (new) > Advanced options > Repair. If still failing, consider the app-specific Reset only after confirming that local app data can be lost and the user can sign in again. Do not repeat the global Office reset or clear TPM.",
+              "Обновите New Outlook и WebView2. Закройте Outlook и откройте Settings > Apps > Installed apps > Outlook (new) > Advanced options > Repair. Если не помогло, используйте отдельный Reset приложения только с согласия на потерю локальных данных и повторный вход. Не повторяйте глобальный сброс Office и не очищайте TPM.",
+              "עדכן New Outlook ו-WebView2. סגור את Outlook ובחר Repair בהגדרות היישום ב-Windows. אם לא עזר, שקול Reset ליישום בלבד לאחר אישור אובדן נתונים מקומיים ויכולת להתחבר מחדש. אין לנקות TPM."),
+            "Microsoft Learn — New Outlook deployment and requirements",
+            NewOutlook),
+        new("new-outlook-access",
+            T("New Outlook — work mailbox access and policies",
+              "New Outlook — доступ к рабочему ящику и политики",
+              "New Outlook — גישה לתיבת עבודה ומדיניות"),
+            T("A work or school mailbox works in the browser but not in New Outlook, or access is refused in both.",
+              "Рабочий или учебный ящик доступен в браузере, но не в New Outlook, либо доступ запрещён в обоих.",
+              "תיבת עבודה או לימודים נגישה בדפדפן אך לא ב-New Outlook, או שהגישה נדחית בשניהם."),
+            T("An authorized Exchange Online administrator should read OWAEnabled, OneWinNativeOutlookEnabled and the assigned OWA mailbox policy; review that policy's OneWinNativeOutlookEnabled, account licensing, service health and Entra sign-in logs for the exact failure time.",
+              "Уполномоченный администратор Exchange Online должен проверить OWAEnabled, OneWinNativeOutlookEnabled и назначенную OWA mailbox policy, включая её OneWinNativeOutlookEnabled, лицензию, Service health и Entra Sign-in Logs за время ошибки.",
+              "מנהל Exchange Online מורשה יבדוק OWAEnabled, OneWinNativeOutlookEnabled, מדיניות OWA של התיבה, רישוי, מצב השירות ויומני Entra בזמן התקלה."),
+            T("Mailbox or policy restrictions, Conditional Access, licensing and service problems are distinct from local WAM corruption. A generic access-denied code cannot distinguish them.",
+              "Ограничения ящика, политики, Conditional Access, лицензирование и сбои сервиса отличаются от повреждения WAM. Общий код отказа не различает эти причины.",
+              "הגבלות תיבה, Conditional Access, רישוי ותקלות שירות שונות מתקלה מקומית ב-WAM."),
+            T("Use read-only checks first; do not change mailbox access or Conditional Access policies automatically. If the mailbox also fails in the browser, investigate the server/account before resetting the local app.",
+              "Начните с проверок без изменений; не изменяйте автоматически доступ к ящику или Conditional Access. Если браузер тоже не работает, сначала исследуйте сервер и учётную запись.",
+              "התחל בבדיקות לקריאה בלבד. אין לשנות אוטומטית גישה לתיבה או Conditional Access. אם הדפדפן נכשל, בדוק תחילה את החשבון והשירות."),
+            "Microsoft Learn — control New Outlook mailbox access",
+            NewOutlookAccess),
         new("general",
             T("Sign-in still fails with healthy local signals", "Вход не работает при нормальных локальных проверках", "התחברות נכשלת למרות בדיקות מקומיות תקינות"),
             T("WAM and local Entra signals appear normal, but an Office/Teams/OneDrive login is still failing.",
@@ -364,6 +403,9 @@ internal static class SignInKnowledgeBase
             ByCode("80090031")?.Key == "tpm-lockout" &&
             ByCode("80090034")?.Key == "device-key" &&
             ByCode("80070005")?.Key == "access-denied" &&
+            Get("new-outlook").Check.Contains("Microsoft.OutlookForWindows", StringComparison.Ordinal) &&
+            Get("new-outlook").Check.Contains("WebView2", StringComparison.Ordinal) &&
+            Get("new-outlook-access").Check.Contains("OneWinNativeOutlookEnabled", StringComparison.Ordinal) &&
             ByCode("0x80090016") == null &&
             Recommend(sample, true).Key == "work-wam" &&
             Recommend(failedDevice, true).Key == "device-trust" &&
