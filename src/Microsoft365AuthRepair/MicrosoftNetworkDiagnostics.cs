@@ -63,6 +63,13 @@ internal static class MicrosoftNetworkProbe
         "login.microsoftonline.com", "device.login.microsoftonline.com",
         "enterpriseregistration.windows.net", "outlook.office.com"
     ];
+    // Separate OneDrive commercial/personal transport sample. No tenant
+    // hostnames or URLs from account configuration are used.
+    internal static readonly string[] OneDriveHosts =
+    [
+        "onedrive.live.com", "storage.live.com", "admin.onedrive.com",
+        "oneclient.sfx.ms"
+    ];
     internal const int RequestSeconds = 8;
     internal const int DnsSeconds = 5;
     internal const int TimeQuerySeconds = 7;
@@ -100,7 +107,7 @@ internal static class MicrosoftNetworkProbe
 
     internal static Uri FixedUri(string host)
     {
-        if (!Hosts.Contains(host, StringComparer.Ordinal))
+        if (!Hosts.Contains(host, StringComparer.Ordinal) && !OneDriveHosts.Contains(host, StringComparer.Ordinal))
             throw new ArgumentException("Only fixed Microsoft 365 destinations are permitted.");
         return new Uri("https://" + host + "/", UriKind.Absolute);
     }
@@ -158,6 +165,9 @@ internal static class MicrosoftNetworkProbe
 
     internal static Task<NetworkEndpointResult> CheckLoginAsync(CancellationToken cancellationToken = default) =>
         CheckAsync(Hosts[0], cancellationToken);
+
+    internal static Task<NetworkEndpointResult[]> CheckOneDriveAsync(CancellationToken cancellationToken = default) =>
+        Task.WhenAll(OneDriveHosts.Select(host => CheckAsync(host, cancellationToken)));
 
     private static string ProxyFlag(object? value) => value switch
     {
@@ -251,6 +261,8 @@ internal static class MicrosoftNetworkProbe
             new("NO", "YES", "NO", "NOT_SET", "QUERY_SUCCEEDED"));
         return rejected && Hosts.Length == 4 && Hosts.Distinct(StringComparer.Ordinal).Count() == Hosts.Length &&
             Hosts.All(host => FixedUri(host).Scheme == "https" && FixedUri(host).Host == host) &&
+            OneDriveHosts.Length == 4 && OneDriveHosts.Distinct(StringComparer.Ordinal).Count() == 4 &&
+            OneDriveHosts.All(host => FixedUri(host).Scheme == "https" && FixedUri(host).Host == host) &&
             ClassifyStatus(200) == "HTTPS_RESPONSE" && ClassifyStatus(302) == "HTTPS_RESPONSE" &&
             ClassifyStatus(401) == "HTTPS_RESPONSE" && ClassifyStatus(404) == "HTTPS_RESPONSE" &&
             ClassifyStatus(405) == "HTTPS_RESPONSE" && ClassifyStatus(403) == "HTTP_REVIEW" &&

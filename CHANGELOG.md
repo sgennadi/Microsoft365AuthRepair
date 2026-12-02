@@ -1,3 +1,9 @@
+## 1.0.10 — Development candidate (not published)
+
+1. OneDrive diagnostic continuity: ambiguous/unverified installations block mutations but do not prevent separate account and network checks.
+2. Categorized OneDrive installation scope and local account-slot hints; fixed credential-free OneDrive HTTPS transport sample and official reinstall guidance.
+3. Recent AAD event 1098 query filters by the process SID before the existing record cap. System/unattributed events are excluded, no successful authentication is implied.
+
 ## 1.0.9 — Stable (2026-12-02)
 
 1. OneDrive Repair displays progress stages, concise recommendations and clear action outcomes; Copy diagnostics exports only the categorical report.

@@ -52,6 +52,17 @@ internal static class WindowsEventLogProbe
             "TimeCreated[timediff(@SystemTime) <= " + milliseconds + "]]]";
     }
 
+    // Filter before the record cap, not after it: another account's busy
+    // AAD log should not starve the affected user's recent sample. Only the
+    // canonical SID read from the worker token can enter this predicate.
+    internal static string BuildRecentUserQuery(string own)
+    {
+        if (own.Length > 184 || new SecurityIdentifier(own).Value != own)
+            throw new ArgumentException("Invalid process SID.");
+        var query = BuildQuery(Channels[0], 0);
+        return query[..^2] + " and Security[@UserID='" + own + "']]]";
+    }
+
     private static string ScopeOf(string? sid, string own) =>
         sid is null ? "UNATTRIBUTED" :
         sid == own ? "PROCESS_USER" :
@@ -111,7 +122,8 @@ internal static class WindowsEventLogProbe
             using var identity = WindowsIdentity.GetCurrent();
             var own = identity.User?.Value;
             if (string.IsNullOrWhiteSpace(own)) return Unavailable(channel);
-            var query = new EventLogQuery(channel, PathType.LogName, BuildQuery(channel, hours))
+            var query = new EventLogQuery(channel, PathType.LogName,
+                hours == 0 ? BuildRecentUserQuery(own) : BuildQuery(channel, hours))
             {
                 ReverseDirection = true,
                 TolerateQueryErrors = false
@@ -129,7 +141,7 @@ internal static class WindowsEventLogProbe
                 if (record.TimeCreated is not DateTime created ||
                     record.Level is not byte level || level is < 1 or > 3 ||
                     record.Id is < 0 or > 65535)
-                    continue;
+                { skipped++; continue; }
                 // Only render messages after account-scope filtering. The
                 // rendered text never leaves the worker or enters its logs.
                 string codes = "-";
@@ -279,7 +291,13 @@ internal static class WindowsEventLogProbe
         bool rejected = false;
         try { _ = BuildQuery("Application';invalid", 24); }
         catch (ArgumentException) { rejected = true; }
-        return rejected && Channels.Length == 4 && MaxEvents == 20 && TimeoutSeconds == 15 &&
+        bool sidRejected = false;
+        try { _ = BuildRecentUserQuery("S-1-5-21-1' or 1=1"); }
+        catch (ArgumentException) { sidRejected = true; }
+        return rejected && sidRejected &&
+            BuildRecentUserQuery("S-1-5-21-1-2-3-1001") ==
+                "*[System[EventID=1098 and (Level=1 or Level=2 or Level=3) and TimeCreated[timediff(@SystemTime) <= 900000] and Security[@UserID='S-1-5-21-1-2-3-1001']]]" &&
+            Channels.Length == 4 && MaxEvents == 20 && TimeoutSeconds == 15 &&
             ok.State == "OK" && ok.Events.Count == 1 && ok.SkippedOtherUsers == 1 &&
             Format([ok]).Contains("Event 1098", StringComparison.Ordinal) &&
             Parse(log, "STATUS|EMPTY|0|0").State == "EMPTY" &&

@@ -49,12 +49,13 @@ internal sealed record WamTokenSample(string LogState, bool Capped,
     }
 
     internal string Format() =>
-        "WAM token events (AAD 1098, current user, 15 min): " + State + Environment.NewLine +
+        "WAM token events (AAD 1098, explicit current-user SID, 15 min): " + State + Environment.NewLine +
         "AAD log: " + LogState + "; capped=" + (Capped ? "YES" : "NO") +
         "; excluded=" + Skipped + "; unclassified=" + Unclassified + Environment.NewLine +
         (Limited ? "Coverage: LIMITED_OR_UNVERIFIED (counts are observed records only)" : "Coverage: BOUNDED_SAMPLE") +
         Environment.NewLine + "Observed 0xCAA100D8: " + MismatchCount + "; paired 0xCAA5011E: " + PairCount +
-        "; 0xCAA5011E without mismatch: " + WrapperOnlyCount;
+        "; 0xCAA5011E without mismatch: " + WrapperOnlyCount + Environment.NewLine +
+        "Only explicitly user-attributed events are sampled; system/unattributed events are not assessed.";
 
     internal static string Compare(WamTokenSample before, WamTokenSample after, DateTimeOffset started)
     {

@@ -18,6 +18,10 @@ internal sealed record OneDriveSnapshot(string Installation, string Version, str
     string PreSignInNetwork, string AutoSignIn, string PreSignInConfig, string Broker, string Cloud, string Network)
 {
     internal WamAccountEvidence Account { get; init; } = WamAccountEvidence.Unknown;
+    internal string InstallScope { get; init; } = "UNKNOWN";
+    internal string AccountHints { get; init; } = "UNVERIFIED";
+    internal NetworkEndpointResult[] SyncEndpoints { get; init; } = [];
+    internal bool InstallationVerified => Installation is "DETECTED" or "MULTIPLE_SUPPORTED_PATHS";
 }
 
 internal static class OneDriveRepairService
@@ -26,6 +30,7 @@ internal static class OneDriveRepairService
     internal const string CacheUrl = "https://support.microsoft.com/en-us/onedrive/clear-onedrive-cached-credentials";
     internal const string ErrorUrl = "https://learn.microsoft.com/en-us/troubleshoot/sharepoint/sync/sign-into-onedrive-error-0x8004dec5";
     internal const string ConfigName = "PreSignInSettingsConfig.json";
+    internal const string ReinstallUrl = "https://support.microsoft.com/en-us/onedrive/reinstall-onedrive";
     private const string Policies = @"SOFTWARE\Policies\Microsoft\OneDrive";
 
     internal static bool ContextAllowed(bool elevated, string context) =>
@@ -281,26 +286,92 @@ internal static class OneDriveRepairService
     private static string SyncBlocked() => Policy(RegistryHive.LocalMachine,
         @"SOFTWARE\Policies\Microsoft\Windows\OneDrive", "DisableFileSyncNGSC");
 
+    // Keep non-mutating diagnostics available even when selecting an
+    // executable is unsafe. RequireExecutable remains the mutation guard.
+    internal static string InstallationState(string[] candidates, string[] active)
+    {
+        try
+        {
+            return SelectExecutable(candidates, active) is null ? "NOT_DETECTED" :
+                candidates.Length > 1 ? "MULTIPLE_SUPPORTED_PATHS" : "DETECTED";
+        }
+        catch (IOException) { return "AMBIGUOUS"; }
+    }
+
+    private static (string State, string Version, string Running, string Scope) LocalInstallation()
+    {
+        try
+        {
+            var candidates = Candidates();
+            var active = ActivePaths();
+            var state = InstallationState(candidates, active);
+            var running = active.Length == 0 ? "STOPPED" : "RUNNING";
+            if (state is "AMBIGUOUS" or "NOT_DETECTED")
+                return (state, "UNKNOWN", running, "UNKNOWN");
+            var exe = SelectExecutable(candidates, active)!;
+            var version = "UNKNOWN";
+            try
+            {
+                var v = FileVersionInfo.GetVersionInfo(exe);
+                version = new Version(v.FileMajorPart, v.FileMinorPart, v.FileBuildPart, v.FilePrivatePart).ToString();
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+            var perUser = Path.Combine(LocalRoot(), "Microsoft", "OneDrive", "OneDrive.exe");
+            return (state, version, running, exe.Equals(perUser, StringComparison.OrdinalIgnoreCase)
+                ? "CURRENT_USER" : "MACHINE");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        { return ("UNVERIFIED", "UNKNOWN", "UNKNOWN", "UNKNOWN"); }
+    }
+
+    private static string ConfigState()
+    {
+        try { return SafePath(ConfigPath(), false) ? "PRESENT" : "MISSING"; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return "UNVERIFIED"; }
+    }
+
+    // Only fixed account-slot key names; never read a value, path, UPN,
+    // email, tenant ID or token. Registry layout is an implementation hint,
+    // not a supported proof that the client is signed in or configured.
+    internal static string ClassifyAccountSlots(string[] names)
+    {
+        if (names.Length > 64) return "UNVERIFIED";
+        bool personal = names.Contains("Personal", StringComparer.OrdinalIgnoreCase);
+        bool business = names.Any(name =>
+            name.StartsWith("Business", StringComparison.OrdinalIgnoreCase) &&
+            name.Length is >= 9 and <= 11 &&
+            name[8] is >= '1' and <= '9' && name[8..].All(char.IsAsciiDigit));
+        return personal && business ? "BOTH" : personal ? "PERSONAL" :
+            business ? "BUSINESS" : "NO_RECOGNIZED_SLOTS";
+    }
+
+    private static string ReadAccountSlots()
+    {
+        try
+        {
+            RequireContext();
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\OneDrive\Accounts", writable: false);
+            if (key is null) return "NO_RECOGNIZED_SLOTS";
+            if (key.SubKeyCount > 64) return "UNVERIFIED";
+            return ClassifyAccountSlots(key.GetSubKeyNames());
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return "UNVERIFIED"; }
+    }
+
     private static string PackageState(NativeAppxEvidence p) =>
         p.State == "PRESENT" ? p.Status : p.State;
 
     internal static async Task<OneDriveSnapshot> CaptureAsync()
     {
         RequireContext();
-        var candidates = Candidates();
-        var active = ActivePaths();
-        var exe = SelectExecutable(candidates, active);
-        string version = "UNKNOWN";
-        if (exe is not null)
-        {
-            var v = FileVersionInfo.GetVersionInfo(exe);
-            version = new Version(v.FileMajorPart, v.FileMinorPart, v.FileBuildPart, v.FilePrivatePart).ToString();
-        }
+        var install = LocalInstallation();
         var broker = Task.Run(() => NativeAppxProbe.Capture("broker", 12));
         var cloud = Task.Run(() => NativeAppxProbe.Capture("cloud", 12));
         var transport = MicrosoftNetworkProbe.CheckLoginAsync(default);
         var accounts = WamAccountEvidence.CaptureAsync();
-        var config = SafePath(ConfigPath(), false) ? "PRESENT" : "MISSING";
+        var syncEndpoints = MicrosoftNetworkProbe.CheckOneDriveAsync();
+        var accountHints = ReadAccountSlots();
+        var config = ConfigState();
         var sync = SyncBlocked();
         var personal = Policy(RegistryHive.CurrentUser, Policies, "DisablePersonalSync");
         var allow = TenantList("AllowTenantList");
@@ -308,11 +379,15 @@ internal static class OneDriveRepairService
         var preNetwork = Policy(RegistryHive.LocalMachine, Policies, "PreventNetworkTrafficPreUserSignIn");
         var autoSignIn = AutoSignInLabel(Policy(RegistryHive.LocalMachine, Policies, "DisableAutoConfig", bitmask: true));
         var net = await transport.ConfigureAwait(false);
-        return new(exe is null ? "NOT_DETECTED" : candidates.Length > 1 ? "MULTIPLE_SUPPORTED_PATHS" : "DETECTED",
-            version, active.Length == 0 ? "STOPPED" : "RUNNING", sync, personal, allow, block,
+        return new(install.State, install.Version, install.Running, sync, personal, allow, block,
             preNetwork, autoSignIn, config, PackageState(await broker.ConfigureAwait(false)),
             PackageState(await cloud.ConfigureAwait(false)), NetworkState(net.Outcome))
-        { Account = await accounts.ConfigureAwait(false) };
+        {
+            Account = await accounts.ConfigureAwait(false),
+            InstallScope = install.Scope,
+            AccountHints = accountHints,
+            SyncEndpoints = await syncEndpoints.ConfigureAwait(false)
+        };
     }
 
     internal static bool CanAct(string syncBlocked, bool installed) =>
@@ -559,6 +634,15 @@ internal static class OneDriveRepairService
             NetworkState("PROXY_AUTH_REQUIRED") == "PROXY_AUTH_REQUIRED" &&
             NetworkState("untrusted input") == "UNKNOWN" &&
             RejectsAmbiguousInstall() &&
+            InstallationState(["A", "B"], []) == "AMBIGUOUS" &&
+            InstallationState(["A", "B"], ["B"]) == "MULTIPLE_SUPPORTED_PATHS" &&
+            InstallationState(["A"], ["foreign"]) == "AMBIGUOUS" &&
+            InstallationState([], []) == "NOT_DETECTED" &&
+            ClassifyAccountSlots(["Personal", "Business1", "Business99"]) == "BOTH" &&
+            ClassifyAccountSlots(["Business0", "Business-1", "BusinessABC", "private@example.test"]) == "NO_RECOGNIZED_SLOTS" &&
+            ClassifyAccountSlots(["Business1"]) == "BUSINESS" &&
+            ClassifyAccountSlots(["personal"]) == "PERSONAL" &&
+            ClassifyAccountSlots(new string[65]) == "UNVERIFIED" &&
             CanAct("0", true) && CanAct("NOT_CONFIGURED", true) &&
             !CanAct("1", true) && !CanAct("UNKNOWN", true) && !CanAct("0", false) &&
             Argument(OneDriveAction.Reset) == "/reset" && Argument(OneDriveAction.Restart) == "" &&
@@ -637,6 +721,7 @@ internal sealed class OneDriveRepairForm : Form
         Link("Microsoft: Reset", OneDriveRepairService.ResetUrl);
         Link("Microsoft: Cached credentials", OneDriveRepairService.CacheUrl);
         Link("Microsoft: 0x8004DEC5", OneDriveRepairService.ErrorUrl);
+        Link(T("Microsoft: Reinstall", "Microsoft: переустановка", "Microsoft: התקנה מחדש"), OneDriveRepairService.ReinstallUrl);
         root.Controls.Add(links, 0, 5);
         root.Controls.Add(status, 0, 6);
         Controls.Add(ResponsiveLayout.Center(this, root, 1050));
@@ -721,7 +806,7 @@ internal sealed class OneDriveRepairForm : Form
         acknowledge.Visible = resetUncertain;
         acknowledge.Enabled = !value && resetUncertain;
         bool allowed = !value && GuardReady && snapshot is not null &&
-            OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.Installation != "NOT_DETECTED");
+            OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.InstallationVerified);
         restart.Enabled = allowed;
         reset.Enabled = allowed && snapshot?.Account.Events.NeedsReview != true;
         refresh.Enabled = reset.Enabled && snapshot?.PreSignInConfig == "PRESENT";
@@ -740,7 +825,13 @@ internal sealed class OneDriveRepairForm : Form
     private static string Recommendation(OneDriveSnapshot s)
     {
         if (s.Installation == "NOT_DETECTED")
-            return T("OneDrive installation not detected.", "Установка OneDrive не обнаружена.", "התקנת OneDrive לא זוהתה.");
+            return T("OneDrive not detected at supported paths. Review official installation guidance.",
+                "OneDrive не найден по поддерживаемым путям. Проверьте официальную инструкцию установки.",
+                "OneDrive לא נמצא בנתיבים הנתמכים. בדוק את מדריך ההתקנה.");
+        if (!s.InstallationVerified)
+            return T("Installation or process ownership is unverified. Select the intended client and Check; repair disabled.",
+                "Установка или владелец процесса не подтверждены. Запустите нужный клиент и нажмите Check; ремонт отключён.",
+                "ההתקנה או בעל התהליך לא אומתו. בחר לקוח ובדוק; התיקון מושבת.");
         if (!OneDriveRepairService.CanAct(s.SyncBlocked, true))
             return T("Policy blocks sync or is unverified. Review with IT.", "Синхронизация запрещена или политика не проверена. Проверьте с IT.", "סנכרון חסום או מדיניות לא אומתה.");
         if (s.Account.Events.MismatchCount > 0)
@@ -754,6 +845,10 @@ internal sealed class OneDriveRepairForm : Form
             return T("Review the identity package evidence; do not reset shared identity blindly.", "Проверьте компоненты входа; не сбрасывайте общую авторизацию вслепую.", "בדוק רכיבי זהות; אין לאפס זהות ללא אבחון.");
         if (s.Network != "HTTPS_RESPONSE")
             return T("Review Microsoft login network connectivity.", "Проверьте доступ к серверу входа Microsoft.", "בדוק תקשורת לכניסה של Microsoft.");
+        if (s.SyncEndpoints.Any(e => !e.Reachable))
+            return T("OneDrive endpoint sample needs review. Check DNS, proxy and HTTPS results; tenant access is not verified.",
+                "Проверьте сетевые соединения OneDrive: DNS, proxy и HTTPS. Доступ к tenant не подтверждён.",
+                "בדוק DNS, Proxy ו-HTTPS ל-OneDrive. גישה לדייר לא אומתה.");
         if (s.Account.Events.State == "UNVERIFIED")
             return T("WAM token-event check incomplete. Test sign-in; review the event log before another reset.",
                 "Проверка событий WAM неполная. Проверьте вход и журнал перед повторным Reset.",
@@ -774,7 +869,8 @@ internal sealed class OneDriveRepairForm : Form
             snapshot = s;
             summary.Text = Recommendation(s);
             output.Text = string.Join(Environment.NewLine, new[] {
-                "OneDrive: " + s.Installation, "Version: " + s.Version, "Current session: " + s.Running,
+                "OneDrive: " + s.Installation, "Version: " + s.Version, "Install scope: " + s.InstallScope,
+                "Current session: " + s.Running, "Account-slot hints (not verified sign-in): " + s.AccountHints,
                 "DisableFileSyncNGSC: " + s.SyncBlocked, "DisablePersonalSync: " + s.PersonalBlocked,
                 "AllowTenantList: " + s.AllowedTenants, "BlockTenantList: " + s.BlockedTenants,
                 "PreventNetworkTrafficPreUserSignIn: " + s.PreSignInNetwork,
@@ -782,6 +878,9 @@ internal sealed class OneDriveRepairForm : Form
                 "PreSignInSettingsConfig.json: " + s.PreSignInConfig,
                 "AAD BrokerPlugin: " + s.Broker, "CloudExperienceHost: " + s.Cloud,
                 "Microsoft login HTTPS: " + s.Network,
+                "OneDrive HTTPS sample (no tenant-specific URL or credentials):",
+                s.SyncEndpoints.Length == 0 ? "UNVERIFIED" :
+                    string.Join(Environment.NewLine, s.SyncEndpoints.Select(e => e.Summary())),
                 "OneDrive operation guard: " + guardState, "",
                 s.Account.Format(), "",
                 beforeAccountReview is not null && accountReviewStarted.HasValue
@@ -839,7 +938,13 @@ internal sealed class OneDriveRepairForm : Form
         form.guardState = "READY";
         form.SetBusy(false);
         if (!form.restart.Enabled || !form.reset.Enabled || !form.refresh.Enabled) return false;
-        form.snapshot = form.snapshot with { SyncBlocked = "1" };
+        form.snapshot = form.snapshot with { Installation = "AMBIGUOUS" };
+        form.SetBusy(false);
+        if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled) return false;
+        form.snapshot = form.snapshot with { Installation = "UNVERIFIED" };
+        form.SetBusy(false);
+        if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled) return false;
+        form.snapshot = form.snapshot with { Installation = "DETECTED", SyncBlocked = "1" };
         form.SetBusy(false);
         if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled) return false;
         form.snapshot = form.snapshot with { SyncBlocked = "0", PreSignInConfig = "MISSING" };
@@ -864,7 +969,7 @@ internal sealed class OneDriveRepairForm : Form
 
     private async Task Run(OneDriveAction action)
     {
-        if (busy || !GuardReady || snapshot is null || !OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.Installation != "NOT_DETECTED")) return;
+        if (busy || !GuardReady || snapshot is null || !OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.InstallationVerified)) return;
         if (action != OneDriveAction.Restart && snapshot.Account.Events.NeedsReview) return;
         string question = action switch
         {
