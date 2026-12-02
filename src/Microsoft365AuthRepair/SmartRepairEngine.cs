@@ -377,6 +377,9 @@ internal static class SmartRepairEngine
                 null, pre, true, null, e, true).SafeToOfferRepair &&
             Check(e with { ErrorCode = "AADSTS53003" }).Action == SmartRepairAction.ReviewSignInError &&
             Check(e with { ErrorCode = "80041008" }).Action == SmartRepairAction.ReviewSignInError &&
+            Check(e with { ErrorCode = "CAA100D8" }).Action == SmartRepairAction.ReviewSignInError &&
+            !Check(e with { ErrorCode = "CAA100D8" }).SafeToOfferRepair &&
+            !Check(e with { ErrorCode = "CAA5011E" }).SafeToOfferRepair &&
             !Check(e with { ErrorCode = "8004DEC5" }).SafeToOfferRepair &&
             !Check(e with { ErrorCode = "8004DE85" }).SafeToOfferRepair &&
             !Check(e, pre with { OfficeAppsRunning = true }).SafeToOfferRepair &&

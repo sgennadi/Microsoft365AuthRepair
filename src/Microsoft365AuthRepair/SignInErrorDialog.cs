@@ -28,6 +28,8 @@ internal sealed class SignInErrorDialog : Form
     private bool selectingSuggestion;
     private readonly Button cloudRepair = UiTheme.CreateActionButton(
         UpdateUiText.T("Repair CloudExperienceHost", "Восстановить CloudExperienceHost", "תקן CloudExperienceHost"));
+    private readonly Button manageAccounts = UiTheme.CreateActionButton(
+        UpdateUiText.T("Manage Windows Accounts", "Учётные записи Windows", "ניהול חשבונות Windows"));
     private readonly bool allowCloudRepair;
     private readonly OfficeLicenseSnapshot? officeInventory;
     private bool cloudBusy;
@@ -146,7 +148,18 @@ internal sealed class SignInErrorDialog : Form
         };
         actions.Controls.Add(close);
         cloudRepair.Visible = false;
+        manageAccounts.Visible = false;
         actions.Controls.Add(cloudRepair);
+        manageAccounts.Visible = false;
+        actions.Controls.Add(manageAccounts);
+        manageAccounts.Click += (_, _) =>
+        {
+            if (cloudBusy || !allowCloudRepair || Identity.IsElevated() ||
+                UserProfileHealth.CurrentContext() != "CURRENT_USER") return;
+            try { using var p = Process.Start(new ProcessStartInfo("ms-settings:emailandaccounts") { UseShellExecute = true }); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            { MessageBox.Show(this, UpdateUiText.T("Unable to open Windows Accounts.", "Не удалось открыть учётные записи Windows.", "לא ניתן לפתוח חשבונות Windows."), Text); }
+        };
         cloudRepair.Click += async (_, _) => await RepairCloudAsync(layout);
         FormClosing += (_, args) => { if (cloudBusy) args.Cancel = true; };
         layout.Controls.Add(actions, 0, 8);
@@ -243,6 +256,7 @@ internal sealed class SignInErrorDialog : Form
         linkedArticle = null;
         documentation.Visible = false;
         cloudRepair.Visible = false;
+        manageAccounts.Visible = false;
         diagnosis.Text = UpdateUiText.T(
             "Type an error code to see what it means, or search by problem name.",
             "Начните вводить код ошибки или название проблемы.",
@@ -310,6 +324,7 @@ internal sealed class SignInErrorDialog : Form
                 linkedArticle = null;
                 documentation.Visible = false;
                 cloudRepair.Visible = false;
+        manageAccounts.Visible = false;
                 diagnosis.Text = UpdateUiText.T(
                     "Matches are shown above. Continue typing or select one.",
                     "Совпадения показаны выше. Продолжайте ввод или выберите результат.",
@@ -360,6 +375,7 @@ internal sealed class SignInErrorDialog : Form
         linkedArticle = article;
         documentation.Visible = true;
         cloudRepair.Visible = allowCloudRepair && article.Key is ("personal-wam" or "wam-1001");
+        manageAccounts.Visible = allowCloudRepair && article.Key is ("wam-account-mismatch" or "wam-token-task");
         diagnosis.Text = article.Title + Environment.NewLine + Environment.NewLine +
             UpdateUiText.T("SYMPTOM", "СИМПТОМ", "תסמין") + Environment.NewLine +
             article.Symptom + Environment.NewLine + Environment.NewLine +
@@ -393,6 +409,7 @@ internal sealed class SignInErrorDialog : Form
         linkedArticle = SignInKnowledgeBase.ByCode(issue.Code);
         documentation.Visible = linkedArticle is not null;
         cloudRepair.Visible = allowCloudRepair && issue.Code == "1001";
+        manageAccounts.Visible = allowCloudRepair && issue.Code is ("CAA100D8" or "CAA5011E");
         if (linkedArticle is not null)
         {
             next.Text += Environment.NewLine + Environment.NewLine +

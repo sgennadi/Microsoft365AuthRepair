@@ -84,6 +84,28 @@ internal static class SignInKnowledgeBase
             T("Account may be missing or the account types may be mixed.", "Аккаунт может отсутствовать или типы аккаунтов перепутаны.", "ייתכן חשבון חסר או סוג חשבון שגוי."),
             T("Use the correct account and contact IT if corporate access fails. No automatic identity reset.", "Используйте правильный аккаунт и обратитесь в IT при отказе корпоративного доступа. Без автоматического сброса.", "השתמש בחשבון הנכון ופנה ל-IT; אין איפוס אוטומטי."),
             "Microsoft Learn — OneDrive account", "https://learn.microsoft.com/en-us/troubleshoot/sharepoint/sync/sign-into-onedrive-error-0x8004de85-or-0x8004de8a"),
+        new("wam-account-mismatch",
+            T("WAM account mismatch — 0xCAA100D8", "WAM — несоответствие аккаунта 0xCAA100D8", "WAM — אי התאמת חשבון 0xCAA100D8"),
+            T("Recent AAD event 1098 reports a login hint with no matching WebAccount. Desktop apps may hang at sign-in even with BrokerPlugin status OK.",
+              "В событии 1098 AAD указан login hint без соответствующего WebAccount. Вход может зависать даже при BrokerPlugin OK.",
+              "אירוע AAD 1098 מדווח על רמז כניסה ללא חשבון תואם; הכניסה עשויה להיתקע גם כשהחבילה תקינה."),
+            T("Run dsregcmd /status as the affected non-elevated user; compare recent events. Workgroup, consumer default authority and no Entra PRT alone are normal in some configurations.",
+              "Выполните dsregcmd /status под проблемным пользователем без повышения прав; сравните свежие события. Workgroup, consumers и отсутствие PRT сами по себе могут быть нормой.",
+              "בדוק dsregcmd בהקשר המשתמש והשווה אירועים. קבוצת עבודה, consumers והיעדר PRT עשויים להיות תקינים."),
+            T("The broker could not find the requested WebAccount at that moment; this does not establish which app requested it, whether the account is missing from Windows, or a universal cause.",
+              "В момент запроса брокер не нашёл WebAccount. Это не доказывает, какое приложение его запросило, отсутствует ли аккаунт в Windows или какова точная причина.",
+              "המתווך לא מצא חשבון ברגע הבקשה; אין בכך הוכחה ליישום או לסיבה המדויקת."),
+            T("Open Manage Windows Accounts. Verify the intended account and try interactive app sign-in. Review work/school registration with IT; do not automatically disconnect or enroll the device, delete identities or clear TPM.",
+              "Откройте Manage Windows Accounts. Проверьте нужный аккаунт и выполните интерактивный вход. Регистрацию устройства обсуждайте с IT; без автоматического отключения, присоединения, удаления аккаунтов и очистки TPM.",
+              "פתח ניהול חשבונות Windows, בדוק חשבון והתחבר ביישום. אין לנתק או לרשום מכשיר או למחוק זהות אוטומטית."),
+            "Microsoft Learn — dsregcmd user state", EntraDevices),
+        new("wam-token-task",
+            T("WAM token task exception — 0xCAA5011E", "WAM — исключение задачи токена 0xCAA5011E", "WAM — חריגת משימת אסימון 0xCAA5011E"),
+            T("Token task failed with an exception.", "Задача токена завершилась исключением.", "משימת האסימון נכשלה."),
+            T("Look for a primary error in the same user-scoped AAD event 1098.", "Найдите основной код в том же событии 1098 текущего пользователя.", "בדוק קוד ראשי באותו אירוע 1098."),
+            T("Wrapper code; the cause is not established.", "Сопутствующий код, причина не установлена.", "קוד נלווה; הסיבה לא נקבעה."),
+            T("If 0xCAA100D8 is also present, follow the account mismatch guidance. Otherwise review the primary error and actual sign-in.", "При наличии 0xCAA100D8 используйте диагностику несоответствия аккаунта. Иначе проверьте основной код и фактический вход.", "אם קיים 0xCAA100D8, בדוק אי התאמת חשבון; אחרת בדוק את השגיאה הראשית."),
+            "Microsoft Learn — WAM troubleshooting", Wam),
         new("work-wam",
             T("Work account — WAM / BrokerPlugin", "Рабочая учётная запись — WAM / BrokerPlugin", "חשבון עבודה — WAM / BrokerPlugin"),
             T("Word, Outlook or Teams repeatedly asks to sign in or reports [1001].",
@@ -418,6 +440,8 @@ internal static class SignInKnowledgeBase
                 => Get("mfa"),
             "AADSTS50126" or "AADSTS50055" or "AADSTS50057" or "AADSTS50034"
                 => Get("account"),
+            "CAA100D8" => Get("wam-account-mismatch"),
+            "CAA5011E" => Get("wam-token-task"),
             "CAA20003" => Get("outlook-caa20003"),
             "AADSTS70008" or "AADSTS700082" or "AADSTS700084" =>
                 Get("expired-grant"),
@@ -490,6 +514,8 @@ internal static class SignInKnowledgeBase
             ByCode("AADSTS53003")?.Key == "conditional-access" &&
             ByCode("AADSTS50076")?.Key == "mfa" &&
             ByCode("AADSTS70008")?.Key == "expired-grant" &&
+            ByCode("CAA100D8")?.Key == "wam-account-mismatch" &&
+            ByCode("CAA5011E")?.Key == "wam-token-task" &&
             ByCode("CAA20003")?.Key == "outlook-caa20003" &&
             Get("outlook-caa20003").Symptom.Contains("New Outlook", StringComparison.Ordinal) &&
             Get("outlook-caa20003").SafeAction.Contains("Deep WAM Repair", StringComparison.Ordinal) &&
