@@ -947,9 +947,107 @@ internal static class UpdateHandoff
         }
     }
 
+    // Exercise the actual pinned shared module's File.Replace and rollback
+    // using non-runnable PE header fixtures. No network, process launch,
+    // production update state or real installation is involved.
+    private static async Task<bool> TransactionFixtureAsync(bool healthy)
+    {
+        var root = Path.Combine(Path.GetTempPath(), "m365-transaction-test-" + Guid.NewGuid().ToString("N"));
+        var install = Path.Combine(root, "install");
+        var stateRoot = Path.Combine(root, "state");
+        const string product = "M365RepairFixture";
+        const string executable = "Fixture.exe";
+        const string asset = "Fixture-win-x64.zip";
+        const string repository = "fixture/fixture";
+        var productRoot = Path.Combine(stateRoot, product);
+        var stagingRoot = Path.Combine(productRoot, "staging");
+        var stage = Path.Combine(stagingRoot, Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(install, executable);
+        var next = Path.Combine(stage, executable);
+        var archive = Path.Combine(stage, asset);
+        var rule = new UpdateAssetRule("win-x64", asset, PackageKind.SingleExeZip, executable);
+        var options = new UpdateOptions
+        {
+            ProductId = product, Repository = repository, InstalledVersion = "1.0.0",
+            Architecture = "win-x64", Assets = [rule], StateDirectory = stateRoot
+        };
+        try
+        {
+            Directory.CreateDirectory(install);
+            Directory.CreateDirectory(stage);
+            byte[] fixture = new byte[512];
+            fixture[0] = 0x4d; fixture[1] = 0x5a;
+            fixture[0x3c] = 0x80;
+            fixture[0x80] = 0x50; fixture[0x81] = 0x45;
+            fixture[0x84] = 0x64; fixture[0x85] = 0x86;
+            fixture[^1] = 1;
+            File.WriteAllBytes(target, fixture);
+            fixture[^1] = 2;
+            File.WriteAllBytes(next, fixture);
+            string oldHash = Digest(target), newHash = Digest(next);
+            using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+                zip.CreateEntryFromFile(next, executable);
+            string archiveHash = Digest(archive);
+            var release = new UpdateRelease(repository, SemanticVersion.Parse("1.0.1"), "v1.0.1",
+                "https://github.com/fixture/fixture/releases/tag/v1.0.1", "", null, rule,
+                new Uri("https://github.com/fixture/fixture/releases/download/v1.0.1/" + asset),
+                new FileInfo(archive).Length, archiveHash);
+            var package = new StagedPackage(release, archive, archiveHash, next, newHash);
+            var transaction = new PortableExeTransaction();
+            bool sawReplacement = false;
+            int probes = 0;
+            var result = await transaction.ApplyManualAsync(options, package, install, executable, true,
+                (path, ct) =>
+                {
+                    probes++;
+                    sawReplacement = path == target && Digest(path) == newHash &&
+                        Digest(target + ".bak") == oldHash;
+                    return Task.FromResult(healthy && sawReplacement);
+                }).ConfigureAwait(false);
+            var state = new UpdateStateStore(options).Read();
+            string outcome = TransactionOutcome(result.Success, result.Summary, Digest(target), oldHash, newHash);
+            if (!sawReplacement || probes != 1 || Digest(target + ".bak") != oldHash)
+                return false;
+            if (healthy)
+                return result.Success && !result.RolledBack && outcome == "INSTALL_OK" &&
+                    Digest(target) == newHash && !state.FailureHold && state.Phase == UpdatePhase.Healthy;
+            if (result.Success || !result.RolledBack || outcome != "INSTALL_FAILED_RESTORED" ||
+                Digest(target) != oldHash || !state.FailureHold) return false;
+
+            // A failed transaction's hold must reject another apply before
+            // the callback or any further changes to the installed bytes.
+            try
+            {
+                await transaction.ApplyManualAsync(options, package, install, executable, true,
+                    (_, _) => { probes++; return Task.FromResult(true); }).ConfigureAwait(false);
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return probes == 1 && Digest(target) == oldHash && Digest(target + ".bak") == oldHash &&
+                    new UpdateStateStore(options).Read().FailureHold;
+            }
+        }
+        finally
+        {
+            // Exact test-owned paths only. Unexpected leftovers are retained.
+            foreach (var file in new[] { target, target + ".bak", Path.Combine(install, ".universalupdater.lock"),
+                next, archive, Path.Combine(productRoot, "state.json"), Path.Combine(productRoot, "history.json"),
+                Path.Combine(productRoot, "history.lock") })
+                File.Delete(file);
+            foreach (var directory in new[] { stage, stagingRoot, productRoot, stateRoot, install, root })
+                if (Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any())
+                    Directory.Delete(directory, false);
+        }
+    }
+
+    private static bool TransactionFixtureSelfTest() => Task.Run(async () =>
+        await TransactionFixtureAsync(true).ConfigureAwait(false) &&
+        await TransactionFixtureAsync(false).ConfigureAwait(false)).GetAwaiter().GetResult();
+
     internal static bool SelfTest()
     {
-        return RecoveryFileSelfTest() && RecoveryGuardSelfTest() && TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
+        return TransactionFixtureSelfTest() && RecoveryFileSelfTest() && RecoveryGuardSelfTest() && TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
             RegexVersion("1.0.2-preview.3")
             && RegexVersion("1.2.3")
             && !RegexVersion("0.0.3 && whoami")
