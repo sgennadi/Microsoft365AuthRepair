@@ -3,6 +3,7 @@
 1. OneDrive diagnostic continuity: ambiguous/unverified installations block mutations but do not prevent separate account and network checks.
 2. Categorized OneDrive installation scope and local account-slot hints; fixed credential-free OneDrive HTTPS transport sample and official reinstall guidance.
 3. Recent AAD event 1098 query filters by the process SID before the existing record cap. System/unattributed events are excluded, no successful authentication is implied.
+4. Smart Repair routes explicitly selected OneDrive Loading/sign-in/sync symptoms to a fresh read-only app check. The simple view retains two main buttons. Reported web failure disables Reset/Refresh in the guided dialog.
 
 ## 1.0.9 — Stable (2026-12-02)
 

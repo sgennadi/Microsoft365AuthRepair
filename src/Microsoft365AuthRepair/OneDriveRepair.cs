@@ -681,8 +681,12 @@ internal sealed class OneDriveRepairForm : Form
     private bool busy;
     private OneDriveSnapshot? snapshot;
 
-    internal OneDriveRepairForm()
+    private readonly SignInScenarioEvidence scenario;
+    private bool WebReportedFailed => scenario.HasOneDriveScenario && scenario.OneDriveWeb == SignInTrial.Fails;
+
+    internal OneDriveRepairForm(SignInScenarioEvidence? initial = null)
     {
+        scenario = initial is { HasOneDriveScenario: true } ? initial : SignInScenarioEvidence.Empty;
         Text = "Microsoft 365 Auth Repair v" + Repair.Version + " - OneDrive Repair";
         Font = UiTheme.BodyFont();
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -808,7 +812,7 @@ internal sealed class OneDriveRepairForm : Form
         bool allowed = !value && GuardReady && snapshot is not null &&
             OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.InstallationVerified);
         restart.Enabled = allowed;
-        reset.Enabled = allowed && snapshot?.Account.Events.NeedsReview != true;
+        reset.Enabled = allowed && !WebReportedFailed && snapshot?.Account.Events.NeedsReview != true;
         refresh.Enabled = reset.Enabled && snapshot?.PreSignInConfig == "PRESENT";
         manageAccounts.Enabled = !value && GuardReady && snapshot is not null;
     }
@@ -822,7 +826,7 @@ internal sealed class OneDriveRepairForm : Form
         finally { SetBusy(false); }
     }
 
-    private static string Recommendation(OneDriveSnapshot s)
+    private static string Recommendation(OneDriveSnapshot s, bool webReportedFailed = false)
     {
         if (s.Installation == "NOT_DETECTED")
             return T("OneDrive not detected at supported paths. Review official installation guidance.",
@@ -834,6 +838,10 @@ internal sealed class OneDriveRepairForm : Form
                 "ההתקנה או בעל התהליך לא אומתו. בחר לקוח ובדוק; התיקון מושבת.");
         if (!OneDriveRepairService.CanAct(s.SyncBlocked, true))
             return T("Policy blocks sync or is unverified. Review with IT.", "Синхронизация запрещена или политика не проверена. Проверьте с IT.", "סנכרון חסום או מדיניות לא אומתה.");
+        if (webReportedFailed)
+            return T("OneDrive web also failed (user report). Review account/service access before local reset.",
+                "OneDrive Web тоже не работает (со слов пользователя). Проверьте аккаунт и доступ к сервису до сброса.",
+                "גם OneDrive בדפדפן נכשל לפי דיווח. בדוק חשבון ושירות לפני איפוס.");
         if (s.Account.Events.MismatchCount > 0)
             return T("0xCAA100D8: review Windows/app accounts and try interactive sign-in. Do not repeat reset.",
                 "0xCAA100D8: проверьте аккаунт Windows и приложения, выполните интерактивный вход. Не повторяйте Reset.",
@@ -867,8 +875,9 @@ internal sealed class OneDriveRepairForm : Form
             var s = await Task.Run(OneDriveRepairService.CaptureAsync);
             guardState = await Task.Run(OneDriveRepairService.GuardState);
             snapshot = s;
-            summary.Text = Recommendation(s);
+            summary.Text = Recommendation(s, WebReportedFailed);
             output.Text = string.Join(Environment.NewLine, new[] {
+                "Reported OneDrive symptom: " + scenario.OneDrive + "; web trial: " + scenario.OneDriveWeb,
                 "OneDrive: " + s.Installation, "Version: " + s.Version, "Install scope: " + s.InstallScope,
                 "Current session: " + s.Running, "Account-slot hints (not verified sign-in): " + s.AccountHints,
                 "DisableFileSyncNGSC: " + s.SyncBlocked, "DisablePersonalSync: " + s.PersonalBlocked,
@@ -962,6 +971,12 @@ internal sealed class OneDriveRepairForm : Form
         form.guardState = "PENDING";
         form.SetBusy(false);
         if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || !form.acknowledge.Enabled) return false;
+        using var webFailed = new OneDriveRepairForm(SignInScenarioEvidence.Empty with
+            { OneDrive = OneDriveSymptom.Loading, OneDriveWeb = SignInTrial.Fails });
+        webFailed.snapshot = form.snapshot with { Account = WamAccountEvidence.Unknown, PreSignInConfig = "PRESENT" };
+        webFailed.guardState = "READY";
+        webFailed.SetBusy(false);
+        if (!webFailed.restart.Enabled || webFailed.reset.Enabled || webFailed.refresh.Enabled) return false;
         form.SetBusy(true);
         return !form.check.Enabled && !form.restart.Enabled && !form.reset.Enabled &&
             !form.refresh.Enabled && !form.close.Enabled;
@@ -970,7 +985,7 @@ internal sealed class OneDriveRepairForm : Form
     private async Task Run(OneDriveAction action)
     {
         if (busy || !GuardReady || snapshot is null || !OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.InstallationVerified)) return;
-        if (action != OneDriveAction.Restart && snapshot.Account.Events.NeedsReview) return;
+        if (action != OneDriveAction.Restart && (WebReportedFailed || snapshot.Account.Events.NeedsReview)) return;
         string question = action switch
         {
             OneDriveAction.Reset => T("Reset disconnects all sync connections and triggers full resync. Save files, confirm pending uploads are safe and continue?",
@@ -1033,7 +1048,7 @@ internal sealed class OneDriveRepairForm : Form
                 snapshot is null ? T("Post-check incomplete.", "Повторная проверка не завершена.", "בדיקה חוזרת לא הושלמה.") :
                 result.Code == "ACCOUNT_REVIEW_REQUIRED" && beforeAccountReview?.NeedsReview == true
                     ? T("Review Windows Accounts and retry actual sign-in.", "Проверьте учётные записи Windows и повторите вход.", "בדוק חשבונות Windows ונסה להתחבר.")
-                    : Recommendation(snapshot);
+                    : Recommendation(snapshot, WebReportedFailed);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

@@ -103,9 +103,9 @@ internal static class UpdateUiText
     }
 
     internal static string CurrentChangelog() => T(
-        "1. OneDrive installation and account-slot evidence.\n2. Fixed OneDrive HTTPS endpoint sample.\n3. WAM event 1098 filters by process SID before the cap.\n4. Ambiguous client installations no longer abort other diagnostics.",
-        "1. Диагностика установки и признаков аккаунтов OneDrive.\n2. Проверка HTTPS узлов OneDrive.\n3. Фильтрация событий WAM 1098 по SID до ограничения выборки.\n4. Неоднозначная установка не прерывает остальные проверки.",
-        "1. אבחון התקנה וחשבונות OneDrive.\n2. בדיקת HTTPS ל-OneDrive.\n3. סינון אירועי WAM 1098 לפי SID לפני מגבלת הדגימה.\n4. התקנה לא חד-משמעית אינה מבטלת את שאר הבדיקות.");
+        "1. OneDrive installation and account-slot evidence.\n2. Fixed OneDrive HTTPS endpoint sample.\n3. WAM event 1098 filters by process SID before the cap.\n4. Ambiguous client installations no longer abort other diagnostics.\n5. Guided OneDrive symptoms from Check / Repair.",
+        "1. Диагностика установки и признаков аккаунтов OneDrive.\n2. Проверка HTTPS узлов OneDrive.\n3. Фильтрация событий WAM 1098 по SID до ограничения выборки.\n4. Неоднозначная установка не прерывает остальные проверки.\n5. Сценарии OneDrive через Check / Repair.",
+        "1. אבחון התקנה וחשבונות OneDrive.\n2. בדיקת HTTPS ל-OneDrive.\n3. סינון אירועי WAM 1098 לפי SID לפני מגבלת הדגימה.\n4. התקנה לא חד-משמעית אינה מבטלת את שאר הבדיקות.\n5. תסמיני OneDrive דרך Check / Repair.");
 
     internal static string ForMultilineBox(string text) => text.ReplaceLineEndings(Environment.NewLine);
 

@@ -25,6 +25,7 @@ internal sealed partial class MainForm
     private readonly LinkLabel simpleUpdate = NewModeLink();
     private readonly LinkLabel simpleCancel = NewModeLink();
     private readonly LinkLabel simpleVerify = NewModeLink();
+    private readonly LinkLabel simpleSymptoms = NewModeLink();
     private readonly LinkLabel backToSimple = NewModeLink();
 
     private static LinkLabel NewModeLink() => new()
@@ -100,6 +101,7 @@ internal sealed partial class MainForm
             Margin = Padding.Empty
         };
         links.Controls.Add(simpleAdvanced);
+        links.Controls.Add(simpleSymptoms);
         links.Controls.Add(simpleVerify);
         links.Controls.Add(simpleCancel);
         root.Controls.Add(links, 0, 5);
@@ -120,6 +122,7 @@ internal sealed partial class MainForm
         simpleCheck.Click += async (_, _) => await RunDiagnoseAsync();
         simpleRepair.Click += async (_, _) => await RunSimpleRepairAsync();
         simpleAdvanced.LinkClicked += (_, _) => SwitchView(true);
+        simpleSymptoms.LinkClicked += (_, _) => EditSignInSymptoms();
         simpleUpdate.LinkClicked += async (_, _) => await OpenUpdateCenterAsync();
         simpleCancel.LinkClicked += (_, _) => CancelReadOnlyCheck();
         simpleVerify.LinkClicked += (_, _) =>
@@ -235,15 +238,16 @@ internal sealed partial class MainForm
         backToSimple.Text = UpdateUiText.T("Back to Simple", "Простой режим", "חזרה למצב פשוט");
         simpleCancel.Text = UpdateUiText.T("Cancel check", "Отменить проверку", "בטל בדיקה");
         simpleVerify.Text = UpdateUiText.T("Report sign-in result", "Указать результат входа", "דווח תוצאת כניסה");
+        simpleSymptoms.Text = UpdateUiText.T("Affected app / symptoms", "Приложение / симптомы", "יישום / תסמינים");
         simpleCheck.AccessibleDescription = UpdateUiText.T(
             "Read-only check of the current process account.",
             "Проверка учётной записи текущего процесса без изменений.", "בדיקת חשבון התהליך לקריאה בלבד.");
         simpleRepair.AccessibleDescription = UpdateUiText.T(
-            "Check first; offer only a confirmed targeted WAM repair or review in Advanced.",
-            "Сначала проверка; затем подтверждаемое точечное восстановление WAM либо Advanced.",
-            "בדיקה תחילה; תיקון WAM באישור או סקירה במתקדם.");
+            "Check first; offer a confirmed targeted WAM repair, OneDrive review, or Advanced.",
+            "Сначала проверка; затем точечное восстановление WAM с подтверждением, OneDrive или Advanced.",
+            "בדיקה תחילה; תיקון WAM באישור, בדיקת OneDrive או מתקדם.");
         foreach (Control control in new Control[] {simpleCheck, simpleRepair, simpleAdvanced,
-            backToSimple, simpleCancel, simpleVerify, simpleUpdate})
+            backToSimple, simpleCancel, simpleVerify, simpleSymptoms, simpleUpdate})
             control.AccessibleName = control.Text;
         RefreshSimpleState();
     }
@@ -284,6 +288,9 @@ internal sealed partial class MainForm
             backToSimple.Enabled = simpleUpdate.Enabled = !busy && !allUsersWizardOpen;
         simpleCancel.Visible = busy && diagnosticCancellation is { IsCancellationRequested: false };
         simpleCancel.Enabled = simpleCancel.Visible;
+        simpleSymptoms.Visible = !busy && lastRawDiagnostic is not null &&
+            scope.SelectedIndex == 0 && !elevated;
+        simpleSymptoms.Enabled = simpleSymptoms.Visible;
         simpleVerify.Visible = !busy && lastRawDiagnostic is not null &&
             scope.SelectedIndex == 0 && !elevated && !appSignInReportedWorking;
         if (lastRawDiagnostic is null)
@@ -335,6 +342,11 @@ internal sealed partial class MainForm
             // Repair without a fresh scan performs a read-only check ONLY.
             // User must press Repair again; no implicit follow-on mutation.
             await RunDiagnoseAsync();
+            return;
+        }
+        if (lastSmartDecision?.Action == SmartRepairAction.ReviewOneDrive && !appSignInReportedWorking)
+        {
+            OpenGuidedOneDrive();
             return;
         }
         if (CanSimpleRepair(lastSmartDecision, lastDiagnosticComplete,
