@@ -376,34 +376,76 @@ internal static class UpdateHandoff
                         await HealthProbe(exe, ct);
                 }, deadline.Token);
 
-            SaveResult(target, result.Success ? "INSTALL_OK" :
-                result.RolledBack ? "INSTALL_FAILED_RESTORED" : "ROLLBACK_REQUIRES_ATTENTION",
-                ticket.Version, result.Success ? ticket.ExtractedSha256 : "",
-                result.Success ? ticket.OriginalSha256 : "");
-            if (!result.Success && !result.RolledBack)
-                return 3;
-            try
+            // The module's RolledBack flag means a replacement actually
+            // occurred and was restored; a pre-replacement failure can have
+            // RolledBack=false even though the original remains intact.
+            // Trust neither flag alone: inspect the exact installed bytes.
+            FileStream pinned;
+            try { pinned = OpenReadPinned(target); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                using var pinned = OpenReadPinned(target);
-                var expected = result.Success ? ticket.ExtractedSha256 : ticket.OriginalSha256;
-                if (!Digest(pinned).Equals(expected, StringComparison.OrdinalIgnoreCase))
-                {
-                    SaveResult(target, "RESTART_INTEGRITY_FAILED", ticket.Version);
-                    return 3;
-                }
-                using var restarted = Process.Start(new ProcessStartInfo(target)
-                {
-                    UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(target)!
-                });
+                SaveResult(target, result.Success ? "RESTART_INTEGRITY_FAILED" :
+                    "ROLLBACK_REQUIRES_ATTENTION", ticket.Version);
+                return 3;
             }
-            catch { /* The user can launch the executable from its original location. */ }
-            return result.Success ? 0 : 4;
+            using (pinned)
+            {
+                string code = TransactionOutcome(result.Success, result.Summary, Digest(pinned),
+                    ticket.OriginalSha256, ticket.ExtractedSha256);
+                bool installed = code == "INSTALL_OK";
+                SaveResult(target, code, ticket.Version,
+                    installed ? ticket.ExtractedSha256 : "",
+                    installed ? ticket.OriginalSha256 : "");
+                if (code is not ("INSTALL_OK" or "INSTALL_FAILED_RESTORED")) return 3;
+
+                // Commit the receipt and release the transaction lease before
+                // the child constructs its UI. Keep the exact executable
+                // pinned through launch so another helper cannot replace it.
+                lease.Dispose();
+                try
+                {
+                    using var restarted = Process.Start(new ProcessStartInfo(target)
+                    {
+                        UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(target)!
+                    });
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // A launch failure cannot invalidate verified on-disk
+                    // bytes. Preserve the receipt/backup for manual startup.
+                }
+                return installed ? 0 : 4;
+            }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             SaveResult(target, "HELPER_FAILED", ticket.Version);
             return 2;
         }
+    }
+
+    internal static string TransactionOutcome(bool success, string summary, string observedHash,
+        string originalHash, string expectedHash)
+    {
+        if (success)
+            return summary == "INSTALL_OK" && Sha(expectedHash) &&
+                string.Equals(observedHash, expectedHash, StringComparison.OrdinalIgnoreCase)
+                ? "INSTALL_OK" : "RESTART_INTEGRITY_FAILED";
+
+        return summary == "INSTALL_FAILED_RESTORED" && Sha(originalHash) &&
+            string.Equals(observedHash, originalHash, StringComparison.OrdinalIgnoreCase)
+            ? "INSTALL_FAILED_RESTORED" : "ROLLBACK_REQUIRES_ATTENTION";
+    }
+
+    private static bool TransactionOutcomeSelfTest()
+    {
+        string old = new('a', 64), next = new('b', 64), other = new('c', 64);
+        return TransactionOutcome(true, "INSTALL_OK", next, old, next) == "INSTALL_OK" &&
+            TransactionOutcome(true, "INSTALL_OK", old, old, next) == "RESTART_INTEGRITY_FAILED" &&
+            TransactionOutcome(false, "INSTALL_FAILED_RESTORED", old, old, next) == "INSTALL_FAILED_RESTORED" &&
+            TransactionOutcome(false, "INSTALL_FAILED_RESTORED", other, old, next) == "ROLLBACK_REQUIRES_ATTENTION" &&
+            TransactionOutcome(false, "ROLLBACK_REQUIRES_ATTENTION", old, old, next) == "ROLLBACK_REQUIRES_ATTENTION" &&
+            TransactionOutcome(false, "unexpected", old, old, next) == "ROLLBACK_REQUIRES_ATTENTION";
     }
 
     internal static bool ArchiveMatchesExecutable(Stream archive, Stream executable,
@@ -720,7 +762,7 @@ internal static class UpdateHandoff
 
     internal static bool SelfTest()
     {
-        return TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
+        return TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
             RegexVersion("1.0.2-preview.3")
             && RegexVersion("1.2.3")
             && !RegexVersion("0.0.3 && whoami")
