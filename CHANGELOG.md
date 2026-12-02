@@ -1,10 +1,15 @@
-## 1.0.10 — Development candidate (not published)
+## 1.0.10 — Stable (2026-12-02)
 
 1. OneDrive diagnostic continuity: ambiguous/unverified installations block mutations but do not prevent separate account and network checks.
 2. Categorized OneDrive installation scope and local account-slot hints; fixed credential-free OneDrive HTTPS transport sample and official reinstall guidance.
 3. Recent AAD event 1098 query filters by the process SID before the existing record cap. System/unattributed events are excluded, no successful authentication is implied.
 4. Smart Repair routes explicitly selected OneDrive Loading/sign-in/sync symptoms to a fresh read-only app check. The simple view retains two main buttons. Reported web failure disables Reset/Refresh in the guided dialog.
 5. Persist the last OneDrive operation and a separate user-reported outcome, including delayed recovery; review before repeating a repair. No artificial waiting period or causal inference.
+6. Verified native Authenticode installer preflight, guarded interactive per-user installation repair and durable setup-completion marker; no unattended uninstall or cache deletion.
+7. Same-user updater hardening: pinned file handles, parent identity, per-target locks/receipts and exact rollback hash verification. Elevated replacement remains disabled.
+8. Windows CI and release package checks passed; real sign-in/sync and physical ARM64 still require field validation.
+
+[Release notes](docs/releases/v1.0.10.md) · [Published release](https://github.com/sgennadi/Microsoft365AuthRepair/releases/tag/v1.0.10)
 
 ## 1.0.9 — Stable (2026-12-02)
 
