@@ -57,12 +57,12 @@ function Assert-OrdinaryPath([string] $path, [bool] $allowMissing) {
 }
 function Assert-AppsClosed([int] $session) {
     $names = @('WINWORD','EXCEL','POWERPNT','OUTLOOK','ONENOTE','MSACCESS','MSPUB',
-        'VISIO','WINPROJ','Teams','ms-teams','olk')
+        'VISIO','WINPROJ','Teams','ms-teams','olk','OneDrive')
     $processes = [Diagnostics.Process]::GetProcesses()
     try {
         foreach ($p in $processes) {
             if ($names -contains $p.ProcessName -and $p.SessionId -eq $session) {
-                throw 'Close Office, both Outlook clients and Teams before Deep WAM Repair.'
+                throw 'Close Office, both Outlook clients, Teams and OneDrive before Deep WAM Repair.'
             }
         }
     } finally { foreach ($p in $processes) { $p.Dispose() } }

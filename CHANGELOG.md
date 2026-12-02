@@ -5,6 +5,7 @@
 3. Enterprise CLI with machine/user scopes, local JSON and exit codes.
 4. Revalidate GitHub metadata and bind EXE to verified ZIP; automatic elevated installation remains disabled.
 5. Explicit stable publication gate; packaged x64/ARM64 PE and version checks.
+6. Separate OneDrive Repair with fixed-path diagnostics, policy review, restart/reset and pre-sign-in JSON backup.
 
 [Release notes](docs/releases/v1.0.8.md) · [Pilot checklist](docs/PILOT-1.0.8.md)
 

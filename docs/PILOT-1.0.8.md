@@ -13,6 +13,7 @@ Record exact commit, Windows build, architecture and test outcome. Never publish
 | Alternate administrator | No repair of wrong profile |
 | FSLogix/RDS/redirected profile | Contextual flags; unverified paths prevent cleanup |
 | Outlook web works, desktop fails | App-specific evidence and no repeated blind reset |
+| OneDrive Loading / 0x8004DEC5 | Separate current-user Check, Restart, Reset and JSON backup; no shared Office changes; verify real sign-in and sync; policy block and wrong-user refusal |
 | Cleanup-first recovery | On affected disposable profile, verify stage results and actual app sign-in |
 | SYSTEM vs interactive CLI | Machine scope only under SYSTEM; user scope incomplete |
 | 200% DPI and Hebrew RTL | All actions and details accessible |

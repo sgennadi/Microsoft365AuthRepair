@@ -25,7 +25,7 @@ internal static class RepairPreflightProbe
 {
     private static readonly string[] OfficeProcessNames =
         ["WINWORD", "EXCEL", "POWERPNT", "OUTLOOK", "ONENOTE", "MSACCESS",
-         "MSPUB", "VISIO", "WINPROJ", "Teams", "ms-teams", "olk"];
+         "MSPUB", "VISIO", "WINPROJ", "Teams", "ms-teams", "olk", "OneDrive"];
 
     internal static (bool, string) DetectOfficeApps(int? sessionId = null)
     {

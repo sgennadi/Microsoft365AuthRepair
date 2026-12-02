@@ -116,7 +116,7 @@ internal static class Repair
                 throw new FileNotFoundException("AAD BrokerPlugin system manifest was not found.");
             var running = RepairPreflightProbe.DetectOfficeApps(session);
             if (running.Item1)
-                throw new InvalidOperationException("Close Office, Outlook and Teams first: " + running.Item2);
+                throw new InvalidOperationException("Close Office, Outlook, Teams and OneDrive first: " + running.Item2);
             foreach (var relative in ReinstallCacheRelativePaths)
             {
                 var path = CheckedReinstallCachePath(localRoot, relative);
@@ -127,7 +127,7 @@ internal static class Repair
             // A capability query can take time: recheck this session before
             // starting the cleanup-first sequence.
             if (RepairPreflightProbe.DetectOfficeApps(session).Item1)
-                throw new InvalidOperationException("Close Office, Outlook and Teams before cleanup.");
+                throw new InvalidOperationException("Close Office, Outlook, Teams and OneDrive before cleanup.");
         }
         catch (Exception ex)
         {

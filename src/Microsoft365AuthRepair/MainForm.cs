@@ -142,6 +142,7 @@ internal sealed partial class MainForm : Form
     private readonly Button updates = UiTheme.CreateActionButton(string.Empty);
     private readonly Button diagnostics = UiTheme.CreateActionButton(string.Empty);
     private readonly Button outlookTools = UiTheme.CreateActionButton(string.Empty);
+    private readonly Button oneDriveTools = UiTheme.CreateActionButton(string.Empty);
     // Scope-specific Setup is for All users only; Current user has direct actions.
     private readonly LinkLabel settings = new()
     {
@@ -332,6 +333,7 @@ internal sealed partial class MainForm : Form
         actions.Controls.Add(resetActions, 0, 3);
         var tools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
         tools.Controls.Add(outlookTools);
+        tools.Controls.Add(oneDriveTools);
         tools.Controls.Add(diagnostics);
         tools.Controls.Add(updates);
         actions.Controls.Add(tools, 0, 4);
@@ -461,6 +463,7 @@ internal sealed partial class MainForm : Form
         UiIcons.Assign(signInWorks, UiGlyph.Success, primary: true);
         UiIcons.Assign(signInFailed, UiGlyph.Search);
         UiIcons.Assign(outlookTools, UiGlyph.Repair);
+        UiIcons.Assign(oneDriveTools, UiGlyph.Repair);
         UiIcons.Assign(diagnostics, UiGlyph.Reports);
         diagnostics.UseMnemonic = false; // show literal & instead of treating it as accelerator
         UiIcons.Assign(updates, UiGlyph.Updates);
@@ -671,6 +674,12 @@ internal sealed partial class MainForm : Form
             using var viewer = new OutlookToolsForm(desktopUser, elevated);
             viewer.ShowDialog(this);
         };
+        oneDriveTools.Click += (_, _) =>
+        {
+            if (busy || scope.SelectedIndex != 0 || elevated) return;
+            using var viewer = new OneDriveRepairForm();
+            viewer.ShowDialog(this);
+        };
         diagnostics.Click += (_, _) =>
         {
             if (busy) return;
@@ -873,6 +882,7 @@ internal sealed partial class MainForm : Form
             "Office / Visio / Project — лицензирование KMS / MAK",
             "Office / Visio / Project — רישוי KMS / MAK");
         officeVolumeLink.AccessibleName = officeVolumeLink.Text;
+        oneDriveTools.Text = UpdateUiText.T("OneDrive Repair", "Восстановление OneDrive", "תיקון OneDrive");
         outlookTools.Text = UpdateUiText.T("Outlook tools", "Инструменты Outlook", "כלי Outlook");
         outlookTools.AccessibleDescription = UpdateUiText.T(
             "Inspect, repair or switch Outlook for the current desktop user.",
@@ -881,7 +891,7 @@ internal sealed partial class MainForm : Form
         diagnostics.Text = UiStrings.T("debug");
         UpdateUpdateLabels();
         RefreshSimpleText();
-        foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, outlookTools, diagnostics, updates, settings,
+        foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, outlookTools, oneDriveTools, diagnostics, updates, settings,
             applyRecommendation, signInWorks, signInFailed })
             button.AccessibleName = button.Text;
         UpdateScopeExplanation();
@@ -1353,6 +1363,7 @@ internal sealed partial class MainForm : Form
             signInWorks.Enabled = signInFailed.Enabled = !isBusy;
         // Read-only device details remain accessible while checking.
         scope.Enabled = !isBusy;
+        oneDriveTools.Enabled = !isBusy && !elevated;
         activityJournal.SetCancellationAvailable(isBusy &&
             diagnosticCancellation is not null &&
             !diagnosticCancellation.IsCancellationRequested);
@@ -1384,6 +1395,7 @@ internal sealed partial class MainForm : Form
             "Диагностируется только учётная запись этой программы, а не все пользователи.",
             "רק החשבון שמפעיל את התוכנה נבדק.");
         repair.Visible = outlookTools.Visible = !everyone;
+        oneDriveTools.Visible = !everyone && !elevated;
         reset.Visible = reinstallTokenBroker.Visible = !everyone;
         if (reset.Parent is not null) reset.Parent.Visible = !everyone;
         repairExplanation.Visible = !everyone;
