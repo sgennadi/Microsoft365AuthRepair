@@ -754,6 +754,10 @@ internal sealed class OneDriveRepairForm : Form
             return T("Review the identity package evidence; do not reset shared identity blindly.", "Проверьте компоненты входа; не сбрасывайте общую авторизацию вслепую.", "בדוק רכיבי זהות; אין לאפס זהות ללא אבחון.");
         if (s.Network != "HTTPS_RESPONSE")
             return T("Review Microsoft login network connectivity.", "Проверьте доступ к серверу входа Microsoft.", "בדוק תקשורת לכניסה של Microsoft.");
+        if (s.Account.Events.State == "UNVERIFIED")
+            return T("WAM token-event check incomplete. Test sign-in; review the event log before another reset.",
+                "Проверка событий WAM неполная. Проверьте вход и журнал перед повторным Reset.",
+                "בדיקת אירועי WAM חלקית. בדוק כניסה ויומן לפני איפוס נוסף.");
         if (s.Running == "STOPPED")
             return T("Local checks: no obvious blocker. OneDrive is stopped; try Restart.", "Явных локальных препятствий нет. OneDrive остановлен; попробуйте Restart.", "לא נמצא חסם מקומי ברור. OneDrive עצור; הפעל מחדש.");
         return T("Client running. Test OneDrive web and app sign-in/sync.", "Клиент запущен. Проверьте OneDrive Web, вход и синхронизацию.", "הלקוח פועל. בדוק כניסה וסנכרון.");
@@ -829,6 +833,9 @@ internal sealed class OneDriveRepairForm : Form
             return false;
         form.snapshot = new("DETECTED", "1.0.0.0", "STOPPED", "0", "0",
             "NOT_CONFIGURED", "NOT_CONFIGURED", "0", "NOT_BLOCKED", "PRESENT", "OK", "OK", "HTTPS_RESPONSE");
+        if (Recommendation(form.snapshot) != T("WAM token-event check incomplete. Test sign-in; review the event log before another reset.",
+                "Проверка событий WAM неполная. Проверьте вход и журнал перед повторным Reset.",
+                "בדיקת אירועי WAM חלקית. בדוק כניסה ויומן לפני איפוס נוסף.")) return false;
         form.guardState = "READY";
         form.SetBusy(false);
         if (!form.restart.Enabled || !form.reset.Enabled || !form.refresh.Enabled) return false;
@@ -871,6 +878,11 @@ internal sealed class OneDriveRepairForm : Form
                 "Перезапустить OneDrive в этом сеансе? Сохраните работу и проверьте ожидающие загрузки.",
                 "להפעיל מחדש את OneDrive? שמור עבודה ובדוק העלאות ממתינות.")
         };
+        if (action != OneDriveAction.Restart && snapshot.Account.Events.State == "UNVERIFIED")
+            question += Environment.NewLine + Environment.NewLine +
+                T("Recent WAM events could not be fully checked. This action may not fix account-related errors.",
+                  "Недавние события WAM проверены не полностью. Эта операция может не исправить ошибки аккаунта.",
+                  "אירועי WAM לא נבדקו במלואם. הפעולה עלולה לא לתקן שגיאות חשבון.");
         if (MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
             MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         SetBusy(true);

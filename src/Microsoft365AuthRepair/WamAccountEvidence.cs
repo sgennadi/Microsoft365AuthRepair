@@ -52,7 +52,8 @@ internal sealed record WamTokenSample(string LogState, bool Capped,
         "WAM token events (AAD 1098, current user, 15 min): " + State + Environment.NewLine +
         "AAD log: " + LogState + "; capped=" + (Capped ? "YES" : "NO") +
         "; excluded=" + Skipped + "; unclassified=" + Unclassified + Environment.NewLine +
-        "Observed 0xCAA100D8: " + MismatchCount + "; paired 0xCAA5011E: " + PairCount +
+        (Limited ? "Coverage: LIMITED_OR_UNVERIFIED (counts are observed records only)" : "Coverage: BOUNDED_SAMPLE") +
+        Environment.NewLine + "Observed 0xCAA100D8: " + MismatchCount + "; paired 0xCAA5011E: " + PairCount +
         "; 0xCAA5011E without mismatch: " + WrapperOnlyCount;
 
     internal static string Compare(WamTokenSample before, WamTokenSample after, DateTimeOffset started)
@@ -85,6 +86,7 @@ internal sealed record WamTokenSample(string LogState, bool Capped,
         return sample.MismatchCount == 1 && sample.PairCount == 1 && sample.WrapperOnlyCount == 1 &&
             sample.State == "ACCOUNT_MISMATCH_OBSERVED" && wrapper.State == "TOKEN_TASK_EXCEPTION_OBSERVED" &&
             empty.State == "NO_MATCH_OBSERVED" && !empty.NeedsReview &&
+            unreadable.Format().Contains("Coverage: LIMITED_OR_UNVERIFIED", StringComparison.Ordinal) &&
             (empty with { Skipped = 3 }).State == "UNVERIFIED" &&
             (empty with { Capped = true }).State == "UNVERIFIED" &&
             FromChannel(new(AadChannel, "OK", [m with { Codes = "-" }], 0, false), now).State == "UNVERIFIED" &&

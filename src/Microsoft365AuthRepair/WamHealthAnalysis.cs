@@ -80,6 +80,11 @@ internal static class WamHealthAnalysis
         var tokenEvents = currentDesktopContext ? ReadValue(raw, "WamTokenEventState") : "UNVERIFIED";
         tokenEvents = tokenEvents is ("ACCOUNT_MISMATCH_OBSERVED" or "TOKEN_TASK_EXCEPTION_OBSERVED" or "NO_MATCH_OBSERVED") ? tokenEvents : "UNVERIFIED";
         bool tokenReview = tokenEvents is "ACCOUNT_MISMATCH_OBSERVED" or "TOKEN_TASK_EXCEPTION_OBSERVED";
+        if (tokenEvents == "UNVERIFIED" && currentDesktopContext &&
+            raw.Split('\n').Any(line => line.TrimStart().StartsWith("WamTokenEventState:", StringComparison.OrdinalIgnoreCase)))
+            findings.Add(T("Recent WAM token events were not fully verified. Package health is not evidence of successful sign-in.",
+                "Недавние события получения токена WAM проверены не полностью. Состояние пакета не подтверждает успешный вход.",
+                "אירועי אסימון WAM לא אומתו במלואם. מצב החבילה אינו מוכיח כניסה."));
         if (tokenReview)
         {
             var issue = SignInIssueAdvisor.Explain(tokenEvents == "ACCOUNT_MISMATCH_OBSERVED" ? "CAA100D8" : "CAA5011E");

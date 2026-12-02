@@ -113,6 +113,7 @@ internal static class EnterpriseCli
             workplace_joined = join.WorkplaceJoined,
             default_authority = join.WamAuthority,
             prt = State(WindowsJoinEvidence.ReadField(report, "AzureAdPrt"), "YES", "NO"),
+            token_event_state = result.TokenEventState,
             signals = result.Signals.ToDictionary(s => s.Key, s => s.State.ToString())
         };
     }
@@ -209,6 +210,7 @@ internal static class EnterpriseCli
         if (scan.OfficeLicense?.Installed == true && scan.OfficeActivation is null)
             missingUser.Add("OFFICE_ACTIVATION");
         var wam = WamHealthAnalysis.Evaluate(scan.WamReport, true);
+        if (wam.TokenEventState == "UNVERIFIED") missingUser.Add("WAM_TOKEN_EVENTS");
         var decision = SmartRepairEngine.Evaluate(wam, scan.OfficeLicense, p, true, scan.DeviceProtection);
         bool review = wam.Level != WamHealthLevel.Healthy ||
             decision.Action is not (SmartRepairAction.None or SmartRepairAction.VerifyAppSignIn) ||
@@ -267,7 +269,11 @@ internal static class EnterpriseCli
             policy: EnterprisePolicySnapshot.Unknown with { DisableAadWamLocal = PolicyValue.One });
         using var parsed = JsonDocument.Parse(output.Json);
         var root = parsed.RootElement;
-        return output.Code == Incomplete && root.GetProperty("exit_code").GetInt32() == 20 &&
+        var userWam = JsonSerializer.Serialize(Wam("WamTokenEventState: ACCOUNT_MISMATCH_OBSERVED\nAccount: private@example.test"));
+        using var userParsed = JsonDocument.Parse(userWam);
+        return userParsed.RootElement.GetProperty("token_event_state").GetString() == "ACCOUNT_MISMATCH_OBSERVED" &&
+            !userWam.Contains("private@example.test", StringComparison.Ordinal) &&
+            output.Code == Incomplete && root.GetProperty("exit_code").GetInt32() == 20 &&
             root.GetProperty("schema").GetString() == "microsoft365-auth-repair-cli/v1" &&
             root.GetProperty("scope").GetString() == "MACHINE" &&
             !root.GetProperty("sign_in_verified").GetBoolean() &&
