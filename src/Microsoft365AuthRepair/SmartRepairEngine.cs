@@ -376,6 +376,9 @@ internal static class SmartRepairEngine
             !EvaluateScenario(WamHealthAnalysis.Evaluate(raw.Replace("AzureAdPrt: YES", "AzureAdPrt: UNKNOWN"), true),
                 null, pre, true, null, e, true).SafeToOfferRepair &&
             Check(e with { ErrorCode = "AADSTS53003" }).Action == SmartRepairAction.ReviewSignInError &&
+            Check(e with { ErrorCode = "80041008" }).Action == SmartRepairAction.ReviewSignInError &&
+            !Check(e with { ErrorCode = "8004DEC5" }).SafeToOfferRepair &&
+            !Check(e with { ErrorCode = "8004DE85" }).SafeToOfferRepair &&
             !Check(e, pre with { OfficeAppsRunning = true }).SafeToOfferRepair &&
             !Check(e, pre with { AppxDeploymentRestricted = true }).SafeToOfferRepair &&
             Check(e, pre with { EnterprisePolicy = EnterprisePolicySnapshot.Unknown with

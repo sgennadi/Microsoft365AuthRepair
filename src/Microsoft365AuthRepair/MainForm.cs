@@ -667,7 +667,7 @@ internal sealed partial class MainForm : Form
         {
             if (busy) return;
             using var errorGuide = new SignInErrorDialog(recommendedHelpKey,
-                allowCloudRepair: scope.SelectedIndex == 0 && !elevated);
+                allowCloudRepair: scope.SelectedIndex == 0 && !elevated, officeInventory: lastOfficeLicense);
             errorGuide.ShowDialog(this);
             if (errorGuide.CloudRepairAttempted && !IsDisposed && !Disposing)
                 await RunDiagnoseAsync();

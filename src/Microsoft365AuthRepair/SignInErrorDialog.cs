@@ -29,6 +29,7 @@ internal sealed class SignInErrorDialog : Form
     private readonly Button cloudRepair = UiTheme.CreateActionButton(
         UpdateUiText.T("Repair CloudExperienceHost", "Восстановить CloudExperienceHost", "תקן CloudExperienceHost"));
     private readonly bool allowCloudRepair;
+    private readonly OfficeLicenseSnapshot? officeInventory;
     private bool cloudBusy;
     internal bool CloudRepairAttempted { get; private set; }
 
@@ -57,9 +58,10 @@ internal sealed class SignInErrorDialog : Form
     internal bool LookupIsOffline => true;
     internal bool HasResult => !string.IsNullOrWhiteSpace(diagnosis.Text);
 
-    internal SignInErrorDialog(string? recommendedKey = null, bool allowCloudRepair = false)
+    internal SignInErrorDialog(string? recommendedKey = null, bool allowCloudRepair = false, OfficeLicenseSnapshot? officeInventory = null)
     {
         this.allowCloudRepair = allowCloudRepair;
+        this.officeInventory = officeInventory;
         Text = UpdateUiText.T("Sign-in error guide",
             "Справочник ошибок входа", "מדריך שגיאות התחברות");
         Font = UiTheme.BodyFont();
@@ -132,8 +134,8 @@ internal sealed class SignInErrorDialog : Form
             "Локальный справочник, без отправки данных. Правила MFA и Conditional Access задаются в Entra; программа их не обходит.",
             "מידע מקומי ללא שליחת נתונים. מדיניות MFA וגישת Entra לא ניתנת לעקיפה כאן.");
         documentation.Text = UpdateUiText.T(
-            "Open source: Microsoft Learn", "Открыть первоисточник: Microsoft Learn",
-            "פתח מקור: Microsoft Learn");
+            "Open Microsoft source", "Открыть первоисточник Microsoft",
+            "פתח מקור Microsoft");
         documentation.AccessibleName = documentation.Text;
         layout.Controls.Add(documentation, 0, 6);
         layout.Controls.Add(privacy, 0, 7);
@@ -357,7 +359,7 @@ internal sealed class SignInErrorDialog : Form
     {
         linkedArticle = article;
         documentation.Visible = true;
-        cloudRepair.Visible = allowCloudRepair && article.Key == "personal-wam";
+        cloudRepair.Visible = allowCloudRepair && article.Key is ("personal-wam" or "wam-1001");
         diagnosis.Text = article.Title + Environment.NewLine + Environment.NewLine +
             UpdateUiText.T("SYMPTOM", "СИМПТОМ", "תסמין") + Environment.NewLine +
             article.Symptom + Environment.NewLine + Environment.NewLine +
@@ -367,6 +369,8 @@ internal sealed class SignInErrorDialog : Form
             Environment.NewLine + article.Check + Environment.NewLine + Environment.NewLine +
             UpdateUiText.T("SAFE ACTION", "БЕЗОПАСНОЕ ДЕЙСТВИЕ", "פעולה בטוחה") +
             Environment.NewLine + article.SafeAction;
+        if (article.Key == "office-blank-dialog")
+            next.Text += Environment.NewLine + Environment.NewLine + OfficeUpdateEvidence.BlankDialogContext(officeInventory);
     }
 
     internal void ShowExplanation(string input)
@@ -401,7 +405,7 @@ internal sealed class SignInErrorDialog : Form
     private async Task RepairCloudAsync(Control layout)
     {
         if (cloudBusy || !allowCloudRepair || Identity.IsElevated() ||
-            !(linkedArticle?.Key == "personal-wam" || SignInIssueAdvisor.ExtractCode(code.Text) == "1001"))
+            !(linkedArticle?.Key is ("personal-wam" or "wam-1001") || SignInIssueAdvisor.ExtractCode(code.Text) == "1001"))
             return;
         var question = UpdateUiText.T(
             "Re-register CloudExperienceHost for this user? Save work and close Office, Outlook, Teams and OneDrive. Windows may close applications. No identity caches or credentials will be deleted.",
@@ -457,6 +461,8 @@ internal sealed class SignInErrorDialog : Form
         form.code.Text = "1001";
         var wam = form.diagnosis.Text.Contains("1001", StringComparison.Ordinal) &&
             form.HasVerifiedSource;
+        form.code.Text = "8004DEC5";
+        var oneDrive = form.diagnosis.Text.Contains("8004DEC5", StringComparison.Ordinal) && form.HasVerifiedSource;
         form.code.Text = "70008";
         var expired = form.diagnosis.Text.Contains("AADSTS70008", StringComparison.Ordinal) &&
             form.HasVerifiedSource;
@@ -478,7 +484,7 @@ internal sealed class SignInErrorDialog : Form
         var noSensitiveEcho = form.matches.Items.Count == 0 &&
             !form.diagnosis.Text.Contains("some.person", StringComparison.Ordinal);
         form.ShowExplanation("AADSTS53003");
-        return hasMatches && liveExact && wam && expired &&
+        return oneDrive && hasMatches && liveExact && wam && expired &&
             outlookDecimal && outlookHex && decimalCode && tagCode && bySubject && noSensitiveEcho &&
             form.LookupIsOffline && form.HasResult && form.HasVerifiedSource &&
             form.scenario.Items.Count >= 12 && UiTheme.VerifyButtons(form, 1);

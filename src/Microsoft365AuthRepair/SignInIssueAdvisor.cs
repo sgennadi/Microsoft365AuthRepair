@@ -24,10 +24,46 @@ internal static class SignInIssueAdvisor
                 T("A common cause is WAM/BrokerPlugin interference by security software or unsupported roaming of identity profile data. It does not prove any single cause.",
                   "Частые причины: сбой WAM/BrokerPlugin, блокировка защитным ПО или некорректный перенос данных профиля. Сам по себе код не доказывает причину.",
                   "גורמים אפשריים: WAM/BrokerPlugin, תוכנת אבטחה או נדידת פרופיל שאינה נתמכת."),
-                T("Try Re-register WAM for the affected Windows user; inspect protection software and VDI/FSLogix profile exclusions. Do not erase TPM or disconnect the device.",
-                  "Попробуйте Re-register WAM для проблемного пользователя. Проверьте защитное ПО и исключения для VDI/FSLogix. Не очищайте TPM и не отключайте устройство от Entra.",
-                  "נסה רישום WAM מחדש למשתמש, ובדוק תוכנת אבטחה ופרופיל VDI. אל תמחק TPM ואל תנתק את המכשיר."),
+                T("Restart Windows; review BrokerPlugin and CloudExperienceHost in the affected session. Microsoft describes both registrations as temporary mitigation. Review security software and profile roaming with IT.",
+                  "Перезагрузите Windows, проверьте BrokerPlugin и CloudExperienceHost у проблемного пользователя. Регистрация обоих — временная мера. Проверьте с IT защитное ПО и перенос профилей.",
+                  "אתחל ובדוק BrokerPlugin ו-CloudExperienceHost אצל המשתמש. רישום שניהם הוא פתרון זמני. בדוק עם IT תוכנת אבטחה ונדידת פרופיל."),
                 SignInIssueScope.LocalRepair),
+            "80041008" => new(code,
+                T("Windows SLMGR / KMS invalid parameter", "Windows SLMGR / KMS — неверный параметр", "Windows SLMGR / KMS — פרמטר שגוי"),
+                T("Microsoft documented failures of some Windows licensing commands after the November 2026 security update. The code alone does not prove the issue or an Office licensing fault.",
+                  "Microsoft описала сбой некоторых команд лицензирования Windows после обновления ноября 2026. Код сам по себе не доказывает эту причину или сбой активации Office.",
+                  "Microsoft תיעדה כשל בפעולות רישוי Windows אחרי עדכון נובמבר 2026. הקוד אינו הוכחה לסיבה."),
+                T("For matching SLMGR symptoms, check the applicable November 13 out-of-band or superseding update with IT. Do not reset WAM or replace keys based on this code alone.",
+                  "При совпадении симптомов SLMGR проверьте с IT применимое внеочередное обновление от 13 ноября или заменяющее его. Не сбрасывайте WAM и не заменяйте ключи только по коду.",
+                  "אם תסמיני SLMGR תואמים, בדוק עם IT עדכון 13 בנובמבר או מחליף. אין לאפס WAM."),
+                SignInIssueScope.Administrator),
+            "8004DEC5" => new(code,
+                T("OneDrive cached identities", "OneDrive — кешированные учётные записи", "OneDrive — זהויות במטמון"),
+                T("Microsoft documents multiple cached identities as a common cause of this OneDrive for Business error.",
+                  "Microsoft описывает несколько кешированных учётных записей как частую причину этой ошибки OneDrive for Business.",
+                  "Microsoft מתארת ריבוי זהויות במטמון כגורם נפוץ."),
+                T("First check OneDrive Web and use OneDrive Repair. Microsoft's shared Office identity cleanup can sign out other apps; review with IT before using it.",
+                  "Сначала проверьте OneDrive Web и используйте OneDrive Repair. Очистка общей авторизации Office может нарушить вход в другие приложения; согласуйте её с IT.",
+                  "בדוק OneDrive Web והשתמש ב-OneDrive Repair. ניקוי זהות Office משותפת עלול לנתק יישומים אחרים; פנה ל-IT."),
+                SignInIssueScope.Administrator),
+            "8004DE80" or "8004DE86" => new(code,
+                T("OneDrive account or configuration", "OneDrive — аккаунт или конфигурация", "OneDrive — חשבון או תצורה"),
+                T("Microsoft documents account configuration and multiple-account identity problems.",
+                  "Microsoft описывает проблемы конфигурации аккаунта или нескольких учётных записей.",
+                  "Microsoft מתארת בעיות בתצורת חשבון או ריבוי חשבונות."),
+                T("Verify the intended account on the web; review OneDrive Repair and Microsoft's unlink/relink or reinstall guidance. Do not automatically reset shared Office sign-in.",
+                  "Проверьте нужный аккаунт в браузере; используйте OneDrive Repair и инструкцию Microsoft по переподключению или переустановке. Не сбрасывайте общий вход Office автоматически.",
+                  "בדוק חשבון בדפדפן והנחיות OneDrive Repair; אין לאפס זהות Office אוטומטית."),
+                SignInIssueScope.UserAction),
+            "8004DE85" or "8004DE8A" => new(code,
+                T("OneDrive account mismatch", "OneDrive — несоответствие аккаунта", "OneDrive — חשבון לא תואם"),
+                T("The account may be missing or personal/work account credentials may not match the intended account.",
+                  "Аккаунт может отсутствовать либо данные личного и рабочего аккаунтов перепутаны.",
+                  "ייתכן חשבון חסר או אי התאמה בין חשבון אישי וארגוני."),
+                T("Verify the correct account on OneDrive Web and in OneDrive settings. Ask IT if work-account access fails; do not reset WAM automatically.",
+                  "Проверьте правильный аккаунт в OneDrive Web и настройках клиента. При сбое рабочего аккаунта обратитесь в IT; не сбрасывайте WAM автоматически.",
+                  "בדוק חשבון נכון ב-OneDrive Web ובהגדרות. פנה ל-IT אם חשבון ארגוני נכשל."),
+                SignInIssueScope.UserAction),
             "AADSTS50155" => new(code,
                 T("Entra device authentication rejected", "Entra отклоняет аутентификацию устройства", "אימות המכשיר ב-Entra נדחה"),
                 T("The device identity cannot be authenticated to obtain a PRT. Device may be disabled, deleted, or not properly registered.",
@@ -176,7 +212,7 @@ internal static class SignInIssueAdvisor
     // verified fixes, and never query a remote service as the user types.
     private static readonly string[] KnownCodes =
     [
-        "1001", "80070005", "80090011", "80090016", "80090030", "80090031", "80090034", "CAA20003",
+        "1001", "80041008", "8004DEC5", "8004DE80", "8004DE86", "8004DE85", "8004DE8A", "80070005", "80090011", "80090016", "80090030", "80090031", "80090034", "CAA20003",
         "AADSTS50034", "AADSTS50055", "AADSTS50057", "AADSTS50058",
         "AADSTS50072", "AADSTS50076", "AADSTS50079", "AADSTS500121",
         "AADSTS50126", "AADSTS50127", "AADSTS50131", "AADSTS50155",
@@ -208,6 +244,10 @@ internal static class SignInIssueAdvisor
         if (prefix.Length >= 5 && ("-895352829".StartsWith(prefix, StringComparison.Ordinal) ||
             "3399614467".StartsWith(prefix, StringComparison.Ordinal)))
             return ["CAA20003"];
+        // OneDrive hexadecimal codes include letters. Keep autocomplete
+        // restricted to this fixed allowlist and the exact code-shaped prefix.
+        if (prefix.Length >= 4 && Regex.IsMatch(prefix, @"^8004[0-9A-F]{0,4}$", RegexOptions.CultureInvariant))
+            return KnownCodes.Where(x => x.StartsWith(prefix, StringComparison.Ordinal)).Take(7).ToArray();
         // Avoid echoing or retaining pasted account data, tokens or logs.
         if (prefix.Length == 0 || prefix.Length > 8 ||
             !Regex.IsMatch(prefix, @"^[0-9]{1,8}$", RegexOptions.CultureInvariant))
@@ -241,6 +281,9 @@ internal static class SignInIssueAdvisor
             if (aad.Length > 1) return "";
 
             var local = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match match in Regex.Matches(normalized,
+                @"\b(?:0x)?(?<code>80041008|8004DE(?:C5|80|86|85|8A))\b", options, timeout))
+                local.Add(match.Groups["code"].Value.ToUpperInvariant());
             foreach (Match match in Regex.Matches(normalized,
                 @"\b(?:0x)?(?<code>800900(?:11|16|30|31|34))\b", options, timeout))
                 local.Add(match.Groups["code"].Value);
@@ -294,6 +337,12 @@ internal static class SignInIssueAdvisor
             Explain("AADSTS50076").Scope == SignInIssueScope.UserAction &&
             Explain("AADSTS50155").Scope == SignInIssueScope.Administrator &&
             Explain("Something went wrong [1001]").Scope == SignInIssueScope.LocalRepair &&
+            Explain("0x80041008").Scope == SignInIssueScope.Administrator &&
+            Explain("0x8004dec5").Code == "8004DEC5" &&
+            Explain("0x8004de80").Scope == SignInIssueScope.UserAction &&
+            MatchingCodes("0x8004DE").Contains("8004DEC5") &&
+            ExtractCode("0x8004dec5 0x80090016") == "" &&
+            ExtractCode("0x80041008 AADSTS70008") == "" &&
             Explain("0x80090016").Scope == SignInIssueScope.Administrator &&
             Explain("0x80090034").Scope == SignInIssueScope.Administrator &&
             Explain("0x80090031").NextStep.Length > 30 &&

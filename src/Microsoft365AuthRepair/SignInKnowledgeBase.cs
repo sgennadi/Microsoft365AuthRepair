@@ -27,6 +27,63 @@ internal static class SignInKnowledgeBase
 
     internal static IReadOnlyList<SignInHelpArticle> All() =>
     [
+        new("wam-1001",
+            T("Microsoft known issue — error 1001", "Известная проблема Microsoft — ошибка 1001", "בעיה ידועה של Microsoft — שגיאה 1001"),
+            T("Desktop Office sign-in reports [1001]. Microsoft article updated 2023-11-17.",
+              "Вход в Office выдаёт [1001]. Статья Microsoft обновлена 17.11.2023.", "כניסה ל-Office נכשלת עם [1001]."),
+            T("Review both AAD BrokerPlugin and CloudExperienceHost for the affected user; check Office updates and profile roaming.",
+              "Проверьте BrokerPlugin и CloudExperienceHost у проблемного пользователя, обновления Office и перенос профилей.",
+              "בדוק את שני רכיבי WAM אצל המשתמש, עדכוני Office ונדידת פרופיל."),
+            T("Security software or profile management may interfere; the code does not prove the cause.",
+              "Могут мешать защитное ПО или управление профилями; код не доказывает причину.",
+              "תוכנת אבטחה או ניהול פרופיל עשויים להשפיע."),
+            T("Restart and consider both registrations as temporary mitigation. Use IT-supported security/profile review; no automatic security disable or TPM clear.",
+              "Перезагрузите ПК и рассмотрите регистрацию обоих компонентов как временную меру. Согласуйте проверку защиты и профиля с IT.",
+              "אתחל ושקול רישום שני רכיבים כפתרון זמני; פנה ל-IT."),
+            "Microsoft Support — error 1001", "https://support.microsoft.com/en-us/support/known-issues/error-something-went-wrong-1001-signing-in-to-microsoft-365-desktop-applications"),
+        new("office-blank-dialog",
+            T("Office blank startup dialog — November 2026", "Office — пустое окно при запуске (ноябрь 2026)", "Office — חלון ריק בהפעלה (נובמבר 2026)"),
+            T("An empty blocking dialog appears when starting Office, with no text or buttons. Microsoft marked fixed 2026-11-23.",
+              "При запуске Office появляется блокирующее пустое окно без текста и кнопок. Исправление от 23.11.2026.",
+              "חלון ריק חוסם את Office בהפעלה. תוקן ב-2026-11-23."),
+            T("Documented fixed Microsoft 365 Apps build: 16.0.20625.20142 (2611). Check installed build and approved channel.",
+              "Исправленная сборка Microsoft 365 Apps: 16.0.20625.20142 (2611). Проверьте версию и разрешённый канал.",
+              "גרסה מתוקנת 16.0.20625.20142 (2611); בדוק גרסה וערוץ מאושר."),
+            T("Known Office startup issue, not evidence of corrupted identity caches.", "Известный сбой Office, не доказательство повреждения кешей входа.", "תקלה ידועה בהפעלה, לא הוכחה למטמון פגום."),
+            T("Use the approved Office update route to an applicable fixed or later build. Do not downgrade, switch channels or reset WAM automatically.",
+              "Обновите Office согласованным способом до подходящей исправленной или более новой сборки. Не меняйте канал, не понижайте версию и не сбрасывайте WAM автоматически.",
+              "עדכן במסלול מאושר לגרסה מתאימה; אין לשנמך או לאפס WAM."),
+            "Microsoft Support — 2026-11-23", "https://support.microsoft.com/en-us/support/known-issues/blank-dialog-appears-open-office-app"),
+        new("windows-slmgr-nov2026",
+            T("Windows SLMGR 0x80041008 — November 2026", "Windows SLMGR 0x80041008 — ноябрь 2026", "Windows SLMGR 0x80041008 — נובמבר 2026"),
+            T("Some enterprise Windows licensing operations return invalid parameter after the November 2026 security update.",
+              "Некоторые команды лицензирования Windows после ноябрьского обновления выдают неверный параметр.",
+              "פעולות רישוי Windows מסוימות נכשלות אחרי עדכון נובמבר."),
+            T("Confirm SLMGR/KMS operation and Windows version, not Office activation.", "Уточните операцию SLMGR/KMS и версию Windows, а не активацию Office.", "ודא פעולה של SLMGR/KMS וגרסת Windows."),
+            T("Microsoft documented a limited Windows licensing issue; previously activated systems remain activated.", "Microsoft описала ограниченный сбой Windows; ранее активированные ПК сохраняют активацию.", "תקלה מוגבלת ברישוי Windows."),
+            T("Review the applicable 2026-11-13 OOB or superseding fix with IT; no automatic key replacement or WAM reset.", "Проверьте с IT подходящее внеочередное обновление 13.11.2026 или заменяющее; без автозамены ключей и сброса WAM.", "בדוק עדכון 2026-11-13 עם IT; אין להחליף מפתחות אוטומטית."),
+            "Microsoft Learn — Windows message center", "https://learn.microsoft.com/en-us/windows/release-health/windows-message-center"),
+        new("onedrive-identities",
+            T("OneDrive 0x8004DEC5 — cached identities", "OneDrive 0x8004DEC5 — кеш аккаунтов", "OneDrive 0x8004DEC5 — זהויות במטמון"),
+            T("OneDrive for Business cannot sign in with 0x8004DEC5.", "OneDrive for Business не входит с кодом 0x8004DEC5.", "כניסה ל-OneDrive נכשלת עם 0x8004DEC5."),
+            T("Check OneDrive Web and Advanced > OneDrive Repair; review current user and policy.", "Проверьте OneDrive Web и Advanced > OneDrive Repair, пользователя и политики.", "בדוק OneDrive Web וכלי OneDrive Repair."),
+            T("Multiple cached Office identities may be involved.", "Возможны несколько кешированных учётных записей Office.", "ייתכן ריבוי זהויות Office במטמון."),
+            T("Microsoft documents shared Office Identity registry cleanup and further cache cleanup. Back up and review with IT; these steps affect other apps. The separate OneDrive module does not perform them.", "Microsoft описывает очистку Identity в реестре Office и общих кешей. Сделайте резервную копию и согласуйте с IT: затрагиваются другие приложения. OneDrive Repair этого не выполняет.", "ניקוי זהות Office משותפת עלול להשפיע על יישומים אחרים; גבה ופנה ל-IT."),
+            "Microsoft Learn — OneDrive sign-in", "https://learn.microsoft.com/en-us/troubleshoot/sharepoint/sync/sign-into-onedrive-error-0x8004dec5"),
+        new("onedrive-config",
+            T("OneDrive 0x8004DE80 / 0x8004DE86", "OneDrive 0x8004DE80 / 0x8004DE86", "OneDrive 0x8004DE80 / 0x8004DE86"),
+            T("OneDrive for Business sign-in fails.", "Не удаётся войти в OneDrive for Business.", "כניסה ל-OneDrive נכשלת."),
+            T("Verify the intended account on the web and inspect the client configuration.", "Проверьте нужный аккаунт в браузере и конфигурацию клиента.", "בדוק חשבון ותצורת לקוח."),
+            T("Account configuration or multiple-account identity problems.", "Конфигурация аккаунта или несколько учётных записей.", "בעיה בתצורה או ריבוי חשבונות."),
+            T("Review OneDrive Repair and official unlink/relink or reinstall instructions. Confirm pending uploads are safe; shared Office cleanup requires separate review.", "Используйте OneDrive Repair и инструкцию по переподключению или переустановке. Проверьте незавершённые загрузки; общий сброс Office отдельно.", "בדוק OneDrive Repair והנחיות חיבור מחדש; ודא העלאות בטוחות."),
+            "Microsoft Learn — OneDrive configuration", "https://learn.microsoft.com/en-us/troubleshoot/sharepoint/sync/sign-into-onedrive-error-0x8004de80-or-0x8004de86"),
+        new("onedrive-account",
+            T("OneDrive 0x8004DE85 / 0x8004DE8A", "OneDrive 0x8004DE85 / 0x8004DE8A", "OneDrive 0x8004DE85 / 0x8004DE8A"),
+            T("OneDrive sign-in fails with an account mismatch.", "Сбой входа OneDrive при несоответствии аккаунта.", "כניסה נכשלת עקב אי התאמת חשבון."),
+            T("Verify the intended personal or work account in browser and OneDrive settings.", "Проверьте правильный личный или рабочий аккаунт в браузере и настройках OneDrive.", "בדוק חשבון אישי או ארגוני נכון."),
+            T("Account may be missing or the account types may be mixed.", "Аккаунт может отсутствовать или типы аккаунтов перепутаны.", "ייתכן חשבון חסר או סוג חשבון שגוי."),
+            T("Use the correct account and contact IT if corporate access fails. No automatic identity reset.", "Используйте правильный аккаунт и обратитесь в IT при отказе корпоративного доступа. Без автоматического сброса.", "השתמש בחשבון הנכון ופנה ל-IT; אין איפוס אוטומטי."),
+            "Microsoft Learn — OneDrive account", "https://learn.microsoft.com/en-us/troubleshoot/sharepoint/sync/sign-into-onedrive-error-0x8004de85-or-0x8004de8a"),
         new("work-wam",
             T("Work account — WAM / BrokerPlugin", "Рабочая учётная запись — WAM / BrokerPlugin", "חשבון עבודה — WAM / BrokerPlugin"),
             T("Word, Outlook or Teams repeatedly asks to sign in or reports [1001].",
@@ -348,7 +405,12 @@ internal static class SignInKnowledgeBase
     internal static SignInHelpArticle? ByCode(string code) =>
         (code.ToUpperInvariant()) switch
         {
-            "1001" or "AADSTS50127" => Get("work-wam"),
+            "1001" => Get("wam-1001"),
+            "80041008" => Get("windows-slmgr-nov2026"),
+            "8004DEC5" => Get("onedrive-identities"),
+            "8004DE80" or "8004DE86" => Get("onedrive-config"),
+            "8004DE85" or "8004DE8A" => Get("onedrive-account"),
+            "AADSTS50127" => Get("work-wam"),
             "AADSTS50155" => Get("device-trust"),
             "AADSTS53000" or "AADSTS53001" or "AADSTS53002" or "AADSTS53003"
                 or "AADSTS530035" => Get("conditional-access"),
@@ -389,7 +451,9 @@ internal static class SignInKnowledgeBase
     internal static bool IsMicrosoftLearn(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
         uri.Scheme == Uri.UriSchemeHttps &&
-        uri.Host.Equals("learn.microsoft.com", StringComparison.OrdinalIgnoreCase);
+        uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
+        (uri.Host.Equals("learn.microsoft.com", StringComparison.OrdinalIgnoreCase) ||
+         uri.Host.Equals("support.microsoft.com", StringComparison.OrdinalIgnoreCase));
 
     internal static bool SelfTest()
     {
@@ -414,6 +478,15 @@ internal static class SignInKnowledgeBase
                 !string.IsNullOrWhiteSpace(x.Symptom) &&
                 !string.IsNullOrWhiteSpace(x.Check) &&
                 !string.IsNullOrWhiteSpace(x.SafeAction)) &&
+            ByCode("1001")?.Key == "wam-1001" &&
+            ByCode("80041008")?.Key == "windows-slmgr-nov2026" &&
+            ByCode("8004DEC5")?.Key == "onedrive-identities" &&
+            ByCode("8004DE86")?.Key == "onedrive-config" &&
+            ByCode("8004DE8A")?.Key == "onedrive-account" &&
+            Get("office-blank-dialog").Check.Contains("16.0.20625.20142", StringComparison.Ordinal) &&
+            !IsMicrosoftLearn("https://support.microsoft.com.evil.test/") &&
+            !IsMicrosoftLearn("https://user@support.microsoft.com/") &&
+            !IsMicrosoftLearn("https://support.microsoft.com:8443/") &&
             ByCode("AADSTS53003")?.Key == "conditional-access" &&
             ByCode("AADSTS50076")?.Key == "mfa" &&
             ByCode("AADSTS70008")?.Key == "expired-grant" &&
