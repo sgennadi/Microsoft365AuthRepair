@@ -4,6 +4,8 @@
 
 A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM), Office sign-in and Office licensing**. It explains what needs attention before offering a repair. Read-only checks do not change account, TPM or BitLocker settings.
 
+> Published Stable is still v1.0.7. The v1.0.8 development branch is prepared for pilot verification. See [upcoming release notes](docs/releases/v1.0.8.md) and [pilot checklist](docs/PILOT-1.0.8.md).
+
 ## Download
 
 | Platform | Download |

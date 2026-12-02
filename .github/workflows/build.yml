@@ -1,6 +1,12 @@
 name: Microsoft 365 Auth Repair - Stable x64 and ARM64
 on:
   workflow_dispatch:
+    inputs:
+      publish_stable:
+        description: 'Publish tested stable version from main after review'
+        type: boolean
+        required: true
+        default: false
   push:
     branches: [main]
     paths:
@@ -108,6 +114,16 @@ jobs:
             throw 'Runtime PowerShell call-site allowlist changed; review the explicit optional paths.'
           }
           Write-Host 'Direct runtime PowerShell call-site allowlist verified; optional fallbacks only.'
+      - name: Check release metadata consistency
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
+          $g = $project.Project.PropertyGroup
+          $v = [string]$g.Version
+          if ($v -cne '1.0.8' -or [string]$g.FileVersion -cne "$v.0" -or [string]$g.InformationalVersion -cne $v) { throw 'Release metadata mismatch.' }
+          if (-not (Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw).Contains('internal const string Version = "' + $v + '";')) { throw 'Runtime version mismatch.' }
+          if (-not (Test-Path "docs/releases/v$v.md")) { throw 'Missing release notes.' }
       - name: Build self-contained x64 and ARM64 executables
         shell: pwsh
         run: |
@@ -124,6 +140,37 @@ jobs:
             $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
           } | Set-Content artifacts/SHA256SUMS.txt -Encoding ascii
+      - name: Verify packaged EXE architecture and version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = @{ 'win-x64' = 0x8664; 'win-arm64' = 0xAA64 }
+          foreach ($rid in @('win-x64','win-arm64')) {
+            $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "artifacts/Microsoft365AuthRepair-$rid.zip").Path)
+            $tmp = Join-Path $env:RUNNER_TEMP ("m365-package-" + [guid]::NewGuid().ToString("N"))
+            try {
+              if ($archive.Entries.Count -ne 1 -or $archive.Entries[0].FullName -cne 'Microsoft365AuthRepair.exe') { throw "Unexpected archive contents: $rid" }
+              New-Item -ItemType Directory -Path $tmp | Out-Null
+              $exe = Join-Path $tmp 'Microsoft365AuthRepair.exe'
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.Entries[0], $exe)
+              $s = [IO.File]::OpenRead($exe)
+              $r = [IO.BinaryReader]::new($s)
+              try {
+                if ($s.Length -lt 1024 -or $r.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS header.' }
+                $s.Position = 0x3c
+                $pe = $r.ReadInt32()
+                if ($pe -lt 64 -or $pe -gt ($s.Length - 24)) { throw 'Invalid PE offset.' }
+                $s.Position = $pe
+                if ($r.ReadUInt32() -ne 0x4550 -or $r.ReadUInt16() -ne $expected[$rid]) { throw "Incorrect architecture: $rid" }
+              } finally { $r.Dispose(); $s.Dispose() }
+              if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -cne '1.0.8.0') { throw 'Incorrect file version.' }
+              if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath "publish/$rid/Microsoft365AuthRepair.exe" -Algorithm SHA256).Hash) { throw 'Archive differs from built executable.' }
+              Write-Host "Package verified: $rid"
+            } finally {
+              $archive.Dispose()
+              if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+            }
+          }
       - name: Parse protected PowerShell fallback without executing it
         shell: pwsh
         run: |
@@ -399,16 +446,16 @@ jobs:
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Microsoft365AuthRepair-v1.0.7-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.8-x64-arm64
           path: artifacts/*
           if-no-files-found: error
           retention-days: 14
 
 
   publish-stable:
-    name: Publish immutable Stable v1.0.7 release
+    name: Publish immutable Stable v1.0.8 release
     needs: windows-publish
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_stable == true }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -420,7 +467,7 @@ jobs:
       - name: Fetch verified x64 and ARM64 packages
         uses: actions/download-artifact@v4
         with:
-          name: Microsoft365AuthRepair-v1.0.7-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.8-x64-arm64
           path: release-assets
       - name: Validate stable version, archive contents and both SHA-256 packages
         shell: pwsh
@@ -428,8 +475,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
           $version = [string]$project.Project.PropertyGroup.Version
-          if ($version -cne '1.0.7') {
-            throw "Stable v1.0.7 required, got: $version"
+          if ($version -cne '1.0.8') {
+            throw "Stable v1.0.8 required, got: $version"
           }
           $repairVersion = Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw
           if (-not $repairVersion.Contains('internal const string Version = "' + $version + '";')) {
@@ -455,7 +502,7 @@ jobs:
             finally { $archive.Dispose() }
           }
           Write-Host "Stable package verification passed: $version"
-      - name: Publish immutable Stable v1.0.7 GitHub release
+      - name: Publish immutable Stable v1.0.8 GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -463,7 +510,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj | head -1)"
-          test "$version" = "1.0.7"
+          test "$version" = "1.0.8"
           tag="v$version"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag already exists; refusing to overwrite an immutable stable release."
@@ -475,5 +522,5 @@ jobs:
             release-assets/SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
             --title "Microsoft 365 Auth Repair $version (Stable)" \
-            --notes-file docs/releases/v1.0.7.md \
+            --notes-file docs/releases/v1.0.8.md \
             --latest
