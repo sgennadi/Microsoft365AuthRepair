@@ -164,6 +164,12 @@ internal static class SmartRepairEngine
                     "Проверьте корпоративные настройки в технических подробностях и уточните в IT действующие политики и события. Не меняйте политики и защиту автоматически.",
                     "בדוק את הגדרות הארגון בפרטים הטכניים ופנה ל-IT. אין לשנות מדיניות או הגנה באופן אוטומטי."), false, true);
 
+        if (wam.TokenEventState is ("ACCOUNT_MISMATCH_OBSERVED" or "TOKEN_TASK_EXCEPTION_OBSERVED"))
+        {
+            var issue = SignInIssueAdvisor.Explain(wam.TokenEventState == "ACCOUNT_MISMATCH_OBSERVED" ? "CAA100D8" : "CAA5011E");
+            return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep, false, false);
+        }
+
         if (SignalIs(wam, "BrokerPlugin", WamSignalState.Attention))
         {
             var blocked = preflight?.OfficeAppsRunning == true;
@@ -255,6 +261,7 @@ internal static class SmartRepairEngine
                     "Дальнейший сброс авторизации для этого случая не рекомендуется.",
                     "לא מומלץ תיקון זהות נוסף במקרה זה."), false, false);
 
+        if (basic.Action == SmartRepairAction.ReviewSignInError) return basic;
         var code = SignInScenarioEvidence.NormalizeCode(evidence.ErrorCode);
         var issue = code.Length == 0 ? null : SignInIssueAdvisor.Explain(code);
         if (issue is not null && (issue.Scope == SignInIssueScope.Administrator ||
@@ -417,7 +424,10 @@ internal static class SmartRepairEngine
             "\nKeySignTest: FAILED", true);
         var fakeVolume = new OfficeLicenseSnapshot(true, "Office volume / LTSC", "16.0.1",
             null, null, true, null, null, null, false);
-        return Evaluate(baseResult, null, basePreflight, true).Action == SmartRepairAction.VerifyAppSignIn &&
+        var mismatch = baseResult with { TokenEventState = "ACCOUNT_MISMATCH_OBSERVED" };
+        return Evaluate(mismatch, null, basePreflight, true).Action == SmartRepairAction.ReviewSignInError &&
+            !Evaluate(mismatch, null, basePreflight, true).SafeToOfferRepair &&
+            Evaluate(baseResult, null, basePreflight, true).Action == SmartRepairAction.VerifyAppSignIn &&
             Evaluate(missingBroker, null, basePreflight, true).Action == SmartRepairAction.ReRegisterWam &&
             Evaluate(missingBroker, null, basePreflight with { AppxDeploymentRestricted = true }, true)
                 .Action == SmartRepairAction.ReviewPolicy &&

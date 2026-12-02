@@ -11,7 +11,10 @@ internal sealed record OneDriveOutcome(string Code, bool ResetUncertain = false)
 
 internal sealed record OneDriveSnapshot(string Installation, string Version, string Running,
     string SyncBlocked, string PersonalBlocked, string AllowedTenants, string BlockedTenants,
-    string PreSignInNetwork, string AutoSignIn, string PreSignInConfig, string Broker, string Cloud, string Network);
+    string PreSignInNetwork, string AutoSignIn, string PreSignInConfig, string Broker, string Cloud, string Network)
+{
+    internal WamAccountEvidence Account { get; init; } = WamAccountEvidence.Unknown;
+}
 
 internal static class OneDriveRepairService
 {
@@ -292,6 +295,7 @@ internal static class OneDriveRepairService
         var broker = Task.Run(() => NativeAppxProbe.Capture("broker", 12));
         var cloud = Task.Run(() => NativeAppxProbe.Capture("cloud", 12));
         var transport = MicrosoftNetworkProbe.CheckLoginAsync(default);
+        var accounts = WamAccountEvidence.CaptureAsync();
         var config = SafePath(ConfigPath(), false) ? "PRESENT" : "MISSING";
         var sync = SyncBlocked();
         var personal = Policy(RegistryHive.CurrentUser, Policies, "DisablePersonalSync");
@@ -303,7 +307,8 @@ internal static class OneDriveRepairService
         return new(exe is null ? "NOT_DETECTED" : candidates.Length > 1 ? "MULTIPLE_SUPPORTED_PATHS" : "DETECTED",
             version, active.Length == 0 ? "STOPPED" : "RUNNING", sync, personal, allow, block,
             preNetwork, autoSignIn, config, PackageState(await broker.ConfigureAwait(false)),
-            PackageState(await cloud.ConfigureAwait(false)), NetworkState(net.Outcome));
+            PackageState(await cloud.ConfigureAwait(false)), NetworkState(net.Outcome))
+        { Account = await accounts.ConfigureAwait(false) };
     }
 
     internal static bool CanAct(string syncBlocked, bool installed) =>
@@ -558,6 +563,9 @@ internal sealed class OneDriveRepairForm : Form
     private readonly ProgressBar progressBar = new() { Dock = DockStyle.Fill, Height = 12,
         Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 35, Visible = false };
     private readonly Button copy = UiTheme.CreateActionButton(T("Copy diagnostics", "Копировать диагностику", "העתק אבחון"));
+    private readonly Button manageAccounts = UiTheme.CreateActionButton(T("Manage Windows Accounts", "Учётные записи Windows", "ניהול חשבונות Windows"));
+    private WamTokenSample? beforeAccountReview;
+    private DateTimeOffset? accountReviewStarted;
     private readonly Button acknowledge = UiTheme.CreateActionButton(T("Reset finished", "Сброс завершён", "האיפוס הסתיים"));
     private string lastOutcome = "";
     private string guardState = "UNVERIFIED";
@@ -595,7 +603,7 @@ internal sealed class OneDriveRepairForm : Form
         root.Controls.Add(progressBar, 0, 2);
         root.Controls.Add(output, 0, 3);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        actions.Controls.AddRange([check, restart, reset, refresh, copy, acknowledge, close]);
+        actions.Controls.AddRange([check, restart, reset, refresh, manageAccounts, copy, acknowledge, close]);
         root.Controls.Add(actions, 0, 4);
         var links = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
         void Link(string title, string url)
@@ -630,6 +638,20 @@ internal sealed class OneDriveRepairForm : Form
         restart.Click += async (_, _) => await Run(OneDriveAction.Restart);
         reset.Click += async (_, _) => await Run(OneDriveAction.Reset);
         refresh.Click += async (_, _) => await Run(OneDriveAction.RefreshSignIn);
+        manageAccounts.Click += async (_, _) =>
+        {
+            if (busy || snapshot is null || !GuardReady) return;
+            SetBusy(true);
+            try
+            {
+                beforeAccountReview = await WamTokenSample.CaptureAsync();
+                accountReviewStarted = DateTimeOffset.UtcNow;
+                status.Text = WamAccountEvidence.OpenWindowsAccounts()
+                    ? T("Review the intended account; try interactive sign-in, then Check.", "Проверьте нужный аккаунт, войдите интерактивно, затем Check.", "בדוק את החשבון, היכנס ובדוק שוב.")
+                    : T("Could not open Windows Accounts.", "Не удалось открыть учётные записи Windows.", "לא ניתן לפתוח חשבונות Windows.");
+            }
+            finally { SetBusy(false); }
+        };
         copy.Click += (_, _) =>
         {
             try
@@ -682,8 +704,10 @@ internal sealed class OneDriveRepairForm : Form
         acknowledge.Enabled = !value && resetUncertain;
         bool allowed = !value && GuardReady && snapshot is not null &&
             OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.Installation != "NOT_DETECTED");
-        restart.Enabled = reset.Enabled = allowed;
-        refresh.Enabled = allowed && snapshot?.PreSignInConfig == "PRESENT";
+        restart.Enabled = allowed;
+        reset.Enabled = allowed && snapshot?.Account.Events.NeedsReview != true;
+        refresh.Enabled = reset.Enabled && snapshot?.PreSignInConfig == "PRESENT";
+        manageAccounts.Enabled = !value && GuardReady && snapshot is not null;
     }
 
     private async Task RefreshDiagnosticsAsync()
@@ -701,6 +725,13 @@ internal sealed class OneDriveRepairForm : Form
             return T("OneDrive installation not detected.", "Установка OneDrive не обнаружена.", "התקנת OneDrive לא זוהתה.");
         if (!OneDriveRepairService.CanAct(s.SyncBlocked, true))
             return T("Policy blocks sync or is unverified. Review with IT.", "Синхронизация запрещена или политика не проверена. Проверьте с IT.", "סנכרון חסום או מדיניות לא אומתה.");
+        if (s.Account.Events.MismatchCount > 0)
+            return T("0xCAA100D8: review Windows/app accounts and try interactive sign-in. Do not repeat reset.",
+                "0xCAA100D8: проверьте аккаунт Windows и приложения, выполните интерактивный вход. Не повторяйте Reset.",
+                "0xCAA100D8: בדוק חשבון Windows והיישום; אין לחזור על איפוס.");
+        if (s.Account.Events.NeedsReview)
+            return T("0xCAA5011E: review the primary broker error before reset.",
+                "0xCAA5011E: проверьте основной код брокера до сброса.", "0xCAA5011E: בדוק שגיאה ראשית לפני איפוס.");
         if (s.Broker != "OK" || s.Cloud != "OK")
             return T("Review the identity package evidence; do not reset shared identity blindly.", "Проверьте компоненты входа; не сбрасывайте общую авторизацию вслепую.", "בדוק רכיבי זהות; אין לאפס זהות ללא אבחון.");
         if (s.Network != "HTTPS_RESPONSE")
@@ -730,6 +761,9 @@ internal sealed class OneDriveRepairForm : Form
                 "AAD BrokerPlugin: " + s.Broker, "CloudExperienceHost: " + s.Cloud,
                 "Microsoft login HTTPS: " + s.Network,
                 "OneDrive operation guard: " + guardState, "",
+                s.Account.Format(), "",
+                beforeAccountReview is not null && accountReviewStarted.HasValue
+                    ? WamTokenSample.Compare(beforeAccountReview, s.Account.Events, accountReviewStarted.Value) : "",
                 T("DisableAutoConfig concerns automatic sign-in, not all manual sign-ins. Personal/tenant restrictions may be intentional; consult IT.",
                   "DisableAutoConfig ограничивает автоматический, но не весь ручной вход. Ограничения организаций могут быть намеренными; согласуйте с IT.",
                   "DisableAutoConfig מגביל כניסה אוטומטית ולא כל כניסה ידנית. פנה ל-IT."),
@@ -786,6 +820,12 @@ internal sealed class OneDriveRepairForm : Form
         form.snapshot = form.snapshot with { SyncBlocked = "0", PreSignInConfig = "MISSING" };
         form.SetBusy(false);
         if (!form.restart.Enabled || !form.reset.Enabled || form.refresh.Enabled) return false;
+        form.snapshot = form.snapshot with { Account = WamAccountEvidence.Unknown with
+            { Events = new WamTokenSample("OK", false, DateTimeOffset.UtcNow,
+                [new AuthEvent(DateTimeOffset.UtcNow, 1098, 2, "PROCESS_USER", "0XCAA100D8")]) } };
+        form.SetBusy(false);
+        if (!form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || !form.manageAccounts.Enabled) return false;
+        form.snapshot = form.snapshot with { Account = WamAccountEvidence.Unknown };
         form.guardState = "BUSY";
         form.SetBusy(false);
         if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || form.acknowledge.Enabled) return false;
@@ -800,6 +840,7 @@ internal sealed class OneDriveRepairForm : Form
     private async Task Run(OneDriveAction action)
     {
         if (busy || !GuardReady || snapshot is null || !OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.Installation != "NOT_DETECTED")) return;
+        if (action != OneDriveAction.Restart && snapshot.Account.Events.NeedsReview) return;
         string question = action switch
         {
             OneDriveAction.Reset => T("Reset disconnects all sync connections and triggers full resync. Save files, confirm pending uploads are safe and continue?",
@@ -822,6 +863,14 @@ internal sealed class OneDriveRepairForm : Form
         });
         try
         {
+            status.Text = StageText(OneDriveStage.Preflight);
+            beforeAccountReview = await WamTokenSample.CaptureAsync();
+            accountReviewStarted = DateTimeOffset.UtcNow;
+            if (action != OneDriveAction.Restart && beforeAccountReview.NeedsReview)
+            {
+                await CaptureCoreAsync();
+                return;
+            }
             var result = await Task.Run(() => OneDriveRepairService.Execute(action, progress));
             lastOutcome = result.Code;
             status.Text = StageText(OneDriveStage.Rechecking);

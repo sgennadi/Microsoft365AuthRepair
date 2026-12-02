@@ -465,6 +465,8 @@ internal static class SignInKnowledgeBase
             return Get("device-trust");
         if (State("EntraDeviceKey") == WamSignalState.Attention)
             return Get("device-key");
+        if (result.TokenEventState == "ACCOUNT_MISMATCH_OBSERVED") return Get("wam-account-mismatch");
+        if (result.TokenEventState == "TOKEN_TASK_EXCEPTION_OBSERVED") return Get("wam-token-task");
         if (State("BrokerPlugin") == WamSignalState.Attention)
             return Get("work-wam");
         if (State("AzureAdPrt") == WamSignalState.Attention)

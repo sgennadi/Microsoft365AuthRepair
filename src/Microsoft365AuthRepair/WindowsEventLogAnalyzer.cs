@@ -38,12 +38,15 @@ internal static class WindowsEventLogProbe
     // remote session, log file or provider name. The read-only child process
     // contains any blocking Windows API call, including message formatting.
     private static bool ValidRequest(string channel, int hours) =>
-        Channels.Contains(channel, StringComparer.Ordinal) && hours is (24 or 72);
+        Channels.Contains(channel, StringComparer.Ordinal) &&
+        (hours is (24 or 72) || (hours == 0 && channel == Channels[0]));
 
     internal static string BuildQuery(string channel, int hours)
     {
         if (!ValidRequest(channel, hours))
             throw new ArgumentException("Invalid event log query.");
+        if (hours == 0)
+            return "*[System[EventID=1098 and (Level=1 or Level=2 or Level=3) and TimeCreated[timediff(@SystemTime) <= 900000]]]";
         var milliseconds = (hours * 3600000L).ToString(CultureInfo.InvariantCulture);
         return "*[System[(Level=1 or Level=2 or Level=3) and " +
             "TimeCreated[timediff(@SystemTime) <= " + milliseconds + "]]]";
@@ -108,7 +111,7 @@ internal static class WindowsEventLogProbe
                 if (record is null) break;
                 scanned++;
                 string scope = ScopeOf(record.UserId?.Value, own);
-                if (scope == "SKIP") { skipped++; continue; }
+                if (scope == "SKIP" || (hours == 0 && scope != "PROCESS_USER")) { skipped++; continue; }
                 if (record.TimeCreated is not DateTime created ||
                     record.Level is not byte level || level is < 1 or > 3 ||
                     record.Id is < 0 or > 65535)
@@ -145,9 +148,8 @@ internal static class WindowsEventLogProbe
 
     internal static int RunReadOnlyWorker(string channel, string window)
     {
-        if (window is not ("24" or "72") ||
-            !int.TryParse(window, NumberStyles.None, CultureInfo.InvariantCulture, out int hours) ||
-            !ValidRequest(channel, hours)) return 2;
+        int hours = window switch { "24" => 24, "72" => 72, "15m-1098" => 0, _ => -1 };
+        if (!ValidRequest(channel, hours)) return 2;
         try
         {
             var snapshot = ReadNative(channel, hours);
@@ -217,7 +219,7 @@ internal static class WindowsEventLogProbe
         {
             if (!ValidRequest(channel, hours)) throw new ArgumentException("Invalid event log query.");
             var response = ExternalCommand.Run(Application.ExecutablePath,
-                ["--read-only-event-log", channel, hours.ToString(CultureInfo.InvariantCulture)],
+                ["--read-only-event-log", channel, hours == 0 ? "15m-1098" : hours.ToString(CultureInfo.InvariantCulture)],
                 TimeoutSeconds);
             return response.ExitCode == 0 ? Parse(channel, response.StdOut) : Unavailable(channel);
         }
@@ -225,6 +227,9 @@ internal static class WindowsEventLogProbe
         catch (UnauthorizedAccessException) { return Unavailable(channel, "ACCESS_DENIED"); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return Unavailable(channel); }
     }
+
+    internal static Task<AuthEventChannel> ScanRecentWamAsync() =>
+        Task.Run(() => ReadChannel(Channels[0], 0));
 
     internal static async Task<AuthEventChannel[]> ScanAsync(int hours)
     {
@@ -272,6 +277,11 @@ internal static class WindowsEventLogProbe
             query == "*[System[(Level=1 or Level=2 or Level=3) and TimeCreated[timediff(@SystemTime) <= 86400000]]]" &&
             BuildQuery(log, 72).Contains("259200000", StringComparison.Ordinal) &&
             RunReadOnlyWorker("Application", "24") == 2 &&
+            BuildQuery(log, 0).Contains("EventID=1098", StringComparison.Ordinal) &&
+            BuildQuery(log, 0).Contains("900000", StringComparison.Ordinal) &&
+            RunReadOnlyWorker(Channels[1], "15m-1098") == 2 &&
+            RunReadOnlyWorker(log, "0") == 2 &&
+            ExtractCodes("Error: 0xCAA100D8 Log: 0xcaa5011e") == "0XCAA100D8,0XCAA5011E" &&
             RunReadOnlyWorker(log, "25") == 2 &&
             RunReadOnlyWorker(log, "024") == 2 &&
             RunReadOnlyWorker(log + " ", "24") == 2 &&
