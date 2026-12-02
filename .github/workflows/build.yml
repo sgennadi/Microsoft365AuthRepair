@@ -455,7 +455,15 @@ jobs:
   publish-stable:
     name: Publish immutable Stable v1.0.8 release
     needs: windows-publish
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_stable == true }}
+    # The explicit user-approved v1.0.8 publication is restricted to this
+    # single transition from the reviewed main commit and exact commit message.
+    # The regular manual dispatch remains available; normal pushes cannot publish.
+    if: >-
+      ${{ github.ref == 'refs/heads/main' &&
+          ((github.event_name == 'workflow_dispatch' && inputs.publish_stable == true) ||
+           (github.event_name == 'push' &&
+            github.event.before == 'a5d839248e96f26d3787c04f6d99d2ede96da92e' &&
+            github.event.head_commit.message == 'Publish approved Stable v1.0.8 2026-12-02')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
