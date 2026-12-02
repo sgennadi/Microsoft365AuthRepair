@@ -36,29 +36,45 @@ internal static partial class OneDriveRepairService
             ? id : throw new IOException("Setup marker invalid.");
     }
 
-    // Conservative: any visible OneDriveSetup process, including other
-    // sessions, blocks a new setup or acknowledgment. No process is killed.
+    // Conservative: known visible OneDrive setup/updater processes, including
+    // other sessions, block repair or acknowledgment. This name sample cannot
+    // prove that all delegated installation activity has ended. No process is killed.
     private static bool SetupProcessAbsent()
     {
-        var processes = Process.GetProcessesByName("OneDriveSetup");
-        try { return processes.Length == 0; }
-        finally { foreach (var process in processes) process.Dispose(); }
+        foreach (string name in new[] { "OneDriveSetup", "OneDriveStandaloneUpdater", "OneDriveUpdater" })
+        {
+            var processes = Process.GetProcessesByName(name);
+            try { if (processes.Length != 0) return false; }
+            finally { foreach (var process in processes) process.Dispose(); }
+        }
+        return true;
     }
 
-    private static void ClearSetupPending(string root, Guid id)
+    private static void ClearSetupPending(string root, Guid id, bool launchMayHaveOccurred = true)
     {
-        if (ReadSetupPending(root) != id || !SetupProcessAbsent())
+        if (ReadSetupPending(root) != id || (launchMayHaveOccurred && !SetupProcessAbsent()))
             throw new IOException("Setup completion not verified.");
         string folder = SetupDirectory(root, id);
         string file = Path.Combine(folder, "OneDriveSetup.exe");
         if (SafePath(folder, true))
         {
             if (SafePath(file, false)) File.Delete(file);
-            // Never recursively remove vendor-created or unrelated files.
-            Directory.Delete(folder, false);
+            // Retain any vendor-created or unrelated files. Their presence
+            // is not evidence that Setup still runs. Never recursively delete.
+            if (!Directory.EnumerateFileSystemEntries(folder).Any())
+                Directory.Delete(folder, false);
         }
         File.Delete(Path.Combine(root, SetupPendingName));
         if (HasPendingSetup(root)) throw new IOException("Setup marker remains.");
+    }
+
+    private static void DiscardUnlaunchedSetup(string root, Guid id)
+    {
+        try { ClearSetupPending(root, id, launchMayHaveOccurred: false); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Any unverifiable cleanup keeps its marker for explicit review.
+        }
     }
 
     internal static Guid? PendingSetupId()
@@ -98,10 +114,15 @@ internal static partial class OneDriveRepairService
         webWorks && s is not null && s.Installation == "DETECTED" &&
         s.InstallScope == "CURRENT_USER" && CanAct(s.SyncBlocked, true) &&
         s.Broker == "OK" && s.Cloud == "OK" && s.Network == "HTTPS_RESPONSE" &&
-        s.SyncEndpoints.Length > 0 && s.SyncEndpoints.All(e => e.Reachable) &&
+        SetupEndpointsVerified(s.SyncEndpoints) &&
         !s.Account.Events.Limited && !s.Account.Events.NeedsReview &&
         history.Entry is { Report: OneDriveReportedResult.StillFails, FinishedUtc: not null,
             Action: OneDriveAction.Reset or OneDriveAction.RefreshSignIn };
+
+    private static bool SetupEndpointsVerified(NetworkEndpointResult[] endpoints) =>
+        endpoints.Length == MicrosoftNetworkProbe.OneDriveHosts.Length &&
+        MicrosoftNetworkProbe.OneDriveHosts.All(host =>
+            endpoints.Count(e => string.Equals(e.Host, host, StringComparison.Ordinal) && e.Reachable) == 1);
 
     private static string RequireSetupTarget()
     {
@@ -140,70 +161,117 @@ internal static partial class OneDriveRepairService
             // durable marker identifies only our own staging directory.
             var id = Guid.NewGuid();
             MarkSetupPending(root, id);
-            string folder = SetupDirectory(root, id);
-            if (SafePath(folder, true)) throw new IOException("Staging directory already exists.");
-            Directory.CreateDirectory(folder);
-            if (!SafePath(folder, true)) throw new IOException("Staging directory not verified.");
-            string staged = Path.Combine(folder, "OneDriveSetup.exe");
-            using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            bool launchMayHaveOccurred = false;
+            try
             {
-                if (!Native.IsExpectedLocalFile(input.SafeFileHandle, source) ||
-                    input.Length < 1024 || input.Length > OneDriveInstallerTrust.MaxBytes)
-                    throw new IOException("Installer source not verified.");
-                using var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                if (!Native.IsExpectedLocalFile(output.SafeFileHandle, staged))
-                    throw new IOException("Installer staging path not verified.");
-                await input.CopyToAsync(output).ConfigureAwait(false);
-                output.Flush(flushToDisk: true);
-            }
-
-            // Deny writes and deletion to the staged executable between the
-            // isolated signature check and CreateProcess. Same-user boundary,
-            // not a privilege boundary. Never launch the selected source.
-            using (var pinned = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                if (!Native.IsExpectedLocalFile(pinned.SafeFileHandle, staged) ||
-                    await OneDriveInstallerTrust.CaptureAsync(staged).ConfigureAwait(false)
-                        != OneDriveInstallerTrust.Result.Verified)
-                    return new("SETUP_TRUST_FAILED");
-
-                before = await WamTokenSample.CaptureAsync().ConfigureAwait(false);
-                if (before.Limited || before.NeedsReview || !SetupProcessAbsent() ||
-                    !string.Equals(RequireSetupTarget(), target, StringComparison.OrdinalIgnoreCase) ||
-                    RecoveryGate(OneDriveRecoveryHistory.Read(), expected).Length != 0)
-                    return new("SETUP_PREREQUISITES");
-                started = DateTimeOffset.UtcNow;
-                observation = OneDriveRecoveryEntry.Start(OneDriveAction.RepairInstallation, started.Value, before);
-                OneDriveRecoveryHistory.Write(observation);
-                // Interactive vendor setup, no shell, no elevation verb, no
-                // switches. Do not stop/kill the client ourselves.
-                progress?.Report(OneDriveStage.Starting);
-                using var process = Process.Start(new ProcessStartInfo(staged)
+                string folder = SetupDirectory(root, id);
+                if (SafePath(folder, true)) throw new IOException("Staging directory already exists.");
+                Directory.CreateDirectory(folder);
+                if (!SafePath(folder, true)) throw new IOException("Staging directory not verified.");
+                string staged = Path.Combine(folder, "OneDriveSetup.exe");
+                using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    UseShellExecute = false, WorkingDirectory = folder
-                });
-                if (process is null) throw new IOException("Setup process not obtained.");
-                // Hold the verified executable through launch, then release
-                // it so the installer can use its normal file handling.
-                pinned.Dispose();
-                using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
-                string result;
-                try
-                {
-                    await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-                    result = process.ExitCode == 0 ? "SETUP_EXITED" : "SETUP_EXIT_NONZERO";
+                    if (!Native.IsExpectedLocalFile(input.SafeFileHandle, source) ||
+                        input.Length < 1024 || input.Length > OneDriveInstallerTrust.MaxBytes)
+                        throw new IOException("Installer source not verified.");
+                    using var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    if (!Native.IsExpectedLocalFile(output.SafeFileHandle, staged))
+                        throw new IOException("Installer staging path not verified.");
+                    await input.CopyToAsync(output).ConfigureAwait(false);
+                    output.Flush(flushToDisk: true);
                 }
-                catch (OperationCanceledException) { result = "SETUP_NOT_VERIFIED"; }
-                // Setup may delegate work to another process. Never assume
-                // its exit proves install completion, and never kill it.
-                OneDriveRecoveryHistory.Write(observation.Complete(result, DateTimeOffset.UtcNow));
-                return new(result) { BeforeTokens = before, StartedUtc = started };
+
+                // Deny writes and deletion to the staged executable between the
+                // isolated signature check and CreateProcess. Same-user boundary,
+                // not a privilege boundary. Never launch the selected source.
+                using (var pinned = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    if (!Native.IsExpectedLocalFile(pinned.SafeFileHandle, staged) ||
+                        await OneDriveInstallerTrust.CaptureAsync(staged).ConfigureAwait(false)
+                            != OneDriveInstallerTrust.Result.Verified)
+                        return new("SETUP_TRUST_FAILED");
+
+                    before = await WamTokenSample.CaptureAsync().ConfigureAwait(false);
+                    if (before.Limited || before.NeedsReview || !SetupProcessAbsent() ||
+                        !string.Equals(RequireSetupTarget(), target, StringComparison.OrdinalIgnoreCase) ||
+                        RecoveryGate(OneDriveRecoveryHistory.Read(), expected).Length != 0)
+                        return new("SETUP_PREREQUISITES");
+                    started = DateTimeOffset.UtcNow;
+                    observation = OneDriveRecoveryEntry.Start(OneDriveAction.RepairInstallation, started.Value, before);
+                    OneDriveRecoveryHistory.Write(observation);
+                    // Interactive vendor setup, no shell, no elevation verb, no
+                    // switches. Do not stop/kill the client ourselves.
+                    progress?.Report(OneDriveStage.Starting);
+                    launchMayHaveOccurred = true;
+                    using var process = Process.Start(new ProcessStartInfo(staged)
+                    {
+                        UseShellExecute = false, WorkingDirectory = folder
+                    });
+                    if (process is null) throw new IOException("Setup process not obtained.");
+                    // Hold the verified executable through launch, then release
+                    // it so the installer can use its normal file handling.
+                    pinned.Dispose();
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+                    string result;
+                    try
+                    {
+                        await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                        result = process.ExitCode == 0 ? "SETUP_EXITED" : "SETUP_EXIT_NONZERO";
+                    }
+                    catch (OperationCanceledException) { result = "SETUP_NOT_VERIFIED"; }
+                    // Setup may delegate work to another process. Never assume
+                    // its exit proves install completion, and never kill it.
+                    OneDriveRecoveryHistory.Write(observation.Complete(result, DateTimeOffset.UtcNow));
+                    return new(result) { BeforeTokens = before, StartedUtc = started };
+                }
+            }
+            finally
+            {
+                // If trust or any prerequisite failed before launch was
+                // attempted, release only our staging marker and fixed file.
+                // Once CreateProcess is attempted, even an exception is
+                // ambiguous: preserve the marker until explicit review.
+                if (!launchMayHaveOccurred) DiscardUnlaunchedSetup(root, id);
             }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             // Marker remains until the user verifies setup completion.
             return new("SETUP_NOT_VERIFIED") { BeforeTokens = before, StartedUtc = started };
+        }
+    }
+
+    private static bool SetupStagingSelfTest()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "m365-setup-guard-test-" + Guid.NewGuid().ToString("N"));
+        var id = Guid.NewGuid();
+        string folder = SetupDirectory(root, id);
+        string file = Path.Combine(folder, "OneDriveSetup.exe");
+        string retained = Path.Combine(folder, "retain.txt");
+        try
+        {
+            using var lease = AcquireOperation(root, true);
+            MarkSetupPending(root, id);
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(file, "fixture only");
+            File.WriteAllText(retained, "must be retained");
+            DiscardUnlaunchedSetup(root, id);
+            if (HasPendingSetup(root) || File.Exists(file) || !File.Exists(retained)) return false;
+            MarkSetupPending(root, id);
+            // A wrong operation ID must never remove the current marker.
+            DiscardUnlaunchedSetup(root, Guid.NewGuid());
+            if (ReadSetupPending(root) != id) return false;
+            DiscardUnlaunchedSetup(root, id);
+            return !HasPendingSetup(root) && File.Exists(retained);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
+        finally
+        {
+            // Only our synthetic fixture files.
+            foreach (string p in new[] { file, retained, Path.Combine(root, SetupPendingName), Path.Combine(root, LockName) })
+                try { File.Delete(p); } catch (IOException) { }
+            if (Directory.Exists(folder)) Directory.Delete(folder, false);
+            if (Directory.Exists(root)) Directory.Delete(root, false);
         }
     }
 
@@ -216,7 +284,8 @@ internal static partial class OneDriveRepairService
             "OK", "OK", "HTTPS_RESPONSE")
         {
             InstallScope = "CURRENT_USER", Account = WamAccountEvidence.Unknown with { Events = events },
-            SyncEndpoints = [new("example.invalid", "RESOLVED", "HTTPS_RESPONSE", 401, true)]
+            SyncEndpoints = MicrosoftNetworkProbe.OneDriveHosts.Select(host =>
+                new NetworkEndpointResult(host, "RESOLVED", "HTTPS_RESPONSE", 401, true)).ToArray()
         };
         var entry = OneDriveRecoveryEntry.Start(OneDriveAction.Reset, now, events)
             .Complete("RESET_CLIENT_RUNNING", now).WithReport(OneDriveReportedResult.StillFails, now);
@@ -227,6 +296,9 @@ internal static partial class OneDriveRepairService
             !CanRepairInstallation(s with { Installation = "MULTIPLE_SUPPORTED_PATHS" }, h, true) &&
             !CanRepairInstallation(s with { SyncBlocked = "UNKNOWN" }, h, true) &&
             !CanRepairInstallation(s with { SyncEndpoints = [] }, h, true) &&
+            !CanRepairInstallation(s with { SyncEndpoints = [s.SyncEndpoints[0]] }, h, true) &&
+            !CanRepairInstallation(s with { SyncEndpoints = s.SyncEndpoints.Select(_ => s.SyncEndpoints[0]).ToArray() }, h, true) &&
+            SetupStagingSelfTest() &&
             !CanRepairInstallation(s, OneDriveRecoveryRead.Missing, true) &&
             !CanRepairInstallation(s, new("PRESENT", entry with { Report = OneDriveReportedResult.Working }), true) &&
             !CanRepairInstallation(s, new("PRESENT", entry with { Action = OneDriveAction.RepairInstallation }), true);
