@@ -112,9 +112,11 @@ internal static class UpdateHandoff
 
     // The shared transaction can be terminated between moving an older
     // backup and replacing the target. Detect its exact orphan filenames too.
-    private static bool RecoveryArtifactExists(string target)
+    private static bool RecoveryArtifactExists(string target) =>
+        ArtifactPresent(target + ".bak") || RecoveryOrphanExists(target);
+
+    private static bool RecoveryOrphanExists(string target)
     {
-        if (ArtifactPresent(target + ".bak")) return true;
         var directory = Path.GetDirectoryName(target)!;
         var name = Path.GetFileName(target);
         foreach (var pattern in new[] { name + ".bak.prior-*", "." + name + ".*.new", "." + name + ".*.restore" })
@@ -760,6 +762,11 @@ internal static class UpdateHandoff
                     "Previous update record does not match this executable. Keep the backup.",
                     "Запись обновления не соответствует этому EXE. Сохраните резервную копию.",
                     "רשומת העדכון אינה תואמת לקובץ ההפעלה. שמור את הגיבוי.");
+            if (RecoveryOrphanExists(target))
+                return UpdateUiText.T(
+                    "The new EXE matches, but recovery files remain. Keep the backup and review the update.",
+                    "Новый EXE совпадает, но остались файлы восстановления. Сохраните резервную копию и проверьте обновление.",
+                    "קובץ ההפעלה החדש תואם, אך נשארו קובצי שחזור. שמור את הגיבוי ובדוק את העדכון.");
             return "Updated successfully to v" + receipt.Version + ".";
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
@@ -820,25 +827,35 @@ internal static class UpdateHandoff
             var receipt = ReadReceipt(current);
             if (receipt is null || !CanDeleteSuccessfulBackup(receipt.Code, receipt.Version,
                 Repair.Version, Path.GetFileName(current), receipt.InstalledPath, current)) return;
-            using var installed = OpenReadPinned(current);
-            if (!Digest(installed).Equals(receipt.InstalledSha256, StringComparison.OrdinalIgnoreCase)) return;
-            var backup = current + ".bak";
-            if (File.Exists(backup))
-            {
-                using (var previous = OpenReadPinned(backup))
-                {
-                    if (!Digest(previous).Equals(receipt.BackupSha256, StringComparison.OrdinalIgnoreCase)) return;
-                }
-                RejectLinkedAncestors(backup);
-                File.Delete(backup);
-            }
-            DeleteReceipt(current);
+            if (TryCleanupVerifiedBackup(current, receipt.InstalledSha256, receipt.BackupSha256))
+                DeleteReceipt(current);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             // Retry on another normal startup if the helper still holds
             // the lease. Preserve rollback evidence on any uncertainty.
         }
+    }
+
+    // Caller holds the per-target lease. Any orphan or inaccessible artifact
+    // is unresolved evidence, even if the current EXE and .bak hashes match.
+    // Return true only when the exact backup is removed or was already absent.
+    private static bool TryCleanupVerifiedBackup(string current, string currentHash, string backupHash)
+    {
+        using var installed = OpenReadPinned(current);
+        if (!Digest(installed).Equals(currentHash, StringComparison.OrdinalIgnoreCase) ||
+            RecoveryOrphanExists(current)) return false;
+
+        var backup = current + ".bak";
+        if (!ArtifactPresent(backup)) return true;
+        using (var previous = OpenReadPinned(backup))
+        {
+            if (!Digest(previous).Equals(backupHash, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        RejectLinkedAncestors(backup);
+        if (RecoveryOrphanExists(current)) return false;
+        File.Delete(backup);
+        return !ArtifactPresent(backup) && !RecoveryOrphanExists(current);
     }
 
     private static void CleanupHelperDirectory(string dir)
@@ -986,6 +1003,53 @@ internal static class UpdateHandoff
         }
     }
 
+    private static bool SuccessfulCleanupSelfTest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "m365-cleanup-test-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(root, ExeName);
+        var backup = target + ".bak";
+        var id = Guid.NewGuid().ToString("N");
+        var orphans = new[]
+        {
+            target + ".bak.prior-" + id,
+            Path.Combine(root, "." + ExeName + "." + id + ".new"),
+            Path.Combine(root, "." + ExeName + "." + id + ".restore")
+        };
+        try
+        {
+            Directory.CreateDirectory(root);
+            File.WriteAllText(target, "new fixture");
+            File.WriteAllText(backup, "old fixture");
+            var newHash = Digest(target);
+            var oldHash = Digest(backup);
+            if (TryCleanupVerifiedBackup(target, oldHash, oldHash) ||
+                TryCleanupVerifiedBackup(target, newHash, newHash) ||
+                !ArtifactPresent(backup) || Digest(backup) != oldHash) return false;
+            foreach (var orphan in orphans)
+            {
+                File.WriteAllText(orphan, "unresolved fixture");
+                if (TryCleanupVerifiedBackup(target, newHash, oldHash) ||
+                    !ArtifactPresent(backup) || Digest(backup) != oldHash ||
+                    File.ReadAllText(orphan) != "unresolved fixture") return false;
+                File.Delete(orphan);
+            }
+            if (!TryCleanupVerifiedBackup(target, newHash, oldHash) || ArtifactPresent(backup))
+                return false;
+            // Idempotent after an interruption between backup and receipt cleanup.
+            if (!TryCleanupVerifiedBackup(target, newHash, oldHash)) return false;
+            File.WriteAllText(orphans[0], "unresolved fixture");
+            return !TryCleanupVerifiedBackup(target, newHash, oldHash) &&
+                File.ReadAllText(orphans[0]) == "unresolved fixture" && Digest(target) == newHash;
+        }
+        finally
+        {
+            foreach (var file in orphans) File.Delete(file);
+            File.Delete(backup);
+            File.Delete(target);
+            if (Directory.Exists(root)) Directory.Delete(root, false);
+        }
+    }
+
     // Exercise the actual pinned shared module's File.Replace and rollback
     // using non-runnable PE header fixtures. No network, process launch,
     // production update state or real installation is involved.
@@ -1086,7 +1150,7 @@ internal static class UpdateHandoff
 
     internal static bool SelfTest()
     {
-        return TransactionFixtureSelfTest() && RecoveryFileSelfTest() && RecoveryGuardSelfTest() && TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
+        return TransactionFixtureSelfTest() && SuccessfulCleanupSelfTest() && RecoveryFileSelfTest() && RecoveryGuardSelfTest() && TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
             RegexVersion("1.0.2-preview.3")
             && RegexVersion("1.2.3")
             && !RegexVersion("0.0.3 && whoami")
