@@ -81,7 +81,7 @@ internal static class UserProfileHealth
         return "LOCAL";
     }
 
-    private static string CurrentContext()
+    internal static string CurrentContext()
     {
         try
         {

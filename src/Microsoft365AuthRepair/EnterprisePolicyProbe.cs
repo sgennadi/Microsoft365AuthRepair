@@ -37,10 +37,14 @@ internal sealed record EnterprisePolicySnapshot(
         _ => null
     };
 
-    private bool HasUnknown => new[] { AppxBlockNonAdmin, WorkplaceJoinBlock,
-        OfficeSignInPolicy, OfficeSignInLocal, DisableAadWamPolicy, DisableAadWamLocal,
-        DisableAdalAtopWamPolicy, DisableAdalAtopWamLocal, FslogixEnabled,
-        FslogixRoamIdentity }.Contains(PolicyValue.Unknown);
+    internal bool FullyReadForScope(bool includeUser) =>
+        !new[] { AppxBlockNonAdmin, WorkplaceJoinBlock, FslogixEnabled,
+            FslogixRoamIdentity }.Contains(PolicyValue.Unknown) &&
+        (!includeUser || !new[] { OfficeSignInPolicy, OfficeSignInLocal,
+            DisableAadWamPolicy, DisableAadWamLocal, DisableAdalAtopWamPolicy,
+            DisableAdalAtopWamLocal }.Contains(PolicyValue.Unknown));
+
+    private bool HasUnknown => !FullyReadForScope(true);
 
     private bool HasContext => WorkplaceJoinBlock == PolicyValue.One ||
         OfficeSignInPolicy is PolicyValue.One or PolicyValue.Two ||

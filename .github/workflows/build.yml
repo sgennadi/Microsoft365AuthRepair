@@ -346,6 +346,35 @@ jobs:
             Write-Host ('Native profile health protocol: PASS (' + ($line.Split('|')[1]) + '; no account or path data)')
           }
           finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+      - name: Smoke-test Enterprise CLI (read-only machine scope)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP ("enterprise-cli-" + [guid]::NewGuid().ToString("N") + ".json")
+          try {
+            $invalid = Start-Process -FilePath $exe -ArgumentList '--check','--repair' -PassThru
+            if (-not $invalid.WaitForExit(10000)) {
+              try { $invalid.Kill($true) } catch {}
+              throw 'Invalid Enterprise CLI command did not exit.'
+            }
+            if ($invalid.ExitCode -ne 2) { throw 'Invalid CLI arguments accepted.' }
+            $p = Start-Process -FilePath $exe -ArgumentList '--check','--machine','--json' -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(90000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Enterprise CLI exceeded deadline.'
+            }
+            $data = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+            if ($p.ExitCode -notin @(0,10,20) -or $data.exit_code -ne $p.ExitCode -or
+                $data.schema -ne 'microsoft365-auth-repair-cli/v1' -or $data.scope -ne 'MACHINE' -or
+                $data.user_context -ne 'NOT_REQUESTED' -or $data.read_only -ne $true -or
+                $data.sign_in_verified -ne $false -or $null -ne $data.wam -or $null -ne $data.profile -or
+                $null -ne $data.enterprise_settings.office_signin_policy) {
+              throw 'Enterprise CLI protocol or scope invalid.'
+            }
+            Write-Host ('Enterprise CLI machine protocol: PASS (exit ' + $p.ExitCode + ')')
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:

@@ -36,8 +36,21 @@ References:
 - https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-continuous-access-evaluation
 - https://learn.microsoft.com/en-us/fslogix/reference-configuration-settings
 
+## Phase 5 — Read-only Enterprise CLI
+
+The same portable WinExe accepts `--check` (optional `--json`) for the interactive user and `--check --machine` (optional trailing `--json`) for machine-only diagnostics. The latter is intended for device-context Intune/SCCM/GPO inventory and skips user WAM, HKCU, user token files and profile checks. User mode requires an interactive user context under the existing profile guard; SYSTEM and mismatched/unknown elevated desktop contexts return INCOMPLETE without scanning a different account. No repair, UI, elevation, task scheduling, update or report upload is triggered by these flags.
+
+JSON is written as UTF-8 to caller-redirected stdout (no BOM). The executable accepts no arbitrary output path and creates no report file itself; caller controls file path and permissions. For example:
+
+```powershell
+$p = Start-Process -FilePath 'C:\Tools\Microsoft365AuthRepair.exe' -ArgumentList '--check','--machine','--json' -RedirectStandardOutput 'C:\Temp\M365Auth.json' -PassThru -Wait
+$p.ExitCode
+```
+
+Schema `microsoft365-auth-repair-cli/v1` contains fixed state categories, scope, completion status, exit code and unverified sections. No raw diagnostic text, account/device identifiers, tokens, recovery keys, credential contents, file paths or exception details. Normal user check uses existing bounded scan including Microsoft HTTPS reachability (not an authenticated sign-in); machine mode uses fixed isolated device probes, machine service checks, local machine settings and Click-to-Run inventory. User sign-in is never verified by this CLI. Exit 0 means no detected review finding in the checked scope, not a healthy tenant or successful sign-in. 10 means review required; 20 means partial/unverified (takes precedence over 10, with review_required retained); 2 invalid arguments; 3 output/process failure. Provider failures and deadline return a minimal partial JSON, not false success. The caller must capture stdout and wait for the process; the WinExe subsystem is not a conventional attached console executable. Outer diagnostic deadline 75 seconds. Machine scope is tested in Windows x64 CI; ARM64 compilation and live interactive/domain/SYSTEM pilot remain separate verification requirements.
+
 ## Remaining agreed scope
 
-Read-only Enterprise CLI, update authenticity review, and pilot verification across Windows versions. Keep Check / Repair / Advanced layout and local-first data handling. Do not add an automatic destructive operation, upload or security policy bypass.
+Update authenticity review, and pilot verification across Windows versions. Keep Check / Repair / Advanced layout and local-first data handling. Do not add an automatic destructive operation, upload or security policy bypass.
 
 CI checks pure classification, stale-query rejection, redirect scenario and existing regression tests. Live login, repair mutations and actual tenant/device configuration require pilot validation.

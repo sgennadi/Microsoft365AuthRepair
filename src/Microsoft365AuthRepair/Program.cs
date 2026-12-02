@@ -10,6 +10,8 @@ internal static class Program
         try
         {
             if (!OperatingSystem.IsWindows()) return 2;
+            if (args.Length > 0 && args[0] == "--check")
+                return EnterpriseCli.Run(args);
             if (args.Length == 5 && args[0] == "--worker")
                 return Scheduling.Worker(args[1], args[2], args[3], args[4]);
             if (args.Length == 2 && args[0] == "--update-helper")
@@ -120,6 +122,7 @@ internal static class Program
                     ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("Enterprise registry evidence, wrong-user exclusion and classification", EnterprisePolicyProbe.SelfTest),
+                    ("Enterprise CLI argument, status and privacy schema", EnterpriseCli.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),
                     ("Native AppX evidence, fixed families and strict worker protocol", NativeAppxProbe.SelfTest),
                     ("WAM services viewer", WamServiceForm.SelfTest),
