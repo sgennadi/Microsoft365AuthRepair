@@ -279,6 +279,50 @@ internal static class OneDriveInstallerTrust
         }
     }
 
+    // Integration test only. Read the official fixture under a read lease,
+    // make a private copy, verify it, then alter a byte covered by Authenticode.
+    // Never execute either file or modify the caller's original.
+    internal static int NativePositiveSelfTest(string path)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "m365-installer-positive-" + Guid.NewGuid().ToString("N"));
+        string copy = Path.Combine(root, "OneDriveSetup.exe");
+        try
+        {
+            if (!LocalFile(path)) return (int)Result.InvalidFile;
+            Directory.CreateDirectory(root);
+            using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (source.Length < 1024 || source.Length > MaxBytes) return (int)Result.InvalidFile;
+                using var destination = new FileStream(copy, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                source.CopyTo(destination);
+            }
+            var genuine = VerifyLocalFile(copy);
+            if (genuine != Result.Verified) return (int)genuine;
+
+            // The DOS header byte is inside the Authenticode digest (unlike
+            // the PE checksum and certificate-table fields). Retain MZ.
+            using (var stream = new FileStream(copy, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                stream.Position = 2;
+                int value = stream.ReadByte();
+                if (value < 0) return (int)Result.InvalidFile;
+                stream.Position = 2;
+                stream.WriteByte((byte)(value ^ 1));
+            }
+            return VerifyLocalFile(copy) == Result.TrustFailed ? 0 : 16;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return (int)Result.Unverified; }
+        finally
+        {
+            try
+            {
+                File.Delete(copy);
+                Directory.Delete(root, false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        }
+    }
+
     internal static async Task<Result> CaptureAsync(string path)
     {
         try
