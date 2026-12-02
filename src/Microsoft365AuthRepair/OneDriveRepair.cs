@@ -70,6 +70,122 @@ internal static class OneDriveRepairService
         return local;
     }
 
+    // A durable, same-user operation guard; the file handle is the
+    // cross-process lease. A missing directory is normal on first launch.
+    private static string GuardRoot() => Path.Combine(LocalRoot(), "Microsoft365AuthRepair", "OneDriveRepair");
+    private const string LockName = "operation.lock";
+    private const string PendingName = "reset.pending";
+
+    private static FileStream AcquireOperation(string root, bool create)
+    {
+        if (!SafePath(root, true))
+        {
+            if (!create) throw new DirectoryNotFoundException();
+            Directory.CreateDirectory(root);
+        }
+        if (!SafePath(root, true)) throw new IOException("Operation directory not verified.");
+        string path = Path.Combine(root, LockName);
+        _ = SafePath(path, false);
+        var stream = new FileStream(path, create ? FileMode.OpenOrCreate : FileMode.Open,
+            create ? FileAccess.ReadWrite : FileAccess.Read, FileShare.None);
+        try
+        {
+            if (!Native.IsExpectedLocalFile(stream.SafeFileHandle, path))
+                throw new IOException("Operation lock path not verified.");
+            return stream;
+        }
+        catch { stream.Dispose(); throw; }
+    }
+
+    private static bool HasPendingReset(string root) => SafePath(Path.Combine(root, PendingName), false);
+
+    private static void MarkResetPending(string root)
+    {
+        string path = Path.Combine(root, PendingName);
+        if (HasPendingReset(root)) throw new IOException("Previous reset requires review.");
+        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+            FileShare.None, 4096, FileOptions.WriteThrough);
+        if (!Native.IsExpectedLocalFile(file.SafeFileHandle, path))
+            throw new IOException("Reset marker path not verified.");
+        file.WriteByte(1);
+        file.Flush(flushToDisk: true);
+    }
+
+    private static void ClearResetPending(string root)
+    {
+        if (HasPendingReset(root)) File.Delete(Path.Combine(root, PendingName));
+        if (HasPendingReset(root)) throw new IOException("Reset marker not cleared.");
+    }
+
+    private static bool SharingViolation(IOException ex) => (ex.HResult & 0xffff) is 32 or 33;
+
+    private static string GuardStateAt(string root)
+    {
+        try
+        {
+            if (!SafePath(root, true)) return "READY";
+            // Read-only Check never creates a directory, lock or marker.
+            if (!SafePath(Path.Combine(root, LockName), false))
+                return HasPendingReset(root) ? "PENDING" : "READY";
+            using var lease = AcquireOperation(root, false);
+            return HasPendingReset(root) ? "PENDING" : "READY";
+        }
+        catch (IOException ex) when (SharingViolation(ex)) { return "BUSY"; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return "UNVERIFIED"; }
+    }
+
+    internal static string GuardState()
+    {
+        try { RequireContext(); return GuardStateAt(GuardRoot()); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return "UNVERIFIED"; }
+    }
+
+    internal static bool AcknowledgeReset()
+    {
+        try
+        {
+            RequireContext();
+            string root = GuardRoot();
+            using var lease = AcquireOperation(root, true);
+            ClearResetPending(root);
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
+    }
+
+    private static bool GuardSelfTest()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "AuthRepair-OneDriveGuard-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            if (GuardStateAt(root) != "READY" || Directory.Exists(root)) return false;
+            using (var lease = AcquireOperation(root, true))
+            {
+                if (GuardStateAt(root) != "BUSY" || HasPendingReset(root)) return false;
+                MarkResetPending(root);
+                if (!HasPendingReset(root)) return false;
+                try { using var second = AcquireOperation(root, true); return false; }
+                catch (IOException ex) when (SharingViolation(ex)) { }
+            }
+            if (GuardStateAt(root) != "PENDING") return false;
+            using (var lease = AcquireOperation(root, true)) ClearResetPending(root);
+            return GuardStateAt(root) == "READY";
+        }
+        finally
+        {
+            // Only fixed test files; no recursive deletion or live repair.
+            if (SafePath(root, true))
+            {
+                foreach (string name in new[] { PendingName, LockName })
+                {
+                    string file = Path.Combine(root, name);
+                    if (SafePath(file, false)) File.Delete(file);
+                }
+                Directory.Delete(root, false);
+            }
+        }
+    }
+
     private static string ConfigPath() => Path.Combine(LocalRoot(), "Microsoft", "OneDrive", "settings", ConfigName);
     private static string[] Candidates() =>
         new[] {
@@ -250,8 +366,8 @@ internal static class OneDriveRepairService
         if (!exited) return deadline ? "RESET_UNVERIFIED" : "OBSERVE";
         if (exitCode != 0) return "RESET_UNVERIFIED";
         if (running) return "CLIENT_RUNNING";
-        if (quiet) return "START_ONCE";
-        return deadline ? "RESET_UNVERIFIED" : "OBSERVE";
+        if (deadline) return "RESET_UNVERIFIED";
+        return quiet ? "START_ONCE" : "OBSERVE";
     }
 
     private static bool ObserveClient(string exe, TimeSpan duration)
@@ -293,7 +409,8 @@ internal static class OneDriveRepairService
             var decision = ResetDecision(exited, code, active.Length == 1, quiet,
                 clock.Elapsed >= TimeSpan.FromSeconds(90));
             if (decision == "CLIENT_RUNNING")
-                return new("RESET_CLIENT_RUNNING");
+                return ObserveClient(exe, TimeSpan.FromSeconds(15))
+                    ? new("RESET_CLIENT_RUNNING") : new("RESET_START_UNVERIFIED", true);
             if (decision == "RESET_UNVERIFIED")
                 return new(decision, true);
             if (decision == "START_ONCE")
@@ -303,7 +420,9 @@ internal static class OneDriveRepairService
                 RequireContext();
                 if (!CanAct(SyncBlocked(), true) || !Candidates().Contains(exe, StringComparer.OrdinalIgnoreCase))
                     return new("RESET_UNVERIFIED", true);
-                if (ActivePaths().Length != 0) return new("RESET_CLIENT_RUNNING");
+                if (ActivePaths().Length != 0)
+                    return ObserveClient(exe, TimeSpan.FromSeconds(15))
+                        ? new("RESET_CLIENT_RUNNING") : new("RESET_START_UNVERIFIED", true);
                 progress?.Report(OneDriveStage.Starting);
                 using var started = Launch(exe, "");
                 return ObserveClient(exe, TimeSpan.FromSeconds(15))
@@ -322,6 +441,13 @@ internal static class OneDriveRepairService
         try
         {
             progress?.Report(OneDriveStage.Preflight);
+            string guard = GuardRoot();
+            using var lease = AcquireOperation(guard, true);
+            if (HasPendingReset(guard))
+            {
+                log.Info("Previous OneDrive reset requires confirmation; no repair started.");
+                return new("RESET_PENDING", true);
+            }
             var exe = RequireExecutable();
             if (action == OneDriveAction.RefreshSignIn && !SafePath(ConfigPath(), false))
             {
@@ -353,10 +479,14 @@ internal static class OneDriveRepairService
             progress?.Report(action == OneDriveAction.Reset ? OneDriveStage.Resetting : OneDriveStage.Starting);
             // Mark even an ambiguous launch failure as uncertain for reset.
             resetRequested = action == OneDriveAction.Reset;
+            if (resetRequested) MarkResetPending(guard);
             using var process = Launch(exe, Argument(action));
             OneDriveOutcome result;
             if (resetRequested)
+            {
                 result = ObserveReset(exe, process, progress);
+                if (!result.ResetUncertain) ClearResetPending(guard);
+            }
             else
             {
                 progress?.Report(OneDriveStage.Observing);
@@ -385,7 +515,9 @@ internal static class OneDriveRepairService
     internal static bool SelfTest()
     {
         var id = Guid.Parse("00000000-0000-0000-0000-000000000001");
-        return ResetDecision(false, null, false, false, false) == "OBSERVE" &&
+        return GuardSelfTest() &&
+            ResetDecision(true, 0, false, true, true) == "RESET_UNVERIFIED" &&
+            ResetDecision(false, null, false, false, false) == "OBSERVE" &&
             ResetDecision(false, null, true, false, true) == "RESET_UNVERIFIED" &&
             ResetDecision(true, 1, false, true, false) == "RESET_UNVERIFIED" &&
             ResetDecision(true, 0, true, false, false) == "CLIENT_RUNNING" &&
@@ -428,7 +560,9 @@ internal sealed class OneDriveRepairForm : Form
     private readonly Button copy = UiTheme.CreateActionButton(T("Copy diagnostics", "Копировать диагностику", "העתק אבחון"));
     private readonly Button acknowledge = UiTheme.CreateActionButton(T("Reset finished", "Сброс завершён", "האיפוס הסתיים"));
     private string lastOutcome = "";
-    private bool resetUncertain;
+    private string guardState = "UNVERIFIED";
+    private bool resetUncertain => guardState == "PENDING";
+    private bool GuardReady => guardState == "READY";
     private readonly Button check = UiTheme.CreateActionButton(T("Check", "Проверить", "בדוק"), primary: true);
     private readonly Button restart = UiTheme.CreateActionButton(T("Restart", "Перезапустить", "הפעל מחדש"));
     private readonly Button reset = UiTheme.CreateActionButton(T("Reset OneDrive", "Сбросить OneDrive", "אפס OneDrive"));
@@ -516,8 +650,19 @@ internal sealed class OneDriveRepairForm : Form
                 "Подтверди, что сброс OneDrive завершился и больше не выполняется. Продолжить проверку?",
                 "אשר שהאיפוס הסתיים ואינו פועל עוד. להמשיך לבדיקה?"), Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            resetUncertain = false;
-            await RefreshDiagnosticsAsync();
+            SetBusy(true);
+            try
+            {
+                bool cleared = await Task.Run(OneDriveRepairService.AcknowledgeReset);
+                await CaptureCoreAsync();
+                if (!cleared)
+                {
+                    guardState = "UNVERIFIED";
+                    status.Text = T("Reset guard not cleared. Check again.",
+                        "Блокировка сброса не снята. Повторите Check.", "נעילת האיפוס לא הוסרה; בדוק שוב.");
+                }
+            }
+            finally { SetBusy(false); }
         };
         close.Click += (_, _) => Close();
         CancelButton = close;
@@ -535,7 +680,7 @@ internal sealed class OneDriveRepairForm : Form
         copy.Enabled = !value && output.TextLength > 0;
         acknowledge.Visible = resetUncertain;
         acknowledge.Enabled = !value && resetUncertain;
-        bool allowed = !value && !resetUncertain && snapshot is not null &&
+        bool allowed = !value && GuardReady && snapshot is not null &&
             OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.Installation != "NOT_DETECTED");
         restart.Enabled = reset.Enabled = allowed;
         refresh.Enabled = allowed && snapshot?.PreSignInConfig == "PRESENT";
@@ -568,9 +713,11 @@ internal sealed class OneDriveRepairForm : Form
     private async Task CaptureCoreAsync()
     {
         snapshot = null;
+        guardState = await Task.Run(OneDriveRepairService.GuardState);
         try
         {
             var s = await Task.Run(OneDriveRepairService.CaptureAsync);
+            guardState = await Task.Run(OneDriveRepairService.GuardState);
             snapshot = s;
             summary.Text = Recommendation(s);
             output.Text = string.Join(Environment.NewLine, new[] {
@@ -581,7 +728,8 @@ internal sealed class OneDriveRepairForm : Form
                 "DisableAutoConfig: " + s.AutoSignIn,
                 "PreSignInSettingsConfig.json: " + s.PreSignInConfig,
                 "AAD BrokerPlugin: " + s.Broker, "CloudExperienceHost: " + s.Cloud,
-                "Microsoft login HTTPS: " + s.Network, "",
+                "Microsoft login HTTPS: " + s.Network,
+                "OneDrive operation guard: " + guardState, "",
                 T("DisableAutoConfig concerns automatic sign-in, not all manual sign-ins. Personal/tenant restrictions may be intentional; consult IT.",
                   "DisableAutoConfig ограничивает автоматический, но не весь ручной вход. Ограничения организаций могут быть намеренными; согласуйте с IT.",
                   "DisableAutoConfig מגביל כניסה אוטומטית ולא כל כניסה ידנית. פנה ל-IT."),
@@ -598,8 +746,9 @@ internal sealed class OneDriveRepairForm : Form
                   "Только локальные параметры и HTTPS; вход, синхронизация и политики tenant не проверены. Политики не изменяются.",
                   "רק הגדרות מקומיות ו-HTTPS; אין אימות כניסה, סנכרון או מדיניות דייר.")
             });
-            status.Text = resetUncertain ? T("Reset state uncertain; confirm completion before further repair.", "Состояние сброса не подтверждено; подтвердите завершение перед новым ремонтом.", "האיפוס לא אומת; אשר סיום לפני תיקון נוסף.") :
-                T("Check completed; actual sign-in not verified.", "Проверка завершена; вход не подтверждён.", "הבדיקה הושלמה; כניסה לא אומתה.");
+            status.Text = GuardReady
+                ? T("Check completed; actual sign-in not verified.", "Проверка завершена; вход не подтверждён.", "הבדיקה הושלמה; כניסה לא אומתה.")
+                : GuardMessage();
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -611,6 +760,16 @@ internal sealed class OneDriveRepairForm : Form
         }
     }
 
+    private string GuardMessage() => guardState switch
+    {
+        "PENDING" => T("Previous reset requires confirmation before further repair.",
+            "Подтвердите завершение предыдущего сброса перед новым ремонтом.", "אשר סיום איפוס קודם לפני תיקון נוסף."),
+        "BUSY" => T("Another instance is repairing OneDrive. Check again after it finishes.",
+            "Другой экземпляр восстанавливает OneDrive. Повторите Check после завершения.", "מופע אחר מתקן OneDrive; בדוק לאחר סיום."),
+        _ => T("Operation guard not verified. Repair disabled.",
+            "Блокировка операции не проверена. Восстановление недоступно.", "נעילת הפעולה לא אומתה; תיקון מושבת.")
+    };
+
     internal static bool SelfTest()
     {
         using var form = new OneDriveRepairForm();
@@ -618,6 +777,7 @@ internal sealed class OneDriveRepairForm : Form
             return false;
         form.snapshot = new("DETECTED", "1.0.0.0", "STOPPED", "0", "0",
             "NOT_CONFIGURED", "NOT_CONFIGURED", "0", "NOT_BLOCKED", "PRESENT", "OK", "OK", "HTTPS_RESPONSE");
+        form.guardState = "READY";
         form.SetBusy(false);
         if (!form.restart.Enabled || !form.reset.Enabled || !form.refresh.Enabled) return false;
         form.snapshot = form.snapshot with { SyncBlocked = "1" };
@@ -626,7 +786,10 @@ internal sealed class OneDriveRepairForm : Form
         form.snapshot = form.snapshot with { SyncBlocked = "0", PreSignInConfig = "MISSING" };
         form.SetBusy(false);
         if (!form.restart.Enabled || !form.reset.Enabled || form.refresh.Enabled) return false;
-        form.resetUncertain = true;
+        form.guardState = "BUSY";
+        form.SetBusy(false);
+        if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || form.acknowledge.Enabled) return false;
+        form.guardState = "PENDING";
         form.SetBusy(false);
         if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || !form.acknowledge.Enabled) return false;
         form.SetBusy(true);
@@ -636,7 +799,7 @@ internal sealed class OneDriveRepairForm : Form
 
     private async Task Run(OneDriveAction action)
     {
-        if (busy || resetUncertain || snapshot is null || !OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.Installation != "NOT_DETECTED")) return;
+        if (busy || !GuardReady || snapshot is null || !OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.Installation != "NOT_DETECTED")) return;
         string question = action switch
         {
             OneDriveAction.Reset => T("Reset disconnects all sync connections and triggers full resync. Save files, confirm pending uploads are safe and continue?",
@@ -661,15 +824,15 @@ internal sealed class OneDriveRepairForm : Form
         {
             var result = await Task.Run(() => OneDriveRepairService.Execute(action, progress));
             lastOutcome = result.Code;
-            resetUncertain = result.ResetUncertain;
             status.Text = StageText(OneDriveStage.Rechecking);
             await CaptureCoreAsync();
+            if (result.ResetUncertain && GuardReady) guardState = "UNVERIFIED";
             string outcome = result.Code switch
             {
                 "RESET_CLIENT_RUNNING" => T("Reset command exited successfully; OneDrive observed running. Test sign-in and sync; reset internals are not verified.",
                     "Команда Reset завершилась; OneDrive запущен. Проверьте вход и синхронизацию; внутренний сброс не подтверждён.",
                     "פקודת האיפוס הסתיימה; OneDrive פועל. בדוק כניסה וסנכרון."),
-                "RESET_UNVERIFIED" or "RESET_START_UNVERIFIED" => T("Reset or start not verified. Do not repeat reset. Confirm completion before further repair.",
+                "RESET_UNVERIFIED" or "RESET_START_UNVERIFIED" or "RESET_PENDING" => T("Reset or start not verified. Do not repeat reset. Confirm completion before further repair.",
                     "Сброс или запуск не подтверждён. Не повторяйте Reset; подтвердите завершение перед ремонтом.",
                     "איפוס או הפעלה לא אומתו. אשר סיום לפני תיקון נוסף."),
                 "CONFIG_BACKED_UP_CLIENT_RUNNING" => T("JSON backed up; OneDrive observed running. Test sign-in.", "JSON сохранён; OneDrive запущен. Проверьте вход.", "JSON גובה; OneDrive פועל. בדוק כניסה."),
@@ -685,13 +848,14 @@ internal sealed class OneDriveRepairForm : Form
             };
             // Preserve the operation outcome and the automatic scan result.
             summary.Text = outcome;
-            status.Text = (snapshot is null ? T("Post-check incomplete.", "Повторная проверка не завершена.", "בדיקה חוזרת לא הושלמה.") :
-                Recommendation(snapshot)) + (resetUncertain ? " | RESET_UNVERIFIED" : "");
+            status.Text = !GuardReady ? GuardMessage() :
+                snapshot is null ? T("Post-check incomplete.", "Повторная проверка не завершена.", "בדיקה חוזרת לא הושלמה.") :
+                Recommendation(snapshot);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             snapshot = null;
-            resetUncertain |= action == OneDriveAction.Reset;
+            guardState = "UNVERIFIED";
             lastOutcome = "NOT_VERIFIED";
             summary.Text = "NOT_VERIFIED";
             status.Text = ex.GetType().Name;
