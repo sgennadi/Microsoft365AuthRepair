@@ -152,6 +152,24 @@ internal static class OneDriveRepairService
         catch (Exception ex) when (ex is not OutOfMemoryException) { return "UNVERIFIED"; }
     }
 
+    // Reporting a result never clears the persistent reset marker. A stale
+    // window cannot overwrite an observation made by another instance.
+    internal static bool ReportRecovery(OneDriveRecoveryEntry expected, OneDriveReportedResult result)
+    {
+        if (result is not (OneDriveReportedResult.StillFails or OneDriveReportedResult.Working or OneDriveReportedResult.DelayedRecovery))
+            return false;
+        try
+        {
+            RequireContext();
+            using var lease = AcquireOperation(GuardRoot(), true);
+            var current = OneDriveRecoveryHistory.Read();
+            if (current.Entry != expected) return false;
+            OneDriveRecoveryHistory.Write(expected.WithReport(result, DateTimeOffset.UtcNow));
+            return true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
+    }
+
     internal static bool AcknowledgeReset()
     {
         try
@@ -524,6 +542,7 @@ internal static class OneDriveRepairService
         bool backedUp = false, resetRequested = false;
         WamTokenSample? before = null;
         DateTimeOffset? started = null;
+        OneDriveRecoveryEntry? observation = null;
         try
         {
             progress?.Report(OneDriveStage.Preflight);
@@ -534,6 +553,8 @@ internal static class OneDriveRepairService
                 log.Info("Previous OneDrive reset requires confirmation; no repair started.");
                 return new("RESET_PENDING", true);
             }
+            if (OneDriveRecoveryHistory.Read().RequiresResult)
+                return new("PREVIOUS_RESULT_REQUIRED");
             var exe = RequireExecutable();
             if (action == OneDriveAction.RefreshSignIn && !SafePath(ConfigPath(), false))
             {
@@ -558,6 +579,10 @@ internal static class OneDriveRepairService
             if (!string.Equals(RequireExecutable(), exe, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("OneDrive installation changed during preflight.");
             started = DateTimeOffset.UtcNow;
+            // Persist before the first mutation. If interrupted, the next
+            // launch must review the previous outcome rather than repeat it.
+            observation = OneDriveRecoveryEntry.Start(action, started.Value, before);
+            OneDriveRecoveryHistory.Write(observation);
             progress?.Report(OneDriveStage.Stopping);
             Stop(exe);
             if (action == OneDriveAction.RefreshSignIn)
@@ -566,7 +591,11 @@ internal static class OneDriveRepairService
                 if (!CanAct(SyncBlocked(), true) || ActivePaths().Length != 0)
                     throw new IOException("Policy or running OneDrive changed.");
                 var path = ConfigPath();
-                if (!SafePath(path, false)) return new("CONFIG_ABSENT");
+                if (!SafePath(path, false))
+                {
+                    OneDriveRecoveryHistory.Write(observation.Complete("CONFIG_ABSENT", DateTimeOffset.UtcNow));
+                    return new("CONFIG_ABSENT") { BeforeTokens = before, StartedUtc = started };
+                }
                 progress?.Report(OneDriveStage.BackingUp);
                 var backup = BackupName(path, Guid.NewGuid());
                 File.Move(path, backup, overwrite: false);
@@ -592,6 +621,8 @@ internal static class OneDriveRepairService
                     ? (running ? "CONFIG_BACKED_UP_CLIENT_RUNNING" : "CONFIG_BACKED_UP_START_UNVERIFIED")
                     : (running ? "CLIENT_RUNNING" : "START_UNVERIFIED"));
             }
+            // The command/process outcome is not the reported sign-in result.
+            OneDriveRecoveryHistory.Write(observation.Complete(result.Code, DateTimeOffset.UtcNow));
             log.Info("OneDrive " + action + ": " + result.Code + "; sign-in, reset internals and sync not verified.");
             return result with { BeforeTokens = before, StartedUtc = started };
         }
@@ -670,6 +701,8 @@ internal sealed class OneDriveRepairForm : Form
     private DateTimeOffset? accountReviewStarted;
     private readonly Button acknowledge = UiTheme.CreateActionButton(T("Reset finished", "Сброс завершён", "האיפוס הסתיים"));
     private string lastOutcome = "";
+    private OneDriveRecoveryRead recovery = OneDriveRecoveryRead.Missing;
+    private readonly LinkLabel reportRecovery = new() { AutoSize = true, Visible = false };
     private string guardState = "UNVERIFIED";
     private bool resetUncertain => guardState == "PENDING";
     private bool GuardReady => guardState == "READY";
@@ -722,6 +755,11 @@ internal sealed class OneDriveRepairForm : Form
             };
             links.Controls.Add(link);
         }
+        reportRecovery.Text = T("Report OneDrive result", "Указать результат OneDrive", "דווח תוצאת OneDrive");
+        reportRecovery.AccessibleName = reportRecovery.Text;
+        reportRecovery.Margin = new Padding(3, 6, 10, 3);
+        links.Controls.Add(reportRecovery);
+        reportRecovery.LinkClicked += (_, _) => ShowRecoveryChoices();
         Link("Microsoft: Reset", OneDriveRepairService.ResetUrl);
         Link("Microsoft: Cached credentials", OneDriveRepairService.CacheUrl);
         Link("Microsoft: 0x8004DEC5", OneDriveRepairService.ErrorUrl);
@@ -800,6 +838,54 @@ internal sealed class OneDriveRepairForm : Form
         SetBusy(false);
     }
 
+    private void ShowRecoveryChoices()
+    {
+        if (busy || recovery.Entry is not { } entry || guardState is "BUSY" or "UNVERIFIED") return;
+        var menu = new ContextMenuStrip();
+        if (UiStrings.Language == "he") menu.RightToLeft = RightToLeft.Yes;
+        void Add(string caption, OneDriveReportedResult result)
+        {
+            menu.Items.Add(caption, null, async (_, _) =>
+            {
+                if (busy || recovery.Entry != entry) return;
+                if (MessageBox.Show(this, caption + Environment.NewLine + Environment.NewLine +
+                    T("Report the actual result for the same affected OneDrive account and this operation. This does not confirm reset completion or prove what caused recovery. Continue?",
+                      "Укажите фактический результат для того же аккаунта OneDrive и этой операции. Это не подтверждает завершение Reset или причину восстановления. Продолжить?",
+                      "דווח תוצאה בפועל לאותו חשבון OneDrive ופעולה זו. אין בכך אישור לסיום האיפוס או לסיבת ההתאוששות. להמשיך?"),
+                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                SetBusy(true);
+                try
+                {
+                    bool saved = await Task.Run(() => OneDriveRepairService.ReportRecovery(entry, result));
+                    await CaptureCoreAsync();
+                    if (!saved) status.Text = T("Result not saved; check the current observation again.",
+                        "Результат не сохранён; повторите проверку.", "התוצאה לא נשמרה; בדוק שוב.");
+                }
+                finally { SetBusy(false); }
+            });
+        }
+        Add(T("Still fails / Loading", "Ошибка сохраняется / Loading", "עדיין נכשל / טעינה"), OneDriveReportedResult.StillFails);
+        Add(T("Sign-in works", "Вход работает", "הכניסה עובדת"), OneDriveReportedResult.Working);
+        Add(T("Recovered after a delay", "Вход восстановился с задержкой", "הכניסה התאוששה לאחר עיכוב"), OneDriveReportedResult.DelayedRecovery);
+        menu.Closed += (_, _) => menu.Dispose();
+        menu.Show(reportRecovery, new Point(0, reportRecovery.Height));
+    }
+
+    private string RecoveryRecommendation(OneDriveSnapshot s)
+    {
+        // Preserve all installation, policy, account and network findings in
+        // the detailed report. This recommendation only concerns repetition.
+        if (recovery.RequiresResult)
+            return T("Previous operation awaits a real OneDrive result. Test the same account; report the outcome before another repair.",
+                "Предыдущая операция ожидает проверки входа. Проверьте тот же аккаунт и укажите результат до нового ремонта.",
+                "הפעולה הקודמת ממתינה לתוצאה בפועל; בדוק אותו חשבון ודווח לפני תיקון נוסף.");
+        if (recovery.Entry?.Recovered == true)
+            return T("Sign-in recovery reported by user. No further identity repair is recommended for this case; check sync separately.",
+                "Пользователь сообщил о восстановлении входа. Для этого случая новый сброс не нужен; синхронизацию проверьте отдельно.",
+                "דווח על התאוששות הכניסה; אין לבצע תיקון זהות נוסף למקרה זה. בדוק סנכרון בנפרד.");
+        return Recommendation(s, WebReportedFailed);
+    }
+
     private void SetBusy(bool value)
     {
         busy = value;
@@ -809,7 +895,9 @@ internal sealed class OneDriveRepairForm : Form
         copy.Enabled = !value && output.TextLength > 0;
         acknowledge.Visible = resetUncertain;
         acknowledge.Enabled = !value && resetUncertain;
-        bool allowed = !value && GuardReady && snapshot is not null &&
+        reportRecovery.Visible = recovery.Entry is not null;
+        reportRecovery.Enabled = !value && recovery.Entry is not null && guardState is ("READY" or "PENDING");
+        bool allowed = !value && GuardReady && !recovery.RequiresResult && snapshot is not null &&
             OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.InstallationVerified);
         restart.Enabled = allowed;
         reset.Enabled = allowed && !WebReportedFailed && snapshot?.Account.Events.NeedsReview != true;
@@ -869,13 +957,15 @@ internal sealed class OneDriveRepairForm : Form
     private async Task CaptureCoreAsync()
     {
         snapshot = null;
+        recovery = OneDriveRecoveryRead.Unknown;
         guardState = await Task.Run(OneDriveRepairService.GuardState);
         try
         {
             var s = await Task.Run(OneDriveRepairService.CaptureAsync);
             guardState = await Task.Run(OneDriveRepairService.GuardState);
             snapshot = s;
-            summary.Text = Recommendation(s, WebReportedFailed);
+            recovery = await Task.Run(OneDriveRecoveryHistory.Read);
+            summary.Text = RecoveryRecommendation(s);
             output.Text = string.Join(Environment.NewLine, new[] {
                 "Reported OneDrive symptom: " + scenario.OneDrive + "; web trial: " + scenario.OneDriveWeb,
                 "OneDrive: " + s.Installation, "Version: " + s.Version, "Install scope: " + s.InstallScope,
@@ -891,6 +981,9 @@ internal sealed class OneDriveRepairForm : Form
                 s.SyncEndpoints.Length == 0 ? "UNVERIFIED" :
                     string.Join(Environment.NewLine, s.SyncEndpoints.Select(e => e.Summary())),
                 "OneDrive operation guard: " + guardState, "",
+                "Local recovery observation: " + recovery.State,
+                recovery.Entry?.Format(s.Account.Events) ?? "", "",
+                "Current local recommendation: " + Recommendation(s, WebReportedFailed), "",
                 s.Account.Format(), "",
                 beforeAccountReview is not null && accountReviewStarted.HasValue
                     ? WamTokenSample.Compare(beforeAccountReview, s.Account.Events, accountReviewStarted.Value) : "",
@@ -977,6 +1070,17 @@ internal sealed class OneDriveRepairForm : Form
         webFailed.guardState = "READY";
         webFailed.SetBusy(false);
         if (!webFailed.restart.Enabled || webFailed.reset.Enabled || webFailed.refresh.Enabled) return false;
+        var now = DateTimeOffset.UtcNow;
+        var previous = OneDriveRecoveryEntry.Start(OneDriveAction.Reset, now, WamTokenSample.Unknown)
+            .Complete("RESET_CLIENT_RUNNING", now);
+        form.snapshot = webFailed.snapshot;
+        form.guardState = "READY";
+        form.recovery = new("PRESENT", previous);
+        form.SetBusy(false);
+        if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || !form.reportRecovery.Enabled) return false;
+        form.recovery = new("PRESENT", previous.WithReport(OneDriveReportedResult.StillFails, now));
+        form.SetBusy(false);
+        if (!form.restart.Enabled || !form.reset.Enabled || !form.refresh.Enabled) return false;
         form.SetBusy(true);
         return !form.check.Enabled && !form.restart.Enabled && !form.reset.Enabled &&
             !form.refresh.Enabled && !form.close.Enabled;
@@ -984,7 +1088,8 @@ internal sealed class OneDriveRepairForm : Form
 
     private async Task Run(OneDriveAction action)
     {
-        if (busy || !GuardReady || snapshot is null || !OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.InstallationVerified)) return;
+        if (busy || !GuardReady || recovery.RequiresResult || snapshot is null ||
+            !OneDriveRepairService.CanAct(snapshot.SyncBlocked, snapshot.InstallationVerified)) return;
         if (action != OneDriveAction.Restart && (WebReportedFailed || snapshot.Account.Events.NeedsReview)) return;
         string question = action switch
         {
@@ -998,6 +1103,11 @@ internal sealed class OneDriveRepairForm : Form
                 "Перезапустить OneDrive в этом сеансе? Сохраните работу и проверьте ожидающие загрузки.",
                 "להפעיל מחדש את OneDrive? שמור עבודה ובדוק העלאות ממתינות.")
         };
+        if (recovery.State == "UNVERIFIED")
+            question += Environment.NewLine + Environment.NewLine +
+                T("Previous recovery observation unavailable. A new operation requires writable local history.",
+                  "Предыдущая запись недоступна. Для новой операции требуется возможность сохранить локальную историю.",
+                  "התצפית הקודמת אינה זמינה. פעולה חדשה דורשת היסטוריה מקומית ניתנת לכתיבה.");
         if (action != OneDriveAction.Restart && snapshot.Account.Events.State == "UNVERIFIED")
             question += Environment.NewLine + Environment.NewLine +
                 T("Recent WAM events could not be fully checked. This action may not fix account-related errors.",
@@ -1023,6 +1133,9 @@ internal sealed class OneDriveRepairForm : Form
             if (result.ResetUncertain && GuardReady) guardState = "UNVERIFIED";
             string outcome = result.Code switch
             {
+                "PREVIOUS_RESULT_REQUIRED" => T("Previous operation awaits a reported result. No repair started.",
+                    "Укажите результат предыдущей операции. Новый ремонт не запускался.",
+                    "יש לדווח על הפעולה הקודמת. לא הופעל תיקון."),
                 "ACCOUNT_REVIEW_REQUIRED" => T("WAM account review required. No reset or refresh performed.",
                     "Требуется проверка аккаунта WAM. Reset и Refresh не выполнены.", "יש לבדוק את חשבון WAM. לא בוצע איפוס או רענון."),
                 "RESET_CLIENT_RUNNING" => T("Reset command exited successfully; OneDrive observed running. Test sign-in and sync; reset internals are not verified.",
@@ -1048,7 +1161,7 @@ internal sealed class OneDriveRepairForm : Form
                 snapshot is null ? T("Post-check incomplete.", "Повторная проверка не завершена.", "בדיקה חוזרת לא הושלמה.") :
                 result.Code == "ACCOUNT_REVIEW_REQUIRED" && beforeAccountReview?.NeedsReview == true
                     ? T("Review Windows Accounts and retry actual sign-in.", "Проверьте учётные записи Windows и повторите вход.", "בדוק חשבונות Windows ונסה להתחבר.")
-                    : Recommendation(snapshot, WebReportedFailed);
+                    : RecoveryRecommendation(snapshot);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
