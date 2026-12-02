@@ -154,7 +154,12 @@ internal static partial class OneDriveRepairService
 
     internal static string GuardState()
     {
-        try { RequireContext(); return GuardStateAt(GuardRoot()); }
+        try
+        {
+            RequireContext();
+            string guard = GuardStateAt(GuardRoot());
+            return guard == "READY" && !SetupProcessAbsent() ? "SETUP_RUNNING" : guard;
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return "UNVERIFIED"; }
     }
 
@@ -167,7 +172,9 @@ internal static partial class OneDriveRepairService
         try
         {
             RequireContext();
-            using var lease = AcquireOperation(GuardRoot(), true);
+            string root = GuardRoot();
+            using var lease = AcquireOperation(root, true);
+            if (HasPendingSetup(root) || !SetupProcessAbsent()) return false;
             var current = OneDriveRecoveryHistory.Read();
             if (current.Entry != expected) return false;
             OneDriveRecoveryHistory.Write(expected.WithReport(result, DateTimeOffset.UtcNow));
@@ -183,7 +190,7 @@ internal static partial class OneDriveRepairService
             RequireContext();
             string root = GuardRoot();
             using var lease = AcquireOperation(root, true);
-            if (HasPendingSetup(root)) return false;
+            if (HasPendingSetup(root) || !SetupProcessAbsent()) return false;
             ClearResetPending(root);
             return true;
         }
@@ -580,6 +587,7 @@ internal static partial class OneDriveRepairService
                 return new("RESET_PENDING", true);
             }
             if (HasPendingSetup(guard)) return new("SETUP_PENDING");
+            if (!SetupProcessAbsent()) return new("SETUP_RUNNING");
             var recoveryGate = RecoveryGate(OneDriveRecoveryHistory.Read(), expectedRecovery);
             if (recoveryGate.Length != 0) return new(recoveryGate);
             var exe = RequireExecutable();
@@ -603,6 +611,7 @@ internal static partial class OneDriveRepairService
                 log.Info("Recent WAM account/token error requires review; OneDrive reset/refresh not performed.");
                 return new("ACCOUNT_REVIEW_REQUIRED") { BeforeTokens = before };
             }
+            if (!SetupProcessAbsent()) return new("SETUP_RUNNING");
             if (!string.Equals(RequireExecutable(), exe, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("OneDrive installation changed during preflight.");
             started = DateTimeOffset.UtcNow;
@@ -1190,6 +1199,9 @@ internal sealed class OneDriveRepairForm : Form
     {
         "PENDING" => T("Previous reset requires confirmation before further repair.",
             "Подтвердите завершение предыдущего сброса перед новым ремонтом.", "אשר סיום איפוס קודם לפני תיקון נוסף."),
+        "SETUP_RUNNING" => T("A OneDrive installer or updater is running. Repair is disabled; check again after it finishes.",
+            "Обнаружен установщик или обновление OneDrive. Ремонт недоступен; повторите Check после завершения.",
+            "מתקין או מעדכן OneDrive פועל; התיקון מושבת. בדוק שוב לאחר הסיום."),
         "SETUP_PENDING" => T("Confirm Setup has finished before another repair. Then Check and test actual sign-in and sync.",
             "Подтвердите завершение Setup перед новым ремонтом. Затем выполните Check и проверьте вход и синхронизацию.",
             "אשר סיום התקנה לפני תיקון נוסף. לאחר מכן בדוק כניסה וסנכרון."),
@@ -1242,6 +1254,10 @@ internal sealed class OneDriveRepairForm : Form
         form.pendingSetupId = Guid.NewGuid();
         form.SetBusy(false);
         if (!form.acknowledge.Enabled) return false;
+        form.guardState = "SETUP_RUNNING";
+        form.SetBusy(false);
+        if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled ||
+            form.acknowledge.Enabled || form.repairInstallation.Enabled || form.reportRecovery.Enabled) return false;
         using var webFailed = new OneDriveRepairForm(SignInScenarioEvidence.Empty with
             { OneDrive = OneDriveSymptom.Loading, OneDriveWeb = SignInTrial.Fails });
         webFailed.snapshot = form.snapshot with { Account = WamAccountEvidence.Unknown, PreSignInConfig = "PRESENT" };
@@ -1330,6 +1346,9 @@ internal sealed class OneDriveRepairForm : Form
                 "PREVIOUS_RESULT_REQUIRED" => T("Previous operation awaits a reported result. No repair started.",
                     "Укажите результат предыдущей операции. Новый ремонт не запускался.",
                     "יש לדווח על הפעולה הקודמת. לא הופעל תיקון."),
+                "SETUP_RUNNING" or "SETUP_PENDING" => T("OneDrive installation/update needs review. No new repair started.",
+                    "Требуется проверка установки или обновления OneDrive. Новый ремонт не запущен.",
+                    "יש לבדוק התקנה או עדכון של OneDrive. לא הופעל תיקון נוסף."),
                 "ACCOUNT_REVIEW_REQUIRED" => T("WAM account review required. No reset or refresh performed.",
                     "Требуется проверка аккаунта WAM. Reset и Refresh не выполнены.", "יש לבדוק את חשבון WAM. לא בוצע איפוס או רענון."),
                 "RESET_CLIENT_RUNNING" => T("Reset command exited successfully; OneDrive observed running. Test sign-in and sync; reset internals are not verified.",
