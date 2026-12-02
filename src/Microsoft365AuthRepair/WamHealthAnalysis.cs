@@ -57,6 +57,12 @@ internal static class WamHealthAnalysis
                 ? parsed.ToString() : "UNKNOWN";
         var outlookVersion = outlook == "PRESENT" ? VersionOrUnknown(ReadValue(raw, "NewOutlookVersion")) : "UNKNOWN";
         var webViewVersion = webView == "PRESENT" ? VersionOrUnknown(ReadValue(raw, "WebView2Version")) : "UNKNOWN";
+        var teams = currentDesktopContext ? ReadValue(raw, "NewTeams") : "UNKNOWN";
+        teams = teams is "PRESENT" or "NOT_REGISTERED" ? teams : "UNKNOWN";
+        var teamsVersion = teams == "PRESENT" ? VersionOrUnknown(ReadValue(raw, "NewTeamsVersion")) : "UNKNOWN";
+        if (teams == "PRESENT" && teamsVersion == "UNKNOWN") teams = "UNKNOWN";
+        var teamsStatus = currentDesktopContext && teams == "PRESENT" ? ReadValue(raw, "NewTeamsPackageStatus") : "UNKNOWN";
+        teamsStatus = teamsStatus is "OK" or "ATTENTION" ? teamsStatus : "UNKNOWN";
         var deviceKeys = EntraKeySignals.FromReport(raw);
         var hasCloudRejection = raw.Contains("AADSTS50155", StringComparison.OrdinalIgnoreCase);
         var brokerMissing = Begins(broker, "MISSING");
@@ -286,6 +292,21 @@ internal static class WamHealthAnalysis
                 "אם Outlook באינטרנט עובד ורק New Outlook נכשל, בחר בתרחיש New Outlook במדריך: בדוק עדכונים, Repair ליישום ומדיניות גישה לתיבה. אין לאפס שוב Office או TPM רק בשל תסמין זה."));
         }
 
+        // Teams package state is independent of WAM/PRT and actual sign-in.
+        // It must not change the WAM severity or authorize a shared reset.
+        if (teams == "PRESENT")
+        {
+            findings.Add(T(
+                "New Teams is registered for this Windows user. Package status does not verify actual sign-in.",
+                "New Teams зарегистрирован для этого пользователя Windows. Статус пакета не подтверждает вход.",
+                "New Teams רשום למשתמש Windows זה. מצב החבילה אינו מאמת כניסה."));
+            if (teamsStatus != "OK" || webView != "PRESENT")
+                advice.Add(T(
+                    "For Teams-only problems, review its package, WebView2 and the same account in a browser before considering app-specific repair.",
+                    "При проблеме только с Teams сначала проверьте пакет, WebView2 и этот же аккаунт в браузере.",
+                    "בבעיה ב-Teams בלבד, בדוק את החבילה, WebView2 ואת אותו חשבון בדפדפן לפני תיקון היישום."));
+        }
+
         var sb = new StringBuilder();
         sb.AppendLine(summary);
         sb.AppendLine();
@@ -312,6 +333,9 @@ internal static class WamHealthAnalysis
         sb.AppendLine("  NewOutlookPackageStatus: " + outlookStatus);
         sb.AppendLine("  WebView2Runtime: " + webView);
         sb.AppendLine("  WebView2Version: " + webViewVersion);
+        sb.AppendLine("  NewTeams: " + teams);
+        sb.AppendLine("  NewTeamsVersion: " + teamsVersion);
+        sb.AppendLine("  NewTeamsPackageStatus: " + teamsStatus);
         sb.AppendLine();
         foreach (var item in findings) sb.AppendLine("• " + item);
         sb.AppendLine();
@@ -415,7 +439,22 @@ internal static class WamHealthAnalysis
             "NewOutlookPackageStatus: OK\nWebView2Runtime: PRESENT\nWebView2Version: 142.0.3595.1";
         var outlookLocal = Evaluate(healthy + outlookEvidence, true);
         var outlookOtherUser = Evaluate(healthy + outlookEvidence, false);
+        const string teamsEvidence = "\nNewTeams: PRESENT\nNewTeamsVersion: 26001.1.2.3\nNewTeamsPackageStatus: ATTENTION";
+        var teamsLocal = Evaluate(healthy + teamsEvidence, true);
+        var teamsOtherUser = Evaluate(healthy + teamsEvidence, false);
+        var teamsInvalid = Evaluate(healthy + "\nNewTeams: PRESENT\nNewTeamsVersion: invalid\nNewTeamsPackageStatus: OK", true);
+        var teamsAbsent = Evaluate(healthy + "\nNewTeams: NOT_REGISTERED\nNewTeamsVersion: 1.2.3.4\nNewTeamsPackageStatus: OK", true);
         return WindowsJoinEvidence.SelfTest() && NewOutlookProbe.SelfTest() &&
+            teamsLocal.Details.Contains("NewTeamsVersion: 26001.1.2.3", StringComparison.Ordinal) &&
+            teamsLocal.Details.Contains("NewTeamsPackageStatus: ATTENTION", StringComparison.Ordinal) &&
+            teamsLocal.Level == known.Level &&
+            teamsOtherUser.Details.Contains("NewTeams: UNKNOWN", StringComparison.Ordinal) &&
+            teamsOtherUser.Details.Contains("NewTeamsVersion: UNKNOWN", StringComparison.Ordinal) &&
+            teamsInvalid.Details.Contains("NewTeams: UNKNOWN", StringComparison.Ordinal) &&
+            teamsInvalid.Details.Contains("NewTeamsPackageStatus: UNKNOWN", StringComparison.Ordinal) &&
+            teamsAbsent.Details.Contains("NewTeams: NOT_REGISTERED", StringComparison.Ordinal) &&
+            teamsAbsent.Details.Contains("NewTeamsVersion: UNKNOWN", StringComparison.Ordinal) &&
+            teamsAbsent.Details.Contains("NewTeamsPackageStatus: UNKNOWN", StringComparison.Ordinal) &&
             outlookLocal.Details.Contains("NewOutlookVersion: 1.2026.101.100", StringComparison.Ordinal) &&
             outlookLocal.Details.Contains("WebView2Version: 142.0.3595.1", StringComparison.Ordinal) &&
             outlookOtherUser.Details.Contains("NewOutlook: UNKNOWN", StringComparison.Ordinal) &&
