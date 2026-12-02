@@ -6,7 +6,7 @@ namespace Microsoft365AuthRepair;
 
 // Read-only preflight of a user-selected local installer. Windows trust policy
 // is supplemented by the native Microsoft root-key policy, using the same
-// verified signer chain. Never execute or elevate the inspected file.
+// verified signer chain. This class never executes or elevates the inspected file.
 internal static class OneDriveInstallerTrust
 {
     internal const string DownloadUrl = "https://www.microsoft.com/en-us/microsoft-365/onedrive/download";
@@ -14,7 +14,7 @@ internal static class OneDriveInstallerTrust
     internal enum Result { Verified = 0, InvalidFile = 10, TrustFailed = 11,
         PublisherUnverified = 12, ProductUnverified = 13, Unverified = 14, TimedOut = 15 }
 
-    private const long MaxBytes = 512L * 1024 * 1024;
+    internal const long MaxBytes = 512L * 1024 * 1024;
     private static bool CorrectName(string? name) =>
         string.Equals(name, "OneDriveSetup.exe", StringComparison.OrdinalIgnoreCase);
     internal static bool PublisherMatches(string? cn, string? organization) =>
@@ -24,7 +24,7 @@ internal static class OneDriveInstallerTrust
         CorrectName(original) && product is not null &&
         product.Contains("OneDrive", StringComparison.OrdinalIgnoreCase);
 
-    private static bool LocalFile(string path)
+    internal static bool LocalFile(string path)
     {
         if (!Path.IsPathFullyQualified(path) || !CorrectName(Path.GetFileName(path))) return false;
         var full = Path.GetFullPath(path);
@@ -228,7 +228,8 @@ internal static class OneDriveInstallerTrust
         {
             if (!LocalFile(path)) return Result.InvalidFile;
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (file.Length < 1024 || file.Length > MaxBytes ||
+            if (!Native.IsExpectedLocalFile(file.SafeFileHandle, path) ||
+                file.Length < 1024 || file.Length > MaxBytes ||
                 file.ReadByte() != 'M' || file.ReadByte() != 'Z')
                 return Result.InvalidFile;
             file.Position = 0;
