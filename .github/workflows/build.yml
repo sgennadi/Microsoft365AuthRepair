@@ -246,6 +246,38 @@ jobs:
             if ($probe.ExitCode -ne 0) { throw "Native installer rejection test failed: $($probe.ExitCode)" }
             Write-Host 'Malformed and unrelated installer files rejected; no fixture executed.'
           } finally { $probe.Dispose() }
+      - name: Verify official OneDrive installers and reject tampered copies
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          # Fixed links from Microsoft's architecture-specific OneDrive support page.
+          # These are data fixtures only. Never execute them or include them in release ZIPs.
+          $urls = [ordered]@{
+            x64 = 'https://go.microsoft.com/fwlink/?linkid=844652'
+            arm64 = 'https://go.microsoft.com/fwlink/?linkid=2282608'
+          }
+          foreach ($arch in $urls.Keys) {
+            $dir = Join-Path $env:RUNNER_TEMP ("onedrive-trust-" + [guid]::NewGuid().ToString("N"))
+            try {
+              New-Item -ItemType Directory -Path $dir | Out-Null
+              $file = Join-Path $dir 'OneDriveSetup.exe'
+              & curl.exe --fail --silent --show-error --location --max-redirs 5 --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 180 --max-filesize 536870912 --output $file $urls[$arch]
+              if ($LASTEXITCODE -ne 0) { throw "Official installer fixture download failed: $arch" }
+              $probe = Start-Process -FilePath $exe -ArgumentList ('--onedrive-installer-positive-self-test "' + $file + '"') -PassThru
+              try {
+                if (-not $probe.WaitForExit(120000)) {
+                  $probe.Kill()
+                  throw "Official installer trust test timed out: $arch"
+                }
+                if ($probe.ExitCode -ne 0) { throw "Official installer trust test failed: $arch ($($probe.ExitCode))" }
+                Write-Host "Official installer trust and tamper rejection: PASS ($arch fixture, x64 verifier)."
+              } finally { $probe.Dispose() }
+            } finally {
+              if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+            }
+          }
       - name: Reject invalid background-worker requests without touching WAM
         shell: pwsh
         run: |
