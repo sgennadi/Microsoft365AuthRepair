@@ -38,6 +38,7 @@ internal static class NativeAppxProbe
         version.ToString() == text;
 
     internal static NativeAppxEvidence QueryBroker() => Query(BrokerFamily);
+    internal static NativeAppxEvidence QueryCloud() => Query(CloudFamily);
 
     private static NativeAppxEvidence Query(string family)
     {

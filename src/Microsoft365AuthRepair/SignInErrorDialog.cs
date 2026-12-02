@@ -26,6 +26,12 @@ internal sealed class SignInErrorDialog : Form
     private readonly List<string> suggestedCodes = [];
     private readonly List<SignInHelpArticle> suggestedArticles = [];
     private bool selectingSuggestion;
+    private readonly Button cloudRepair = UiTheme.CreateActionButton(
+        UpdateUiText.T("Repair CloudExperienceHost", "Восстановить CloudExperienceHost", "תקן CloudExperienceHost"));
+    private readonly bool allowCloudRepair;
+    private bool cloudBusy;
+    internal bool CloudRepairAttempted { get; private set; }
+
     private readonly Button close = UiTheme.CreateActionButton(
         UpdateUiText.T("Close", "Закрыть", "סגור"));
     private readonly Label title = UiTheme.Caption(string.Empty, heading: true);
@@ -51,8 +57,9 @@ internal sealed class SignInErrorDialog : Form
     internal bool LookupIsOffline => true;
     internal bool HasResult => !string.IsNullOrWhiteSpace(diagnosis.Text);
 
-    internal SignInErrorDialog(string? recommendedKey = null)
+    internal SignInErrorDialog(string? recommendedKey = null, bool allowCloudRepair = false)
     {
+        this.allowCloudRepair = allowCloudRepair;
         Text = UpdateUiText.T("Sign-in error guide",
             "Справочник ошибок входа", "מדריך שגיאות התחברות");
         Font = UiTheme.BodyFont();
@@ -133,9 +140,13 @@ internal sealed class SignInErrorDialog : Form
         var actions = new FlowLayoutPanel
         {
             AutoSize = true, Dock = DockStyle.Fill,
-            FlowDirection = FlowDirection.RightToLeft, WrapContents = false
+            FlowDirection = FlowDirection.RightToLeft, WrapContents = true
         };
         actions.Controls.Add(close);
+        cloudRepair.Visible = false;
+        actions.Controls.Add(cloudRepair);
+        cloudRepair.Click += async (_, _) => await RepairCloudAsync(layout);
+        FormClosing += (_, args) => { if (cloudBusy) args.Cancel = true; };
         layout.Controls.Add(actions, 0, 8);
         Controls.Add(ResponsiveLayout.Center(this, layout, 1010));
 
@@ -229,6 +240,7 @@ internal sealed class SignInErrorDialog : Form
     {
         linkedArticle = null;
         documentation.Visible = false;
+        cloudRepair.Visible = false;
         diagnosis.Text = UpdateUiText.T(
             "Type an error code to see what it means, or search by problem name.",
             "Начните вводить код ошибки или название проблемы.",
@@ -295,6 +307,7 @@ internal sealed class SignInErrorDialog : Form
             {
                 linkedArticle = null;
                 documentation.Visible = false;
+                cloudRepair.Visible = false;
                 diagnosis.Text = UpdateUiText.T(
                     "Matches are shown above. Continue typing or select one.",
                     "Совпадения показаны выше. Продолжайте ввод или выберите результат.",
@@ -344,6 +357,7 @@ internal sealed class SignInErrorDialog : Form
     {
         linkedArticle = article;
         documentation.Visible = true;
+        cloudRepair.Visible = allowCloudRepair && article.Key == "personal-wam";
         diagnosis.Text = article.Title + Environment.NewLine + Environment.NewLine +
             UpdateUiText.T("SYMPTOM", "СИМПТОМ", "תסמין") + Environment.NewLine +
             article.Symptom + Environment.NewLine + Environment.NewLine +
@@ -374,6 +388,7 @@ internal sealed class SignInErrorDialog : Form
             Environment.NewLine + issue.NextStep;
         linkedArticle = SignInKnowledgeBase.ByCode(issue.Code);
         documentation.Visible = linkedArticle is not null;
+        cloudRepair.Visible = allowCloudRepair && issue.Code == "1001";
         if (linkedArticle is not null)
         {
             next.Text += Environment.NewLine + Environment.NewLine +
@@ -381,6 +396,53 @@ internal sealed class SignInErrorDialog : Form
                 Environment.NewLine + linkedArticle.Check;
         }
         // Input is neither saved nor logged. Only a code-shaped lookup is used.
+    }
+
+    private async Task RepairCloudAsync(Control layout)
+    {
+        if (cloudBusy || !allowCloudRepair || Identity.IsElevated() ||
+            !(linkedArticle?.Key == "personal-wam" || SignInIssueAdvisor.ExtractCode(code.Text) == "1001"))
+            return;
+        var question = UpdateUiText.T(
+            "Re-register CloudExperienceHost for this user? Save work and close Office, Outlook, Teams and OneDrive. Windows may close applications. No identity caches or credentials will be deleted.",
+            "Перерегистрировать CloudExperienceHost для этого пользователя? Сохраните работу и закройте Office, Outlook, Teams и OneDrive. Windows может закрыть приложения. Кеши и credentials не удаляются.",
+            "לרשום מחדש CloudExperienceHost למשתמש זה? שמור עבודה וסגור Office, Outlook, Teams ו-OneDrive. אין מחיקת מטמונים או אישורים.");
+        if (MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        CloudRepairAttempted = true;
+        cloudBusy = true;
+        layout.Enabled = false;
+        UseWaitCursor = true;
+        try
+        {
+            bool ok = await Task.Run(() =>
+            {
+                if (Identity.IsElevated() || UserProfileHealth.CurrentContext() != "CURRENT_USER") return false;
+                using var log = new RepairLog(true, null);
+                try
+                {
+                    NativeWamDeployment.RegisterCloud();
+                    log.Ok("CloudExperienceHost registration verified; sign-in not tested.");
+                    return true;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    log.Error("CloudExperienceHost: " + RepairLog.ExceptionDetail(ex));
+                    return false;
+                }
+            });
+            MessageBox.Show(this, ok
+                ? UpdateUiText.T("Registration verified. Restart if needed and test actual sign-in.",
+                    "Регистрация проверена. При необходимости перезагрузите Windows и проверьте вход.",
+                    "הרישום אומת. אתחל אם נדרש ובדוק כניסה.")
+                : UpdateUiText.T("Registration not verified. Review local repair logs, account context, open applications and enterprise settings. Do not retry blindly.",
+                    "Регистрация не подтверждена. Проверьте журнал, контекст пользователя, открытые приложения и корпоративные настройки. Не повторяйте вслепую.",
+                    "הרישום לא אומת. בדוק יומן, חשבון, יישומים והגדרות ארגון."),
+                Text, MessageBoxButtons.OK, ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        { MessageBox.Show(this, "CloudExperienceHost: " + ex.GetType().Name, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        finally { cloudBusy = false; UseWaitCursor = false; layout.Enabled = true; }
     }
 
     internal static bool SelfTest()

@@ -663,10 +663,14 @@ internal sealed partial class MainForm : Form
             DisplayDiagnosis(lastRawDiagnostic);
             EditSignInSymptoms();
         };
-        signInErrors.LinkClicked += (_, _) =>
+        signInErrors.LinkClicked += async (_, _) =>
         {
-            using var errorGuide = new SignInErrorDialog(recommendedHelpKey);
+            if (busy) return;
+            using var errorGuide = new SignInErrorDialog(recommendedHelpKey,
+                allowCloudRepair: scope.SelectedIndex == 0 && !elevated);
             errorGuide.ShowDialog(this);
+            if (errorGuide.CloudRepairAttempted && !IsDisposed && !Disposing)
+                await RunDiagnoseAsync();
         };
         outlookTools.Click += (_, _) =>
         {
