@@ -263,10 +263,16 @@ internal static class SmartRepairEngine
 
         var code = SignInScenarioEvidence.NormalizeCode(evidence.ErrorCode);
         var issue = code.Length == 0 ? null : SignInIssueAdvisor.Explain(code);
-        // An explicit OneDrive symptom routes to its read-only guided window,
-        // never a shared identity repair. Device/policy/session/network gates
-        // above retain priority, as do administrator-only error codes.
-        if (evidence.HasOneDriveScenario && issue?.Scope != SignInIssueScope.Administrator)
+        // An explicit administrator-scoped error from the affected app
+        // takes precedence over unrelated recent WAM events. Preserve the
+        // device/policy/session/network gates above and avoid local repair.
+        if (issue?.Scope == SignInIssueScope.Administrator)
+            return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep,
+                false, true);
+
+        // OneDrive symptoms route to app-specific read-only diagnostics,
+        // never a shared identity repair.
+        if (evidence.HasOneDriveScenario)
         {
             return new(SmartRepairAction.ReviewOneDrive,
                 T("Investigate OneDrive separately", "Проверьте OneDrive отдельно", "בדוק את OneDrive בנפרד"),
@@ -283,10 +289,9 @@ internal static class SmartRepairEngine
                 false, false);
         }
         if (basic.Action == SmartRepairAction.ReviewSignInError) return basic;
-        if (issue is not null && (issue.Scope == SignInIssueScope.Administrator ||
-            (issue.Scope == SignInIssueScope.UserAction && code != "AADSTS70008")))
+        if (issue?.Scope == SignInIssueScope.UserAction && code != "AADSTS70008")
             return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep,
-                false, issue.Scope == SignInIssueScope.Administrator);
+                false, false);
 
         if (evidence.Browser == SignInTrial.Fails)
             return new(SmartRepairAction.ReviewSignInError,
@@ -384,7 +389,17 @@ internal static class SmartRepairEngine
             bool complete = true, bool own = true, bool working = false) =>
             EvaluateScenario(wam, null, p ?? pre, own, null, input, complete, working);
         var one = e with { OneDrive = OneDriveSymptom.Loading, OneDriveWeb = SignInTrial.Works };
-        return Check(one).Action == SmartRepairAction.ReviewOneDrive && !Check(one).SafeToOfferRepair &&
+        var adminIssue = SignInIssueAdvisor.Explain("AADSTS53003");
+        bool AdminCodePrecedesRecentEvents(string state, SignInScenarioEvidence scenario)
+        {
+            var result = EvaluateScenario(wam with { TokenEventState = state },
+                null, pre, true, null, scenario with { ErrorCode = "AADSTS53003" }, true);
+            return result.Action == SmartRepairAction.ReviewSignInError &&
+                result.Heading == adminIssue.Title && result.NeedsAdminReview && !result.SafeToOfferRepair;
+        }
+        return AdminCodePrecedesRecentEvents("ACCOUNT_MISMATCH_OBSERVED", one) &&
+            AdminCodePrecedesRecentEvents("TOKEN_TASK_EXCEPTION_OBSERVED", e) &&
+            AdminCodePrecedesRecentEvents("ACCOUNT_MISMATCH_OBSERVED", e) && Check(one).Action == SmartRepairAction.ReviewOneDrive && !Check(one).SafeToOfferRepair &&
             Check(one with { ErrorCode = "CAA100D8" }).Action == SmartRepairAction.ReviewOneDrive &&
             Check(one with { ErrorCode = "AADSTS53003" }).Action == SmartRepairAction.ReviewSignInError &&
             Check(one with { OneDriveWeb = SignInTrial.Fails }).Action == SmartRepairAction.ReviewOneDrive &&
