@@ -310,8 +310,9 @@ internal sealed class UpdateCenter : Form
         refresh.Enabled = channel.Enabled = !value;
         cancel.Enabled = value;
         cancel.Visible = value;
-        download.Enabled = !value && release is not null && staged is null &&
-            UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated());
+        string? blocked = !value && release is not null ? UpdateHandoff.InstallBlockReason() : null;
+        download.Enabled = !value && release is not null && staged is null && blocked is null;
+        if (blocked is not null) bytesText.Text = blocked;
         page.Enabled = !value && release is not null;
         folder.Enabled = !value && staged is not null;
     }
@@ -373,7 +374,14 @@ internal sealed class UpdateCenter : Form
 
     private async Task UpdateAsync()
     {
-        if (busy || release is null || !UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated())) return;
+        if (busy || release is null) return;
+        var blocked = UpdateHandoff.InstallBlockReason();
+        if (blocked is not null)
+        {
+            bytesText.Text = blocked;
+            download.Enabled = false;
+            return;
+        }
         var chosen = release;
         Busy(true);
         progress.Style = ProgressBarStyle.Continuous;
