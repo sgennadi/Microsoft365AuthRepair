@@ -7,11 +7,16 @@ namespace Microsoft365AuthRepair;
 internal enum SignInTrial { Unknown, Works, Fails, NotAvailable, RedirectedToNew }
 internal enum RepairAttempt { Unknown, NotTried, StillFails, CommandFailed, AwaitingSignIn, Queued }
 internal enum GuidedRepairKind { Reregister, Reset, Deep }
+// Explicitly selected OneDrive scenario; Outlook browser evidence is separate.
+internal enum OneDriveSymptom { None, Loading, SignInFails, SyncFails }
 
 internal sealed record SignInScenarioEvidence(
     SignInTrial Browser, SignInTrial ClassicOutlook, SignInTrial NewOutlook,
     string ErrorCode, RepairAttempt Reregister, RepairAttempt Reset, RepairAttempt Deep)
 {
+    internal OneDriveSymptom OneDrive { get; init; }
+    internal SignInTrial OneDriveWeb { get; init; }
+    internal bool HasOneDriveScenario => OneDrive is OneDriveSymptom.Loading or OneDriveSymptom.SignInFails or OneDriveSymptom.SyncFails;
     internal static SignInScenarioEvidence Empty => new(SignInTrial.Unknown,
         SignInTrial.Unknown, SignInTrial.Unknown, "", RepairAttempt.Unknown,
         RepairAttempt.Unknown, RepairAttempt.Unknown);
@@ -40,7 +45,8 @@ internal sealed record SignInScenarioEvidence(
     internal SignInScenarioEvidence InvalidateTrialResults() => this with
     {
         Browser = SignInTrial.Unknown, ClassicOutlook = SignInTrial.Unknown,
-        NewOutlook = SignInTrial.Unknown, ErrorCode = ""
+        NewOutlook = SignInTrial.Unknown, ErrorCode = "",
+        OneDrive = OneDriveSymptom.None, OneDriveWeb = SignInTrial.Unknown
     };
 
     internal static bool SelfTest()
@@ -64,6 +70,12 @@ internal sealed class SignInSymptomsDialog : Form
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
     private readonly ComboBox browser = TrialChoice(), classic = ClassicTrialChoice(), modern = TrialChoice();
     private readonly ComboBox reregister = AttemptChoice(), reset = AttemptChoice(), deep = AttemptChoice();
+    private readonly ComboBox oneDrive = Choice([
+        T("Not selected / Office or Outlook", "Не выбрано / Office или Outlook", "לא נבחר / Office או Outlook"),
+        T("OneDrive stays on Loading", "OneDrive зависает на Loading", "OneDrive נתקע בטעינה"),
+        T("OneDrive sign-in fails", "Ошибка входа OneDrive", "כניסה ל-OneDrive נכשלת"),
+        T("OneDrive sync fails", "Ошибка синхронизации OneDrive", "סנכרון OneDrive נכשל")]);
+    private readonly ComboBox oneDriveWeb = TrialChoice();
     private readonly TextBox code = new()
     {
         Dock = DockStyle.Fill, Multiline = true, Height = 62,
@@ -120,10 +132,10 @@ internal sealed class SignInSymptomsDialog : Form
             "בדוק אותו חשבון בכל היישומים. בחר כשל לאחר תיקון רק לאחר בדיקת כניסה בפועל. הזן קוד או הדבק הודעת שגיאה (עד 4096 תווים). אין להדביק סיסמאות או אסימונים. רק הקוד שחולץ נשמר בהפעלה זו; לא יופעל תיקון.");
         var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
         var root = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 9 };
+            AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 11 };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
-        for (int i = 0; i < 9; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        for (int i = 0; i < 11; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(explanation, 0, 0);
         root.SetColumnSpan(explanation, 2);
         void Add(int row, string name, Control control)
@@ -136,11 +148,13 @@ internal sealed class SignInSymptomsDialog : Form
         Add(1, T("Outlook on the web", "Outlook Online", "Outlook בדפדפן"), browser);
         Add(2, "Classic Outlook", classic);
         Add(3, "New Outlook", modern);
-        Add(4, T("Error code / message (optional)", "Код / сообщение ошибки (необязательно)", "קוד / הודעת שגיאה (לא חובה)"), code);
-        Add(5, "Re-register WAM", reregister);
-        Add(6, "Reset Office sign-in", reset);
-        Add(7, "Deep WAM Repair", deep);
-        root.Controls.Add(error, 0, 8);
+        Add(4, T("OneDrive scenario", "Сценарий OneDrive", "תרחיש OneDrive"), oneDrive);
+        Add(5, T("OneDrive on the web", "OneDrive в браузере", "OneDrive בדפדפן"), oneDriveWeb);
+        Add(6, T("Error code / message (optional)", "Код / сообщение ошибки (необязательно)", "קוד / הודעת שגיאה (לא חובה)"), code);
+        Add(7, "Re-register WAM", reregister);
+        Add(8, "Reset Office sign-in", reset);
+        Add(9, "Deep WAM Repair", deep);
+        root.Controls.Add(error, 0, 10);
         root.SetColumnSpan(error, 2);
         viewport.Controls.Add(root);
         var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true,
@@ -163,7 +177,19 @@ internal sealed class SignInSymptomsDialog : Form
         browser.SelectedIndex = TrialIndex(initial.Browser, browser);
         classic.SelectedIndex = TrialIndex(initial.ClassicOutlook, classic);
         modern.SelectedIndex = TrialIndex(initial.NewOutlook, modern);
+        oneDrive.SelectedIndex = (int)initial.OneDrive >= 0 && (int)initial.OneDrive < oneDrive.Items.Count
+            ? (int)initial.OneDrive : 0;
+        oneDriveWeb.SelectedIndex = TrialIndex(initial.OneDriveWeb, oneDriveWeb);
         code.Text = SignInScenarioEvidence.NormalizeCode(initial.ErrorCode);
+        // Do not reuse a previous application's error when switching targets.
+        oneDrive.SelectedIndexChanged += (_, _) =>
+        {
+            code.Clear();
+            error.Text = "";
+            oneDriveWeb.SelectedIndex = 0;
+            oneDriveWeb.Enabled = oneDrive.SelectedIndex > 0;
+        };
+        oneDriveWeb.Enabled = oneDrive.SelectedIndex > 0;
         reregister.SelectedIndex = (int)initial.Reregister;
         reset.SelectedIndex = (int)initial.Reset;
         deep.SelectedIndex = (int)initial.Deep;
@@ -196,7 +222,11 @@ internal sealed class SignInSymptomsDialog : Form
         }
         Evidence = new((SignInTrial)browser.SelectedIndex, (SignInTrial)classic.SelectedIndex,
             (SignInTrial)modern.SelectedIndex, normalized, (RepairAttempt)reregister.SelectedIndex,
-            (RepairAttempt)reset.SelectedIndex, (RepairAttempt)deep.SelectedIndex);
+            (RepairAttempt)reset.SelectedIndex, (RepairAttempt)deep.SelectedIndex)
+        {
+            OneDrive = (OneDriveSymptom)oneDrive.SelectedIndex,
+            OneDriveWeb = oneDrive.SelectedIndex > 0 ? (SignInTrial)oneDriveWeb.SelectedIndex : SignInTrial.Unknown
+        };
         code.Text = normalized; // discard the raw input once accepted
         error.Text = "";
         return true;
@@ -218,7 +248,19 @@ internal sealed class SignInSymptomsDialog : Form
         form.reregister.SelectedIndex = form.reset.SelectedIndex = (int)RepairAttempt.StillFails;
         if (!form.TryCapture() || form.Evidence.ClassicOutlook != SignInTrial.Fails) return false;
         form.classic.SelectedIndex = (int)SignInTrial.RedirectedToNew;
-        return form.TryCapture() && form.code.Text == "CAA20003" &&
+        if (!form.TryCapture() || form.Evidence.ClassicOutlook != SignInTrial.RedirectedToNew ||
+            form.Evidence.ErrorCode != "CAA20003") return false;
+        form.oneDrive.SelectedIndex = (int)OneDriveSymptom.Loading;
+        if (form.code.TextLength != 0 || !form.oneDriveWeb.Enabled) return false;
+        form.oneDriveWeb.SelectedIndex = (int)SignInTrial.Works;
+        form.code.Text = "0xCAA100D8";
+        if (!form.TryCapture() || !form.Evidence.HasOneDriveScenario ||
+            form.Evidence.OneDriveWeb != SignInTrial.Works || form.Evidence.ErrorCode != "CAA100D8") return false;
+        form.oneDrive.SelectedIndex = (int)OneDriveSymptom.None;
+        if (form.code.TextLength != 0 || form.oneDriveWeb.Enabled) return false;
+        form.code.Text = "CAA20003";
+        return form.TryCapture() && !form.Evidence.HasOneDriveScenario &&
+            form.Evidence.OneDriveWeb == SignInTrial.Unknown && form.code.Text == "CAA20003" &&
             form.browser.Items.Count == 4 && form.modern.Items.Count == 4 && form.classic.Items.Count == 5 && form.Evidence.ErrorCode == "CAA20003" &&
             form.Evidence.Browser == SignInTrial.Works &&
             form.Evidence.ClassicOutlook == SignInTrial.RedirectedToNew &&

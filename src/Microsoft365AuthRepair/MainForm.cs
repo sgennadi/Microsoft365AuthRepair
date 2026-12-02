@@ -582,6 +582,11 @@ internal sealed partial class MainForm : Form
             if (busy || scope.SelectedIndex != 0 || !lastDiagnosticComplete ||
                 appSignInReportedWorking || lastSmartDecision is null ||
                 (elevated && !desktopUser.SameAsProcess)) return;
+            if (lastSmartDecision.Action == SmartRepairAction.ReviewOneDrive)
+            {
+                OpenGuidedOneDrive();
+                return;
+            }
             if (lastSmartDecision.Action == SmartRepairAction.ReviewOutlook)
             {
                 using var toolsWindow = new OutlookToolsForm(desktopUser, elevated);
@@ -906,6 +911,17 @@ internal sealed partial class MainForm : Form
         RefreshSimpleState();
     }
 
+    private void OpenGuidedOneDrive()
+    {
+        if (busy || elevated || scope.SelectedIndex != 0 || !lastDiagnosticComplete ||
+            appSignInReportedWorking || lastSmartDecision?.Action != SmartRepairAction.ReviewOneDrive ||
+            !signInScenario.HasOneDriveScenario) return;
+        // The dialog always starts its own fresh read-only check; no repair
+        // is launched by selecting the scenario or opening the window.
+        using var viewer = new OneDriveRepairForm(signInScenario);
+        viewer.ShowDialog(this);
+    }
+
     private void EditSignInSymptoms()
     {
         if (busy || scope.SelectedIndex != 0 || lastRawDiagnostic is null ||
@@ -914,7 +930,8 @@ internal sealed partial class MainForm : Form
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         signInScenario = dialog.Evidence;
         appSignInReportedWorking = false;
-        appSignInReportedFailed = signInScenario.NewOutlook == SignInTrial.Fails ||
+        appSignInReportedFailed = signInScenario.HasOneDriveScenario ||
+            signInScenario.NewOutlook == SignInTrial.Fails ||
             signInScenario.ClassicOutlook == SignInTrial.Fails || appSignInReportedFailed;
         DisplayDiagnosis(lastRawDiagnostic);
     }
@@ -1014,6 +1031,8 @@ internal sealed partial class MainForm : Form
         {
             SmartRepairAction.ConsiderDeepWamRepair => UpdateUiText.T(
                 "Review Deep WAM Repair", "Рассмотреть Deep WAM Repair", "בדוק תיקון WAM מעמיק"),
+            SmartRepairAction.ReviewOneDrive => UpdateUiText.T(
+                "Open OneDrive Repair", "Открыть OneDrive Repair", "פתח OneDrive Repair"),
             SmartRepairAction.ReviewOutlook => UpdateUiText.T(
                 "Open Outlook tools", "Открыть Outlook Tools", "פתח כלי Outlook"),
             _ => UpdateUiText.T("Re-register WAM (confirm first)",
@@ -1023,7 +1042,8 @@ internal sealed partial class MainForm : Form
         applyRecommendation.Visible = lastDiagnosticComplete &&
             !appSignInReportedWorking && scope.SelectedIndex == 0 && ownSession &&
             (lastSmartDecision.SafeToOfferRepair ||
-             lastSmartDecision.Action == SmartRepairAction.ReviewOutlook);
+             lastSmartDecision.Action == SmartRepairAction.ReviewOutlook ||
+             (!elevated && lastSmartDecision.Action == SmartRepairAction.ReviewOneDrive));
         signInSymptoms.Visible = scope.SelectedIndex == 0 && ownSession;
         smartPanel.Visible = !diagnosticsCollapsed;
         activationDetail.Text = lastOfficeActivation is null ? string.Empty :

@@ -30,6 +30,12 @@ internal static class Program
                 return NativeTaskScheduler.RunReadOnlyProbe();
             if (args.Length == 3 && args[0] == "--native-wam-deployment")
                 return NativeWamDeployment.RunWorker(args[1], args[2]);
+            if (args.Length == 2 && args[0] == "--read-only-onedrive-installer")
+                return OneDriveInstallerTrust.RunWorker(args[1]);
+            if (args.Length == 1 && args[0] == "--onedrive-installer-rejection-self-test")
+                return OneDriveInstallerTrust.NativeRejectionSelfTest() ? 0 : 1;
+            if (args.Length == 2 && args[0] == "--onedrive-installer-positive-self-test")
+                return OneDriveInstallerTrust.NativePositiveSelfTest(args[1]);
             if (args.Length == 2 && args[0] == "--read-only-appx")
                 return NativeAppxProbe.RunWorker(args[1]);
             if (args.Length == 1 && args[0] == "--read-only-profile-health")
@@ -126,6 +132,8 @@ internal static class Program
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("OneDrive fixed paths, policy and action guards", OneDriveRepairService.SelfTest),
                     ("OneDrive UI action eligibility without mutation", OneDriveRepairForm.SelfTest),
+                    ("OneDrive persistent recovery observation schema and delayed result", OneDriveRecoveryHistory.SelfTest),
+                    ("OneDrive installer verification policy and worker result validation", OneDriveInstallerTrust.SelfTest),
                     ("Enterprise registry evidence, wrong-user exclusion and classification", EnterprisePolicyProbe.SelfTest),
                     ("Enterprise CLI argument, status and privacy schema", EnterpriseCli.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),

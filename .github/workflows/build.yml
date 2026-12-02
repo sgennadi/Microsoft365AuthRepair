@@ -121,7 +121,7 @@ jobs:
           [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
           $g = $project.Project.PropertyGroup
           $v = [string]$g.Version
-          if ($v -cne '1.0.9' -or [string]$g.FileVersion -cne "$v.0" -or [string]$g.InformationalVersion -cne $v) { throw 'Release metadata mismatch.' }
+          if ($v -cne '1.0.10' -or [string]$g.FileVersion -cne "$v.0" -or [string]$g.InformationalVersion -cne $v) { throw 'Release metadata mismatch.' }
           if (-not (Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw).Contains('internal const string Version = "' + $v + '";')) { throw 'Runtime version mismatch.' }
           if (-not (Test-Path "docs/releases/v$v.md")) { throw 'Missing release notes.' }
       - name: Build self-contained x64 and ARM64 executables
@@ -163,7 +163,7 @@ jobs:
                 $s.Position = $pe
                 if ($r.ReadUInt32() -ne 0x4550 -or $r.ReadUInt16() -ne $expected[$rid]) { throw "Incorrect architecture: $rid" }
               } finally { $r.Dispose(); $s.Dispose() }
-              if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -cne '1.0.9.0') { throw 'Incorrect file version.' }
+              if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -cne '1.0.10.0') { throw 'Incorrect file version.' }
               if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath "publish/$rid/Microsoft365AuthRepair.exe" -Algorithm SHA256).Hash) { throw 'Archive differs from built executable.' }
               Write-Host "Package verified: $rid"
             } finally {
@@ -232,6 +232,52 @@ jobs:
           $diagnostic = Join-Path $env:TEMP 'Microsoft365AuthRepair-UiTest.txt'
           if (Test-Path -LiteralPath $diagnostic) { Get-Content -LiteralPath $diagnostic | Write-Host }
           if ($selfTest.ExitCode -ne 0) { throw "x64 GUI self-test failed: $($selfTest.ExitCode)" }
+      - name: Verify native installer rejection without executing fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $probe = Start-Process -FilePath $exe -ArgumentList '--onedrive-installer-rejection-self-test' -PassThru
+          try {
+            if (-not $probe.WaitForExit(120000)) {
+              $probe.Kill()
+              throw 'Native installer rejection test timed out.'
+            }
+            if ($probe.ExitCode -ne 0) { throw "Native installer rejection test failed: $($probe.ExitCode)" }
+            Write-Host 'Malformed and unrelated installer files rejected; no fixture executed.'
+          } finally { $probe.Dispose() }
+      - name: Verify official OneDrive installers and reject tampered copies
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          # Fixed links from Microsoft's architecture-specific OneDrive support page.
+          # These are data fixtures only. Never execute them or include them in release ZIPs.
+          $urls = [ordered]@{
+            x64 = 'https://go.microsoft.com/fwlink/?linkid=844652'
+            arm64 = 'https://go.microsoft.com/fwlink/?linkid=2282608'
+          }
+          foreach ($arch in $urls.Keys) {
+            $dir = Join-Path $env:RUNNER_TEMP ("onedrive-trust-" + [guid]::NewGuid().ToString("N"))
+            try {
+              New-Item -ItemType Directory -Path $dir | Out-Null
+              $file = Join-Path $dir 'OneDriveSetup.exe'
+              & curl.exe --fail --silent --show-error --location --max-redirs 5 --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 180 --max-filesize 536870912 --output $file $urls[$arch]
+              if ($LASTEXITCODE -ne 0) { throw "Official installer fixture download failed: $arch" }
+              $probe = Start-Process -FilePath $exe -ArgumentList ('--onedrive-installer-positive-self-test "' + $file + '"') -PassThru
+              try {
+                if (-not $probe.WaitForExit(120000)) {
+                  $probe.Kill()
+                  throw "Official installer trust test timed out: $arch"
+                }
+                if ($probe.ExitCode -ne 0) { throw "Official installer trust test failed: $arch ($($probe.ExitCode))" }
+                Write-Host "Official installer trust and tamper rejection: PASS ($arch fixture, x64 verifier)."
+              } finally { $probe.Dispose() }
+            } finally {
+              if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+            }
+          }
       - name: Reject invalid background-worker requests without touching WAM
         shell: pwsh
         run: |
@@ -451,22 +497,16 @@ jobs:
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Microsoft365AuthRepair-v1.0.9-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.10-x64-arm64
           path: artifacts/*
           if-no-files-found: error
           retention-days: 14
 
 
   publish-stable:
-    name: Publish immutable Stable v1.0.9 release
+    name: Publish immutable Stable v1.0.10 release
     needs: windows-publish
-    # One approved v1.0.9 merge from the reviewed main tip; ordinary pushes cannot publish.
-    if: >-
-      ${{ github.ref == 'refs/heads/main' &&
-          ((github.event_name == 'workflow_dispatch' && inputs.publish_stable == true) ||
-           (github.event_name == 'push' &&
-            github.event.before == 'c938ad117803b6a67ba063e7adc47ed42eb343a2' &&
-            startsWith(github.event.head_commit.message, 'Publish approved Stable v1.0.9 2026-12-02'))) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_stable == true }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -478,7 +518,7 @@ jobs:
       - name: Fetch verified x64 and ARM64 packages
         uses: actions/download-artifact@v4
         with:
-          name: Microsoft365AuthRepair-v1.0.9-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.10-x64-arm64
           path: release-assets
       - name: Validate stable version, archive contents and both SHA-256 packages
         shell: pwsh
@@ -486,8 +526,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
           $version = [string]$project.Project.PropertyGroup.Version
-          if ($version -cne '1.0.9') {
-            throw "Stable v1.0.9 required, got: $version"
+          if ($version -cne '1.0.10') {
+            throw "Stable v1.0.10 required, got: $version"
           }
           $repairVersion = Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw
           if (-not $repairVersion.Contains('internal const string Version = "' + $version + '";')) {
@@ -513,7 +553,7 @@ jobs:
             finally { $archive.Dispose() }
           }
           Write-Host "Stable package verification passed: $version"
-      - name: Publish immutable Stable v1.0.9 GitHub release
+      - name: Publish immutable Stable v1.0.10 GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -521,7 +561,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj | head -1)"
-          test "$version" = "1.0.9"
+          test "$version" = "1.0.10"
           tag="v$version"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag already exists; refusing to overwrite an immutable stable release."
@@ -533,5 +573,5 @@ jobs:
             release-assets/SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
             --title "Microsoft 365 Auth Repair $version (Stable)" \
-            --notes-file docs/releases/v1.0.9.md \
+            --notes-file docs/releases/v1.0.10.md \
             --latest

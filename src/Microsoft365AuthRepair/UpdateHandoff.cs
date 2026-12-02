@@ -16,7 +16,7 @@ internal static class UpdateHandoff
     private const string ExeName = "Microsoft365AuthRepair.exe";
     private const string HelperName = "Microsoft365AuthRepair.UpdateHelper.exe";
     private const string HelpersSubfolder = "UpdaterHelpers";
-    private const string ResultFile = "last-update-result.json";
+    private const string ReceiptsSubfolder = "UpdaterReceipts";
 
     private sealed class Ticket
     {
@@ -49,10 +49,56 @@ internal static class UpdateHandoff
         "Microsoft365AuthRepair");
 
     private static string HelperRoot => Path.Combine(Root, HelpersSubfolder);
-    private static string Digest(string file)
+    private static FileStream OpenReadPinned(string path)
     {
-        using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return Convert.ToHexStringLower(SHA256.HashData(fs));
+        RejectLinkedAncestors(path);
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (!Native.IsExpectedLocalFile(file.SafeFileHandle, path))
+                throw new InvalidDataException("Update file path changed.");
+            return file;
+        }
+        catch { file.Dispose(); throw; }
+    }
+
+    private static string Digest(Stream file)
+    {
+        file.Position = 0;
+        var hash = Convert.ToHexStringLower(SHA256.HashData(file));
+        file.Position = 0;
+        return hash;
+    }
+
+    private static string Digest(string path)
+    {
+        using var file = OpenReadPinned(path);
+        return Digest(file);
+    }
+
+    // Stable per-target same-user lease. Never remove the lock file: unlinking
+    // a lock can permit two processes to hold different file objects.
+    private static string TargetKey(string target) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Full(target).ToUpperInvariant())));
+
+    private static string TargetLockName(string target) => TargetKey(target) + ".lock";
+    private static string ReceiptPath(string target) =>
+        Path.Combine(Root, ReceiptsSubfolder, TargetKey(target) + ".json");
+
+    private static FileStream AcquireTargetLease(string root, string target)
+    {
+        Directory.CreateDirectory(root);
+        RejectLinkedAncestors(root);
+        string path = Path.Combine(root, TargetLockName(target));
+        if (File.Exists(path)) RejectLinkedAncestors(path);
+        var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            if (!Native.IsExpectedLocalFile(file.SafeFileHandle, path))
+                throw new InvalidDataException("Update lock path changed.");
+            return file;
+        }
+        catch { file.Dispose(); throw; }
     }
 
     private static bool Sha(string? value) =>
@@ -141,9 +187,18 @@ internal static class UpdateHandoff
         var ticketPath = Path.Combine(helperDir, "update-ticket.json");
         try
         {
-            File.Copy(target, helperPath, overwrite: false);
-            var sourceHash = Digest(target);
-            if (Digest(helperPath) != sourceHash)
+            using var original = OpenReadPinned(target);
+            var sourceHash = Digest(original);
+            using (var copy = new FileStream(helperPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                if (!Native.IsExpectedLocalFile(copy.SafeFileHandle, helperPath))
+                    throw new InvalidDataException("Update helper path changed.");
+                original.CopyTo(copy);
+                copy.Flush(flushToDisk: true);
+            }
+            // Retain the verified helper file handle through process creation.
+            using var pinnedHelper = OpenReadPinned(helperPath);
+            if (Digest(pinnedHelper) != sourceHash)
                 throw new InvalidDataException("Updater helper copy verification failed.");
 
             var ticket = new Ticket
@@ -174,7 +229,8 @@ internal static class UpdateHandoff
         }
         catch
         {
-            try { Directory.Delete(helperDir, recursive: true); } catch (IOException) { }
+            try { CleanupHelperDirectory(helperDir); } catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             throw;
         }
     }
@@ -188,7 +244,8 @@ internal static class UpdateHandoff
         }
         catch
         {
-            SaveResult("HELPER_FAILED", "");
+            // A ticket or path rejected before acquiring the per-target lease
+            // must not overwrite another installation's valid receipt.
             return 2;
         }
     }
@@ -209,10 +266,17 @@ internal static class UpdateHandoff
             throw new InvalidDataException("Updater ticket is outside the helper directory.");
         RejectLinkedAncestors(ticketPath);
         RejectLinkedAncestors(self);
-        if (new FileInfo(ticketPath).Length is < 1 or > 16384)
-            throw new InvalidDataException("Invalid update ticket length.");
-        var ticket = JsonSerializer.Deserialize<Ticket>(File.ReadAllText(ticketPath))
-            ?? throw new InvalidDataException("Update ticket is missing.");
+        Ticket ticket;
+        using (var ticketFile = OpenReadPinned(ticketPath))
+        {
+            if (ticketFile.Length is < 1 or > 16384)
+                throw new InvalidDataException("Invalid update ticket length.");
+            ticket = JsonSerializer.Deserialize<Ticket>(ticketFile, new JsonSerializerOptions
+            {
+                MaxDepth = 4,
+                UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+            }) ?? throw new InvalidDataException("Update ticket is missing.");
+        }
         if (ticket.ParentPid <= 0 || ticket.InstalledVersion != Repair.Version ||
             !Sha(ticket.OriginalSha256) || !Sha(ticket.ArchiveSha256) ||
             !Sha(ticket.ExtractedSha256) || !RegexVersion(ticket.Version) ||
@@ -228,98 +292,160 @@ internal static class UpdateHandoff
             target.StartsWith(@"\\", StringComparison.Ordinal))
             throw new InvalidDataException("Invalid installed EXE target.");
         RejectLinkedAncestors(target);
-
-        // Parent has to exit normally; do not kill user processes.
+        using var lease = AcquireTargetLease(Path.Combine(Root, "UpdaterLocks"), target);
         try
         {
-            using var parent = Process.GetProcessById(ticket.ParentPid);
-            if (!parent.WaitForExit(60000))
-                throw new TimeoutException("The application did not exit for the update.");
-        }
-        catch (ArgumentException) { /* parent already exited */ }
-
-        if (Digest(target) != ticket.OriginalSha256)
-            throw new InvalidDataException("Installed EXE changed before replacement.");
-
-        var channel = ticket.Channel == "Stable" ? UpdateChannel.Stable : UpdateChannel.Prerelease;
-        var options = UpdaterIntegration.Options(channel);
-        var rule = options.Assets.Single(a => a.Architecture == ticket.Architecture);
-        var version = SemanticVersion.Parse(ticket.Version);
-        if (version <= SemanticVersion.Parse(ticket.InstalledVersion) ||
-            channel == UpdateChannel.Stable && version.IsPrerelease)
-            throw new InvalidDataException("Refusing a downgrade or an incompatible channel.");
-
-        // The ticket is a handoff, NOT an authority for expected hashes.
-        // Re-read authenticated GitHub HTTPS metadata after the parent exits.
-        // If a newer release appeared, fail closed and let the user recheck.
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-        using var metadata = new GitHubReleaseClient();
-        var release = await metadata.CheckAsync(options, deadline.Token);
-        if (release is null || release.Version != version ||
-            release.Tag != "v" + ticket.Version || release.Rule != rule ||
-            !string.Equals(release.Sha256, ticket.ArchiveSha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Release metadata changed; check for updates again.");
-
-        var archivePath = Full(ticket.ArchivePath);
-        var extractedPath = Full(ticket.ExtractedPath);
-        var stageDir = Path.GetDirectoryName(extractedPath)!;
-        var stagingRoot = Full(Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "UniversalUpdater", options.ProductId, "staging"));
-        if (!string.Equals(Path.GetDirectoryName(stageDir), stagingRoot, StringComparison.OrdinalIgnoreCase) ||
-            !Guid.TryParseExact(Path.GetFileName(stageDir), "N", out _) ||
-            !string.Equals(Path.GetDirectoryName(archivePath), stageDir, StringComparison.OrdinalIgnoreCase) ||
-            Path.GetFileName(archivePath) != rule.AssetName || Path.GetFileName(extractedPath) != ExeName)
-            throw new InvalidDataException("Update files are outside the expected staging directory.");
-        RejectLinkedAncestors(archivePath);
-        RejectLinkedAncestors(extractedPath);
-
-        // Keep both files open without write/delete sharing until the core
-        // transaction finishes. Match the EXE bytes to the verified ZIP entry,
-        // not merely to another locally supplied digest in the ticket.
-        using var archive = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        using var extracted = new FileStream(extractedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (archive.Length != release.SizeBytes ||
-            !string.Equals(Convert.ToHexStringLower(SHA256.HashData(archive)),
-                release.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Release archive no longer matches GitHub SHA-256.");
-        archive.Position = 0;
-        if (!ArchiveMatchesExecutable(archive, extracted, options.MaxExpandedBytes, ticket.ExtractedSha256))
-            throw new InvalidDataException("The staged executable does not match the verified ZIP entry.");
-
-        RejectLinkedAncestors(target);
-        if (!Digest(target).Equals(ticket.OriginalSha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Installed EXE changed before transaction.");
-        var staged = new StagedPackage(release, archivePath, release.Sha256,
-            extractedPath, ticket.ExtractedSha256);
-        var result = await new PortableExeTransaction().ApplyManualAsync(
-            options, staged, Path.GetDirectoryName(target)!, ExeName,
-            explicitlyApproved: true, async (exe, ct) =>
+            // Parent has to exit normally; do not kill user processes.
+            try
             {
-                RejectLinkedAncestors(exe);
-                return Digest(exe).Equals(ticket.ExtractedSha256, StringComparison.OrdinalIgnoreCase) &&
-                    await HealthProbe(exe, ct);
-            }, deadline.Token);
+                if (ticket.ParentPid == Environment.ProcessId)
+                    throw new InvalidDataException("Update helper cannot wait for itself.");
+                using var parent = Process.GetProcessById(ticket.ParentPid);
+                if (!parent.HasExited)
+                {
+                    if (parent.SessionId != Identity.SessionId() ||
+                        !string.Equals(Native.ExplorerOwnerSid(parent.Id), Identity.CurrentSid(), StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(parent.MainModule?.FileName, target, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Update parent identity or executable path differs.");
+                }
+                if (!parent.WaitForExit(60000))
+                    throw new TimeoutException("The application did not exit for the update.");
+            }
+            catch (ArgumentException) { /* parent already exited */ }
 
-        SaveResult(result.Success ? "INSTALL_OK" : result.Summary, ticket.Version,
-            result.Success ? target : "",
-            result.Success ? ticket.ExtractedSha256 : "",
-            result.Success ? ticket.OriginalSha256 : "");
-        if (!result.Success && !result.RolledBack)
-            return 3;
-        try
-        {
+            if (Digest(target) != ticket.OriginalSha256)
+                throw new InvalidDataException("Installed EXE changed before replacement.");
+
+            var channel = ticket.Channel == "Stable" ? UpdateChannel.Stable : UpdateChannel.Prerelease;
+            var options = UpdaterIntegration.Options(channel);
+            var rule = options.Assets.Single(a => a.Architecture == ticket.Architecture);
+            var version = SemanticVersion.Parse(ticket.Version);
+            if (version <= SemanticVersion.Parse(ticket.InstalledVersion) ||
+                channel == UpdateChannel.Stable && version.IsPrerelease)
+                throw new InvalidDataException("Refusing a downgrade or an incompatible channel.");
+
+            // The ticket is a handoff, NOT an authority for expected hashes.
+            // Re-read authenticated GitHub HTTPS metadata after the parent exits.
+            // If a newer release appeared, fail closed and let the user recheck.
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            using var metadata = new GitHubReleaseClient();
+            var release = await metadata.CheckAsync(options, deadline.Token);
+            if (release is null || release.Version != version ||
+                release.Tag != "v" + ticket.Version || release.Rule != rule ||
+                !string.Equals(release.Sha256, ticket.ArchiveSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Release metadata changed; check for updates again.");
+
+            var archivePath = Full(ticket.ArchivePath);
+            var extractedPath = Full(ticket.ExtractedPath);
+            var stageDir = Path.GetDirectoryName(extractedPath)!;
+            var stagingRoot = Full(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "UniversalUpdater", options.ProductId, "staging"));
+            if (!string.Equals(Path.GetDirectoryName(stageDir), stagingRoot, StringComparison.OrdinalIgnoreCase) ||
+                !Guid.TryParseExact(Path.GetFileName(stageDir), "N", out _) ||
+                !string.Equals(Path.GetDirectoryName(archivePath), stageDir, StringComparison.OrdinalIgnoreCase) ||
+                Path.GetFileName(archivePath) != rule.AssetName || Path.GetFileName(extractedPath) != ExeName)
+                throw new InvalidDataException("Update files are outside the expected staging directory.");
+            RejectLinkedAncestors(archivePath);
+            RejectLinkedAncestors(extractedPath);
+
+            // Keep both files open without write/delete sharing until the core
+            // transaction finishes. Match the EXE bytes to the verified ZIP entry,
+            // not merely to another locally supplied digest in the ticket.
+            using var archive = OpenReadPinned(archivePath);
+            using var extracted = OpenReadPinned(extractedPath);
+            if (archive.Length != release.SizeBytes ||
+                !string.Equals(Convert.ToHexStringLower(SHA256.HashData(archive)),
+                    release.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Release archive no longer matches GitHub SHA-256.");
+            archive.Position = 0;
+            if (!ArchiveMatchesExecutable(archive, extracted, options.MaxExpandedBytes, ticket.ExtractedSha256))
+                throw new InvalidDataException("The staged executable does not match the verified ZIP entry.");
+
             RejectLinkedAncestors(target);
-            var expected = result.Success ? ticket.ExtractedSha256 : ticket.OriginalSha256;
-            if (!Digest(target).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            if (!Digest(target).Equals(ticket.OriginalSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Installed EXE changed before transaction.");
+            var staged = new StagedPackage(release, archivePath, release.Sha256,
+                extractedPath, ticket.ExtractedSha256);
+            var result = await new PortableExeTransaction().ApplyManualAsync(
+                options, staged, Path.GetDirectoryName(target)!, ExeName,
+                explicitlyApproved: true, async (exe, ct) =>
+                {
+                    using var pinned = OpenReadPinned(exe);
+                    return Digest(pinned).Equals(ticket.ExtractedSha256, StringComparison.OrdinalIgnoreCase) &&
+                        await HealthProbe(exe, ct);
+                }, deadline.Token);
+
+            // The module's RolledBack flag means a replacement actually
+            // occurred and was restored; a pre-replacement failure can have
+            // RolledBack=false even though the original remains intact.
+            // Trust neither flag alone: inspect the exact installed bytes.
+            FileStream pinned;
+            try { pinned = OpenReadPinned(target); }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                SaveResult("RESTART_INTEGRITY_FAILED", ticket.Version);
+                SaveResult(target, result.Success ? "RESTART_INTEGRITY_FAILED" :
+                    "ROLLBACK_REQUIRES_ATTENTION", ticket.Version);
                 return 3;
             }
-            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            using (pinned)
+            {
+                string code = TransactionOutcome(result.Success, result.Summary, Digest(pinned),
+                    ticket.OriginalSha256, ticket.ExtractedSha256);
+                bool installed = code == "INSTALL_OK";
+                SaveResult(target, code, ticket.Version,
+                    installed ? ticket.ExtractedSha256 : "",
+                    installed ? ticket.OriginalSha256 : "");
+                if (code is not ("INSTALL_OK" or "INSTALL_FAILED_RESTORED")) return 3;
+
+                // Commit the receipt and release the transaction lease before
+                // the child constructs its UI. Keep the exact executable
+                // pinned through launch so another helper cannot replace it.
+                lease.Dispose();
+                try
+                {
+                    using var restarted = Process.Start(new ProcessStartInfo(target)
+                    {
+                        UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(target)!
+                    });
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // A launch failure cannot invalidate verified on-disk
+                    // bytes. Preserve the receipt/backup for manual startup.
+                }
+                return installed ? 0 : 4;
+            }
         }
-        catch { /* The user can launch the executable from its original location. */ }
-        return result.Success ? 0 : 4;
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            SaveResult(target, "HELPER_FAILED", ticket.Version);
+            return 2;
+        }
+    }
+
+    internal static string TransactionOutcome(bool success, string summary, string observedHash,
+        string originalHash, string expectedHash)
+    {
+        if (success)
+            return summary == "INSTALL_OK" && Sha(expectedHash) &&
+                string.Equals(observedHash, expectedHash, StringComparison.OrdinalIgnoreCase)
+                ? "INSTALL_OK" : "RESTART_INTEGRITY_FAILED";
+
+        return summary == "INSTALL_FAILED_RESTORED" && Sha(originalHash) &&
+            string.Equals(observedHash, originalHash, StringComparison.OrdinalIgnoreCase)
+            ? "INSTALL_FAILED_RESTORED" : "ROLLBACK_REQUIRES_ATTENTION";
+    }
+
+    private static bool TransactionOutcomeSelfTest()
+    {
+        string old = new('a', 64), next = new('b', 64), other = new('c', 64);
+        return TransactionOutcome(true, "INSTALL_OK", next, old, next) == "INSTALL_OK" &&
+            TransactionOutcome(true, "INSTALL_OK", old, old, next) == "RESTART_INTEGRITY_FAILED" &&
+            TransactionOutcome(false, "INSTALL_FAILED_RESTORED", old, old, next) == "INSTALL_FAILED_RESTORED" &&
+            TransactionOutcome(false, "INSTALL_FAILED_RESTORED", other, old, next) == "ROLLBACK_REQUIRES_ATTENTION" &&
+            TransactionOutcome(false, "ROLLBACK_REQUIRES_ATTENTION", old, old, next) == "ROLLBACK_REQUIRES_ATTENTION" &&
+            TransactionOutcome(false, "unexpected", old, old, next) == "ROLLBACK_REQUIRES_ATTENTION";
     }
 
     internal static bool ArchiveMatchesExecutable(Stream archive, Stream executable,
@@ -402,91 +528,113 @@ internal static class UpdateHandoff
         catch { return false; }
     }
 
-    private static void SaveResult(string code, string version,
-        string installedPath = "", string installedHash = "", string backupHash = "")
+    private static bool ValidReceipt(Receipt? receipt, string target) =>
+        receipt is not null && receipt.Version is { Length: <= 70 } &&
+        receipt.Code is ("INSTALL_OK" or "INSTALL_FAILED_RESTORED" or
+            "ROLLBACK_REQUIRES_ATTENTION" or "RESTART_INTEGRITY_FAILED" or "HELPER_FAILED") &&
+        string.Equals(receipt.InstalledPath, target, StringComparison.OrdinalIgnoreCase) &&
+        RegexVersion(receipt.Version) &&
+        (receipt.Code != "INSTALL_OK" ||
+            Sha(receipt.InstalledSha256) && Sha(receipt.BackupSha256));
+
+    // Called only while holding the exact target's update lease.
+    private static void SaveResult(string target, string code, string version,
+        string installedHash = "", string backupHash = "")
     {
         if (!AllowsAutomaticInstall(Identity.IsElevated())) return;
         try
         {
-            Directory.CreateDirectory(Root);
-            RejectLinkedAncestors(Root);
-            var receipt = JsonSerializer.Serialize(new Receipt
+            var destination = ReceiptPath(target);
+            var directory = Path.GetDirectoryName(destination)!;
+            Directory.CreateDirectory(directory);
+            RejectLinkedAncestors(directory);
+            var record = new Receipt
             {
-                Code = code, Version = version,
-                InstalledPath = installedPath,
+                Code = code, Version = version, InstalledPath = target,
                 InstalledSha256 = installedHash, BackupSha256 = backupHash
-            });
-            var destination = Path.Combine(Root, ResultFile);
+            };
+            if (!ValidReceipt(record, target)) return;
             if (File.Exists(destination)) RejectLinkedAncestors(destination);
-            var temporary = Path.Combine(Root, Guid.NewGuid().ToString("N") + ".receipt.tmp");
+            var temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".receipt.tmp");
             try
             {
                 using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                using (var writer = new StreamWriter(stream, Encoding.UTF8))
-                    writer.Write(receipt);
+                {
+                    if (!Native.IsExpectedLocalFile(stream.SafeFileHandle, temporary))
+                        throw new InvalidDataException("Receipt path changed.");
+                    JsonSerializer.Serialize(stream, record);
+                    stream.Flush(flushToDisk: true);
+                }
                 File.Move(temporary, destination, overwrite: true);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-            or InvalidDataException or System.Security.SecurityException or ArgumentException) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
     }
 
-    private static Receipt? ReadReceipt()
+    private static Receipt? ReadReceipt(string target)
+    {
+        try
+        {
+            var path = ReceiptPath(target);
+            if (!File.Exists(path)) return null;
+            using var file = OpenReadPinned(path);
+            if (file.Length is < 1 or > 4096) return null;
+            var receipt = JsonSerializer.Deserialize<Receipt>(file, new JsonSerializerOptions
+            {
+                MaxDepth = 4,
+                UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+            });
+            return ValidReceipt(receipt, target) ? receipt : null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
+    private static void DeleteReceipt(string target)
+    {
+        var path = ReceiptPath(target);
+        if (!File.Exists(path)) return;
+        RejectLinkedAncestors(path);
+        File.Delete(path);
+    }
+
+    private static string? CurrentTarget()
+    {
+        var current = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(current)) return null;
+        current = Full(current);
+        if (!Path.GetFileName(current).Equals(ExeName, StringComparison.OrdinalIgnoreCase)) return null;
+        RejectLinkedAncestors(current);
+        return current;
+    }
+
+    // Receipt lookup is per installation, not global to a user's profile.
+    // Legacy global receipts are intentionally not used to delete backups.
+    internal static string? ConsumeResult()
     {
         if (!AllowsAutomaticInstall(Identity.IsElevated())) return null;
         try
         {
-            var file = Path.Combine(Root, ResultFile);
-            if (!File.Exists(file)) return null;
-            RejectLinkedAncestors(file);
-            if (new FileInfo(file).Length > 4096) return null;
-            var receipt = JsonSerializer.Deserialize<Receipt>(File.ReadAllText(file));
-            return receipt is { Version.Length: <= 70, Code.Length: <= 70 } &&
-                (receipt.Code != "INSTALL_OK" || RegexVersion(receipt.Version))
-                ? receipt : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-            or JsonException or InvalidDataException or System.Security.SecurityException
-            or ArgumentException)
-        { return null; }
-    }
-
-    private static void DeleteReceipt()
-    {
-        if (!AllowsAutomaticInstall(Identity.IsElevated())) return;
-        try
-        {
-            var file = Path.Combine(Root, ResultFile);
-            if (!File.Exists(file)) return;
-            RejectLinkedAncestors(file);
-            File.Delete(file);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-            or InvalidDataException or System.Security.SecurityException or ArgumentException) { }
-    }
-
-    // INSTALL_OK is written only after the transaction checked the installed
-    // hash and ran the GUI self-test. The .bak is deliberately retained until
-    // the updated main application reaches its visible Shown event.
-    internal static string? ConsumeResult()
-    {
-        var receipt = ReadReceipt();
-        if (receipt is null) return null;
-        if (receipt.Code != "INSTALL_OK")
-        {
-            DeleteReceipt();
-            return receipt.Code switch
+            var target = CurrentTarget();
+            if (target is null) return null;
+            using var lease = AcquireTargetLease(Path.Combine(Root, "UpdaterLocks"), target);
+            var receipt = ReadReceipt(target);
+            if (receipt is null) return null;
+            if (receipt.Code != "INSTALL_OK")
             {
-                "INSTALL_FAILED_RESTORED" =>
-                    "Update failed; previous version restored. Check updater logs.",
-                "ROLLBACK_REQUIRES_ATTENTION" =>
-                    "Update failed; manual rollback is required.",
-                _ => "Update did not finish (" + receipt.Code + ")."
-            };
+                DeleteReceipt(target);
+                return receipt.Code switch
+                {
+                    "INSTALL_FAILED_RESTORED" => "Update failed; previous version restored. Check updater logs.",
+                    "ROLLBACK_REQUIRES_ATTENTION" => "Update failed; manual rollback is required.",
+                    _ => "Update did not finish (" + receipt.Code + ")."
+                };
+            }
+            if (receipt.Version != Repair.Version ||
+                !Digest(target).Equals(receipt.InstalledSha256, StringComparison.OrdinalIgnoreCase)) return null;
+            return "Updated successfully to v" + receipt.Version + ".";
         }
-        if (receipt.Version != Repair.Version) return null;
-        return "Updated successfully to v" + receipt.Version + ".";
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
 
     internal static bool CanDeleteSuccessfulBackup(string code,
@@ -495,66 +643,59 @@ internal static class UpdateHandoff
         code == "INSTALL_OK" && receiptVersion == runningVersion &&
         exeName.Equals(ExeName, StringComparison.OrdinalIgnoreCase) &&
         !actualPath.StartsWith(@"\\", StringComparison.Ordinal) &&
-        (string.IsNullOrEmpty(receiptPath) ||
-         string.Equals(receiptPath, actualPath, StringComparison.OrdinalIgnoreCase));
+        !string.IsNullOrEmpty(receiptPath) &&
+        string.Equals(receiptPath, actualPath, StringComparison.OrdinalIgnoreCase);
 
-    // Called only after the new main WinForms window is shown, never from
-    // --ui-self-test, the old updater helper, or a maintenance/worker entry.
-    // Failed updates and mismatched versions leave .bak completely untouched.
+    // Called only after the new main window is shown. Exact previous/current
+    // hashes and exact target binding are mandatory. Never infer ownership of
+    // a legacy backup from version or product-name metadata.
     internal static void CleanupSuccessfulBackupAfterStartup()
     {
         if (!AllowsAutomaticInstall(Identity.IsElevated())) return;
-        var receipt = ReadReceipt();
-        if (receipt is null || receipt.Code != "INSTALL_OK") return;
         try
         {
-            var current = Environment.ProcessPath;
-            if (string.IsNullOrWhiteSpace(current)) return;
-            current = Full(current);
-            if (!CanDeleteSuccessfulBackup(receipt.Code, receipt.Version,
-                Repair.Version, Path.GetFileName(current), receipt.InstalledPath,
-                current)) return;
+            var current = CurrentTarget();
+            if (current is null) return;
+            using var lease = AcquireTargetLease(Path.Combine(Root, "UpdaterLocks"), current);
+            var receipt = ReadReceipt(current);
+            if (receipt is null || !CanDeleteSuccessfulBackup(receipt.Code, receipt.Version,
+                Repair.Version, Path.GetFileName(current), receipt.InstalledPath, current)) return;
+            using var installed = OpenReadPinned(current);
+            if (!Digest(installed).Equals(receipt.InstalledSha256, StringComparison.OrdinalIgnoreCase)) return;
             var backup = current + ".bak";
-            if (!File.Exists(backup))
+            if (File.Exists(backup))
             {
-                DeleteReceipt(); // successful install did not create a backup
-                return;
+                using (var previous = OpenReadPinned(backup))
+                {
+                    if (!Digest(previous).Equals(receipt.BackupSha256, StringComparison.OrdinalIgnoreCase)) return;
+                }
+                RejectLinkedAncestors(backup);
+                File.Delete(backup);
             }
-            RejectLinkedAncestors(current);
-            RejectLinkedAncestors(backup);
-            // A new helper supplies exact before/after hashes. A legacy helper
-            // (Preview.26 -> Preview.27) did not; in that case we require the
-            // backup's Windows file version to be strictly older than the new
-            // program, preventing deletion of an unrelated same-name file.
-            if (Sha(receipt.InstalledSha256) && Sha(receipt.BackupSha256))
-            {
-                if (!Digest(current).Equals(receipt.InstalledSha256,
-                        StringComparison.OrdinalIgnoreCase) ||
-                    !Digest(backup).Equals(receipt.BackupSha256,
-                        StringComparison.OrdinalIgnoreCase)) return;
-            }
-            else
-            {
-                var old = FileVersionInfo.GetVersionInfo(backup).FileVersion;
-                var installed = FileVersionInfo.GetVersionInfo(current).FileVersion;
-                var priorFile = FileVersionInfo.GetVersionInfo(backup);
-                var currentFile = FileVersionInfo.GetVersionInfo(current);
-                if (!Version.TryParse(old, out var oldVersion) ||
-                    !Version.TryParse(installed, out var installedVersion) ||
-                    oldVersion >= installedVersion ||
-                    !string.Equals(priorFile.ProductName, currentFile.ProductName,
-                        StringComparison.OrdinalIgnoreCase)) return;
-            }
-            File.Delete(backup);
-            DeleteReceipt();
+            DeleteReceipt(current);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-            or InvalidDataException or System.Security.SecurityException or ArgumentException or
-            System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // Safe retry on a later normal startup; the rollback file is
-            // intentionally preserved if access or integrity is in doubt.
+            // Retry on another normal startup if the helper still holds
+            // the lease. Preserve rollback evidence on any uncertainty.
         }
+    }
+
+    private static void CleanupHelperDirectory(string dir)
+    {
+        RejectLinkedAncestors(dir);
+        // Only fixed updater-owned filenames; never recursively delete unknown
+        // files or directories. A still-running helper cannot be removed.
+        foreach (var name in new[] { HelperName, "update-ticket.json" })
+        {
+            string path = Path.Combine(dir, name);
+            if (File.Exists(path))
+            {
+                RejectLinkedAncestors(path);
+                File.Delete(path);
+            }
+        }
+        if (!Directory.EnumerateFileSystemEntries(dir).Any()) Directory.Delete(dir, false);
     }
 
     internal static void CleanupOldHelpers()
@@ -572,7 +713,7 @@ internal static class UpdateHandoff
                 if (!Guid.TryParseExact(Path.GetFileName(dir), "N", out _) ||
                     (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0 ||
                     Directory.GetCreationTimeUtc(dir) > DateTime.UtcNow.AddDays(-1)) continue;
-                try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+                try { CleanupHelperDirectory(dir); } catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
         }
@@ -580,15 +721,57 @@ internal static class UpdateHandoff
             or InvalidDataException or System.Security.SecurityException or ArgumentException) { }
     }
 
+    private static bool TargetLeaseSelfTest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "m365-update-lease-test-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(root, ExeName);
+        try
+        {
+            if (TargetLockName(target) != TargetLockName(target.ToUpperInvariant()) ||
+                TargetLockName(target) == TargetLockName(Path.Combine(root, "other", ExeName))) return false;
+            using (var first = AcquireTargetLease(root, target))
+            {
+                try { using var second = AcquireTargetLease(root, target); return false; }
+                catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) { }
+            }
+            using (var next = AcquireTargetLease(root, target)) { }
+            return true;
+        }
+        finally
+        {
+            File.Delete(Path.Combine(root, TargetLockName(target)));
+            if (Directory.Exists(root)) Directory.Delete(root, false);
+        }
+    }
+
+    private static bool ReceiptBindingSelfTest()
+    {
+        const string target = @"C:\Apps\Microsoft365AuthRepair.exe";
+        const string other = @"C:\Other\Microsoft365AuthRepair.exe";
+        var receipt = new Receipt
+        {
+            Code = "INSTALL_OK", Version = Repair.Version, InstalledPath = target,
+            InstalledSha256 = new string('a', 64), BackupSha256 = new string('b', 64)
+        };
+        if (!ValidReceipt(receipt, target) || ValidReceipt(receipt, other) ||
+            ReceiptPath(target) == ReceiptPath(other) ||
+            ReceiptPath(target) != ReceiptPath(target.ToUpperInvariant())) return false;
+        receipt.BackupSha256 = "";
+        return !ValidReceipt(receipt, target);
+    }
+
     internal static bool SelfTest()
     {
-        return AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
+        return TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
             RegexVersion("1.0.2-preview.3")
             && RegexVersion("1.2.3")
             && !RegexVersion("0.0.3 && whoami")
             && !RegexVersion("../evil")
             && Sha(new string('a', 64)) &&
+            ReceiptBindingSelfTest() &&
             CanDeleteSuccessfulBackup("INSTALL_OK", Repair.Version, Repair.Version,
+                ExeName, @"C:\Apps\Microsoft365AuthRepair.exe", @"C:\Apps\Microsoft365AuthRepair.exe") &&
+            !CanDeleteSuccessfulBackup("INSTALL_OK", Repair.Version, Repair.Version,
                 ExeName, "", @"C:\Apps\Microsoft365AuthRepair.exe") &&
             !CanDeleteSuccessfulBackup("INSTALL_FAILED_RESTORED",
                 Repair.Version, Repair.Version, ExeName, "",

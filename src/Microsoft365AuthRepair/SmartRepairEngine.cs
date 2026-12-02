@@ -8,7 +8,7 @@ internal enum SmartRepairAction
     ReRegisterWam, ReviewOfficeLicensing, VerifyAppSignIn, ReviewPolicy,
     ReviewTpmState, ReviewTpmAttestation, ReviewWritableDc, ReviewBitLocker,
     ReviewOutlook, ReviewSignInError, ReviewRepairHistory, ConsiderDeepWamRepair,
-    ReviewWamServices, ReviewUserProfile
+    ReviewWamServices, ReviewUserProfile, ReviewOneDrive
 }
 
 internal sealed record SmartRepairDecision(
@@ -261,13 +261,37 @@ internal static class SmartRepairEngine
                     "Дальнейший сброс авторизации для этого случая не рекомендуется.",
                     "לא מומלץ תיקון זהות נוסף במקרה זה."), false, false);
 
-        if (basic.Action == SmartRepairAction.ReviewSignInError) return basic;
         var code = SignInScenarioEvidence.NormalizeCode(evidence.ErrorCode);
         var issue = code.Length == 0 ? null : SignInIssueAdvisor.Explain(code);
-        if (issue is not null && (issue.Scope == SignInIssueScope.Administrator ||
-            (issue.Scope == SignInIssueScope.UserAction && code != "AADSTS70008")))
+        // An explicit administrator-scoped error from the affected app
+        // takes precedence over unrelated recent WAM events. Preserve the
+        // device/policy/session/network gates above and avoid local repair.
+        if (issue?.Scope == SignInIssueScope.Administrator)
             return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep,
-                false, issue.Scope == SignInIssueScope.Administrator);
+                false, true);
+
+        // OneDrive symptoms route to app-specific read-only diagnostics,
+        // never a shared identity repair.
+        if (evidence.HasOneDriveScenario)
+        {
+            return new(SmartRepairAction.ReviewOneDrive,
+                T("Investigate OneDrive separately", "Проверьте OneDrive отдельно", "בדוק את OneDrive בנפרד"),
+                evidence.OneDriveWeb == SignInTrial.Fails
+                    ? T("The same account also failed in OneDrive web. This is not proof of a damaged local client.",
+                        "Этот же аккаунт не работает в OneDrive Web. Это не доказывает повреждение клиента.",
+                        "גם OneDrive בדפדפן נכשל; אין זו הוכחה ללקוח פגום.")
+                    : T("The selected OneDrive symptom needs app-specific evidence. Outlook and Office results do not prove OneDrive sign-in or sync.",
+                        "Выбранный симптом OneDrive требует отдельной диагностики. Результаты Outlook и Office не подтверждают вход или синхронизацию OneDrive.",
+                        "תסמין OneDrive דורש בדיקה נפרדת; Office ו-Outlook אינם מוכיחים כניסה או סנכרון."),
+                T("Open OneDrive Repair and run its local checks. Review the account, network and installation before any confirmed action.",
+                    "Откройте OneDrive Repair и выполните проверку аккаунта, сети и установки перед подтверждёнными действиями.",
+                    "פתח OneDrive Repair ובדוק חשבון, רשת והתקנה לפני פעולה מאושרת."),
+                false, false);
+        }
+        if (basic.Action == SmartRepairAction.ReviewSignInError) return basic;
+        if (issue?.Scope == SignInIssueScope.UserAction && code != "AADSTS70008")
+            return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep,
+                false, false);
 
         if (evidence.Browser == SignInTrial.Fails)
             return new(SmartRepairAction.ReviewSignInError,
@@ -364,7 +388,27 @@ internal static class SmartRepairEngine
         SmartRepairDecision Check(SignInScenarioEvidence input, RepairPreflight? p = null,
             bool complete = true, bool own = true, bool working = false) =>
             EvaluateScenario(wam, null, p ?? pre, own, null, input, complete, working);
-        return Check(e).Action == SmartRepairAction.ConsiderDeepWamRepair && Check(e).SafeToOfferRepair &&
+        var one = e with { OneDrive = OneDriveSymptom.Loading, OneDriveWeb = SignInTrial.Works };
+        var adminIssue = SignInIssueAdvisor.Explain("AADSTS53003");
+        bool AdminCodePrecedesRecentEvents(string state, SignInScenarioEvidence scenario)
+        {
+            var result = EvaluateScenario(wam with { TokenEventState = state },
+                null, pre, true, null, scenario with { ErrorCode = "AADSTS53003" }, true);
+            return result.Action == SmartRepairAction.ReviewSignInError &&
+                result.Heading == adminIssue.Title && result.NeedsAdminReview && !result.SafeToOfferRepair;
+        }
+        return AdminCodePrecedesRecentEvents("ACCOUNT_MISMATCH_OBSERVED", one) &&
+            AdminCodePrecedesRecentEvents("TOKEN_TASK_EXCEPTION_OBSERVED", e) &&
+            AdminCodePrecedesRecentEvents("ACCOUNT_MISMATCH_OBSERVED", e) && Check(one).Action == SmartRepairAction.ReviewOneDrive && !Check(one).SafeToOfferRepair &&
+            Check(one with { ErrorCode = "CAA100D8" }).Action == SmartRepairAction.ReviewOneDrive &&
+            Check(one with { ErrorCode = "AADSTS53003" }).Action == SmartRepairAction.ReviewSignInError &&
+            Check(one with { OneDriveWeb = SignInTrial.Fails }).Action == SmartRepairAction.ReviewOneDrive &&
+            Check(one with { OneDrive = OneDriveSymptom.SyncFails }).Action == SmartRepairAction.ReviewOneDrive &&
+            Check(one, own: false).Action == SmartRepairAction.ReviewSession &&
+            !Check(one, complete: false).SafeToOfferRepair &&
+            Check(one, pre with { MicrosoftLoginReachable = false }).Action == SmartRepairAction.ReviewNetwork &&
+            Check(one, working: true).Action == SmartRepairAction.None &&
+            Check(e).Action == SmartRepairAction.ConsiderDeepWamRepair && Check(e).SafeToOfferRepair &&
             Check(e with { ErrorCode = "-895352829" }).SafeToOfferRepair &&
             !Check(e, complete: false).SafeToOfferRepair &&
             !Check(e, own: false).SafeToOfferRepair &&
