@@ -455,7 +455,9 @@ jobs:
   publish-stable:
     name: Publish immutable Stable v1.0.8 release
     needs: windows-publish
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_stable == true }}
+    # One-time user-approved release from the existing v1.0.7 main tip.
+    # Both paths require a successful Windows build of the exact release SHA.
+    if: ${{ github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.publish_stable == true) || (github.event_name == 'push' && github.event.before == '23e998f6d091a511974d219d899499c10660b53c' && startsWith(github.event.head_commit.message, 'release: publish approved Stable v1.0.8 (2026-12-02)'))) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
