@@ -103,9 +103,9 @@ internal static class UpdateUiText
     }
 
     internal static string CurrentChangelog() => T(
-        "1. OneDrive installation and account-slot evidence.\n2. Fixed OneDrive HTTPS endpoint sample.\n3. WAM event 1098 filters by process SID before the cap.\n4. Ambiguous client installations no longer abort other diagnostics.\n5. Guided OneDrive symptoms from Check / Repair.\n6. Persistent operation history and delayed recovery reports.",
-        "1. Диагностика установки и признаков аккаунтов OneDrive.\n2. Проверка HTTPS узлов OneDrive.\n3. Фильтрация событий WAM 1098 по SID до ограничения выборки.\n4. Неоднозначная установка не прерывает остальные проверки.\n5. Сценарии OneDrive через Check / Repair.\n6. История операции и восстановление входа с задержкой.",
-        "1. אבחון התקנה וחשבונות OneDrive.\n2. בדיקת HTTPS ל-OneDrive.\n3. סינון אירועי WAM 1098 לפי SID לפני מגבלת הדגימה.\n4. התקנה לא חד-משמעית אינה מבטלת את שאר הבדיקות.\n5. תסמיני OneDrive דרך Check / Repair.\n6. היסטוריית פעולה ודיווח התאוששות מאוחרת.");
+        "1. Durable update recovery records.\n2. SHA-256 comparison after interruption.\n3. Preserve unresolved backups and block automatic replacement.\n4. Explain updater holds before downloading.\n5. Isolated replacement and rollback regression tests.\n6. Node.js 24 build actions.",
+        "1. Постоянные записи восстановления обновлений.\n2. Проверка SHA-256 после прерывания.\n3. Сохранение резервных копий и блокировка опасного обновления.\n4. Объяснение причины блокировки до загрузки.\n5. Изолированные тесты замены и отката.\n6. Сборка на Node.js 24.",
+        "1. רשומות שחזור עדכון מתמשכות.\n2. השוואת SHA-256 לאחר הפסקה.\n3. שמירת גיבויים וחסימת החלפה לא בטוחה.\n4. הסבר על חסימת עדכון לפני הורדה.\n5. בדיקות החלפה ושחזור מבודדות.\n6. פעולות בנייה עם Node.js 24.");
 
     internal static string ForMultilineBox(string text) => text.ReplaceLineEndings(Environment.NewLine);
 
