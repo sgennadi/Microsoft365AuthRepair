@@ -76,7 +76,8 @@ internal static class OneDriveRecoveryHistory
         else if (entry.FinishedUtc.Value.Offset != TimeSpan.Zero || entry.FinishedUtc < entry.StartedUtc ||
             entry.CommandOutcome is not ("RESET_CLIENT_RUNNING" or "RESET_UNVERIFIED" or "RESET_START_UNVERIFIED" or
                 "CONFIG_BACKED_UP_CLIENT_RUNNING" or "CONFIG_BACKED_UP_START_UNVERIFIED" or
-                "CLIENT_RUNNING" or "START_UNVERIFIED" or "NOT_VERIFIED" or "CONFIG_ABSENT"))
+                "CLIENT_RUNNING" or "START_UNVERIFIED" or "NOT_VERIFIED" or "CONFIG_ABSENT" or
+                "SETUP_EXITED" or "SETUP_EXIT_NONZERO" or "SETUP_NOT_VERIFIED"))
             return false;
         if (entry.Awaiting) return entry.ReportedUtc is null;
         return entry.ReportedUtc is { } reported && reported.Offset == TimeSpan.Zero &&
@@ -149,6 +150,8 @@ internal static class OneDriveRecoveryHistory
             !Valid(start with { Id = Guid.Empty }) && !Valid(start with { BeforeMismatch = 21 }) &&
             !Valid(start with { BeforeTokenState = "private@example.test" }) &&
             !Valid(completed with { CommandOutcome = "arbitrary" }) &&
+            Decode(Encode(OneDriveRecoveryEntry.Start(OneDriveAction.RepairInstallation, now, sample)
+                .Complete("SETUP_EXITED", now)))?.Action == OneDriveAction.RepairInstallation &&
             !Valid(delayed with { ReportedUtc = now.AddSeconds(-1) }) &&
             Decode("{\"Unknown\":true}") is null && Decode(new string('x', MaxChars + 1)) is null &&
             delayed.Format(recent).Contains("LIMITED_OR_UNVERIFIED", StringComparison.Ordinal) &&
