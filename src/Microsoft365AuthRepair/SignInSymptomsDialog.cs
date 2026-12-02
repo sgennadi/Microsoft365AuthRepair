@@ -64,7 +64,14 @@ internal sealed class SignInSymptomsDialog : Form
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
     private readonly ComboBox browser = TrialChoice(), classic = ClassicTrialChoice(), modern = TrialChoice();
     private readonly ComboBox reregister = AttemptChoice(), reset = AttemptChoice(), deep = AttemptChoice();
-    private readonly TextBox code = new() { Dock = DockStyle.Fill, MaxLength = 64 };
+    private readonly TextBox code = new()
+    {
+        Dock = DockStyle.Fill, Multiline = true, Height = 62,
+        ScrollBars = ScrollBars.Vertical,
+        // One extra character is a sentinel: an oversized paste must fail
+        // instead of being truncated to an apparently valid repair signal.
+        MaxLength = SignInIssueAdvisor.MaxErrorTextLength + 1
+    };
     private readonly Label explanation = UiTheme.Caption(string.Empty);
     private readonly Label error = UiTheme.Caption(string.Empty);
     private readonly Button apply = UiTheme.CreateActionButton(T("Update recommendation", "Обновить рекомендацию", "עדכן המלצה"), primary: true);
@@ -108,9 +115,9 @@ internal sealed class SignInSymptomsDialog : Form
         ResponsiveLayout.FitInitialWindow(this, new Size(780, 610),
             new Size(1020, 760), widthFraction: 0.78, heightFraction: 0.78);
         explanation.Text = T(
-            "Use the same affected account for all checks. Mark a repair completed but unsuccessful only after actual app sign-in was tested. Enter an error code, not a full message. Answers stay in this session; no repair starts.",
-            "Проверяйте одну проблемную учётную запись. Отмечайте неудачный результат завершённой операции только после проверки входа. Введите код, а не полный текст ошибки. Ответы остаются в этом сеансе; восстановление не запускается.",
-            "בדוק אותו חשבון בכל היישומים. בחר כשל לאחר תיקון רק לאחר בדיקת כניסה בפועל. הזן קוד שגיאה ולא הודעה מלאה. התשובות נשארות בהפעלה זו; לא יופעל תיקון.");
+            "Use the same affected account for all checks. Mark a repair completed but unsuccessful only after actual app sign-in was tested. Enter a code or paste an error message (up to 4096 characters). Do not paste passwords or tokens. Only the extracted code is kept in this session; no repair starts.",
+            "Проверяйте одну проблемную учётную запись. Отмечайте неудачный результат завершённой операции только после проверки входа. Введите код или вставьте сообщение об ошибке (до 4096 символов). Не вставляйте пароли или токены. В сеансе сохраняется только извлечённый код; восстановление не запускается.",
+            "בדוק אותו חשבון בכל היישומים. בחר כשל לאחר תיקון רק לאחר בדיקת כניסה בפועל. הזן קוד או הדבק הודעת שגיאה (עד 4096 תווים). אין להדביק סיסמאות או אסימונים. רק הקוד שחולץ נשמר בהפעלה זו; לא יופעל תיקון.");
         var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
         var root = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, RowCount = 9 };
@@ -129,7 +136,7 @@ internal sealed class SignInSymptomsDialog : Form
         Add(1, T("Outlook on the web", "Outlook Online", "Outlook בדפדפן"), browser);
         Add(2, "Classic Outlook", classic);
         Add(3, "New Outlook", modern);
-        Add(4, T("Error code (optional)", "Код ошибки (необязательно)", "קוד שגיאה (לא חובה)"), code);
+        Add(4, T("Error code / message (optional)", "Код / сообщение ошибки (необязательно)", "קוד / הודעת שגיאה (לא חובה)"), code);
         Add(5, "Re-register WAM", reregister);
         Add(6, "Reset Office sign-in", reset);
         Add(7, "Deep WAM Repair", deep);
@@ -178,16 +185,19 @@ internal sealed class SignInSymptomsDialog : Form
 
     private bool TryCapture()
     {
-        var normalized = SignInScenarioEvidence.NormalizeCode(code.Text);
-        if (code.Text.Trim().Length != 0 && normalized.Length == 0)
+        var normalized = SignInIssueAdvisor.ExtractCode(code.Text);
+        if (code.Text.Length > SignInIssueAdvisor.MaxErrorTextLength ||
+            (code.Text.Trim().Length != 0 && normalized.Length == 0))
         {
-            error.Text = T("Enter a recognized code only, or leave it blank.",
-                "Введите распознаваемый код или оставьте поле пустым.", "הזן קוד מוכר בלבד או השאר ריק.");
+            error.Text = T("No single error code recognized, or text exceeds 4096 characters. Enter one code or leave blank.",
+                "Не найден однозначный код или текст длиннее 4096 символов. Введите один код или оставьте поле пустым.",
+                "לא זוהה קוד שגיאה יחיד או שהטקסט ארוך מ-4096 תווים. הזן קוד אחד או השאר ריק.");
             return false;
         }
         Evidence = new((SignInTrial)browser.SelectedIndex, (SignInTrial)classic.SelectedIndex,
             (SignInTrial)modern.SelectedIndex, normalized, (RepairAttempt)reregister.SelectedIndex,
             (RepairAttempt)reset.SelectedIndex, (RepairAttempt)deep.SelectedIndex);
+        code.Text = normalized; // discard the raw input once accepted
         error.Text = "";
         return true;
     }
@@ -198,13 +208,17 @@ internal sealed class SignInSymptomsDialog : Form
         form.CreateControl();
         form.code.Text = "somebody@example.test";
         if (form.TryCapture() || form.Evidence != SignInScenarioEvidence.Empty) return false;
-        form.code.Text = "-895352829";
+        form.code.Text = "AADSTS70008 AADSTS53003";
+        if (form.TryCapture() || form.Evidence != SignInScenarioEvidence.Empty) return false;
+        form.code.Text = "AADSTS70008 " + new string('x', SignInIssueAdvisor.MaxErrorTextLength);
+        if (form.TryCapture() || form.Evidence != SignInScenarioEvidence.Empty) return false;
+        form.code.Text = "Code: -895352829\r\nAccount: somebody@example.test";
         form.browser.SelectedIndex = (int)SignInTrial.Works;
         form.classic.SelectedIndex = form.modern.SelectedIndex = (int)SignInTrial.Fails;
         form.reregister.SelectedIndex = form.reset.SelectedIndex = (int)RepairAttempt.StillFails;
         if (!form.TryCapture() || form.Evidence.ClassicOutlook != SignInTrial.Fails) return false;
         form.classic.SelectedIndex = (int)SignInTrial.RedirectedToNew;
-        return form.TryCapture() &&
+        return form.TryCapture() && form.code.Text == "CAA20003" &&
             form.browser.Items.Count == 4 && form.modern.Items.Count == 4 && form.classic.Items.Count == 5 && form.Evidence.ErrorCode == "CAA20003" &&
             form.Evidence.Browser == SignInTrial.Works &&
             form.Evidence.ClassicOutlook == SignInTrial.RedirectedToNew &&

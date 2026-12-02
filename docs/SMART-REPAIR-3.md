@@ -21,8 +21,12 @@ The normal Check preflight now captures current-user profile type through GetPro
 
 References: https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-userenv-getprofiletype and https://learn.microsoft.com/en-us/windows/win32/fileio/obtaining-a-handle-to-a-directory.
 
+## Phase 3 — Bounded sign-in error extraction
+
+The guided symptom dialog accepts a code or a pasted error message of at most 4096 characters; an oversized paste is rejected using a sentinel character. Only a canonical error code enters session evidence. The accepted input is replaced with that code. No raw text is saved, logged or sent; users are asked not to paste credentials or tokens. Multiple distinct AADSTS codes or incompatible HRESULT signals are ambiguous and require manual selection. A single AADSTS code may take precedence over the known CAA20003 wrapper. Signed and unsigned access-denied HRESULTs normalize to 80070005. Parsing has an input-size and regex time bound and rejects non-ASCII numeric code spellings. Existing guide code-only search remains unchanged except for the shared parser and signed decimal lookup. No new automated repair eligibility or main-window controls. Regression checks cover mixed codes, duplicate codes, oversized input, normalization, and raw-input disposal.
+
 ## Remaining agreed scope
 
-Enterprise policy diagnostics, bounded error extraction, read-only Enterprise CLI, update authenticity review, and pilot verification across Windows versions. Keep Check / Repair / Advanced layout and local-first data handling. Do not add an automatic destructive operation, upload or security policy bypass.
+Enterprise policy diagnostics, read-only Enterprise CLI, update authenticity review, and pilot verification across Windows versions. Keep Check / Repair / Advanced layout and local-first data handling. Do not add an automatic destructive operation, upload or security policy bypass.
 
 CI checks pure classification, stale-query rejection, redirect scenario and existing regression tests. Live login, repair mutations and actual tenant/device configuration require pilot validation.

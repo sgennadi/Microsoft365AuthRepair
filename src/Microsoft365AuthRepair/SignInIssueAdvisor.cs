@@ -184,11 +184,13 @@ internal static class SignInIssueAdvisor
         "AADSTS70008", "AADSTS700082", "AADSTS700084", "AADSTS70046"
     ];
 
+    internal const int MaxErrorTextLength = 4096;
+
     internal static bool IsKnownCode(string code) => KnownCodes.Contains(code, StringComparer.Ordinal);
 
     internal static IReadOnlyList<string> MatchingCodes(string? input)
     {
-        if (string.IsNullOrWhiteSpace(input)) return [];
+        if (input is null || input.Length > 64 || string.IsNullOrWhiteSpace(input)) return [];
         var prefix = input.Trim().ToUpperInvariant();
         if (prefix.StartsWith("AADSTS", StringComparison.Ordinal))
             prefix = prefix["AADSTS".Length..];
@@ -198,7 +200,8 @@ internal static class SignInIssueAdvisor
         // Never display raw pasted logs or user identity data.
         if (prefix.Length >= 3 && "4O6FS".StartsWith(prefix, StringComparison.Ordinal))
             return ["80070005"];
-        if (prefix.Length >= 5 && "2147942405".StartsWith(prefix, StringComparison.Ordinal))
+        if (prefix.Length >= 5 && ("2147942405".StartsWith(prefix, StringComparison.Ordinal) ||
+            "-2147024891".StartsWith(prefix, StringComparison.Ordinal)))
             return ["80070005"];
         if (prefix.Length >= 3 && "CAA20003".StartsWith(prefix, StringComparison.Ordinal))
             return ["CAA20003"];
@@ -207,7 +210,7 @@ internal static class SignInIssueAdvisor
             return ["CAA20003"];
         // Avoid echoing or retaining pasted account data, tokens or logs.
         if (prefix.Length == 0 || prefix.Length > 8 ||
-            !Regex.IsMatch(prefix, @"^\d{1,8}$", RegexOptions.CultureInvariant))
+            !Regex.IsMatch(prefix, @"^[0-9]{1,8}$", RegexOptions.CultureInvariant))
             return [];
 
         return KnownCodes
@@ -216,36 +219,55 @@ internal static class SignInIssueAdvisor
             .Take(7).ToArray();
     }
 
+    // Bounded, offline extraction. Only the canonical code leaves this
+    // method. Distinct AADSTS values or contradictory independent HRESULTs
+    // are ambiguous, not a reason to select a potentially destructive repair.
     internal static string ExtractCode(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text)) return "";
+        if (text is null || text.Length > MaxErrorTextLength ||
+            string.IsNullOrWhiteSpace(text)) return "";
         var normalized = text.Trim();
-        var aad = Regex.Match(normalized, @"(?i)\bAADSTS(?<code>\d{5,6})\b",
-            RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
-        if (aad.Success) return "AADSTS" + aad.Groups["code"].Value;
-        // Only a *whole* 5- or 6-digit number is accepted without AADSTS prefix.
-        if (Regex.IsMatch(normalized, @"^\d{5,6}$", RegexOptions.CultureInvariant))
-            return "AADSTS" + normalized;
-        var crypto = Regex.Match(normalized, @"(?i)(?:^|\b)(?:0x)?(?<code>800900(?:11|16|30|31|34))\b",
-            RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
-        if (crypto.Success) return crypto.Groups["code"].Value;
-        // The accompanying AADSTS code takes precedence over the outer HRESULT.
-        if (Regex.IsMatch(normalized,
-                @"(?i)(?:\b(?:0x)?CAA20003\b|(?<![\w-])(?:-895352829|3399614467)(?!\w))",
-                RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
-            return "CAA20003";
-        // Exact HRESULT in either hexadecimal or decimal representation.
-        if (Regex.IsMatch(normalized,
-                @"(?i)(?:\b(?:0x)?80070005\b|(?<!\d)2147942405(?!\d))",
-                RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)) ||
-            Regex.IsMatch(normalized,
-                @"(?im)(?:^\s*4o6fs\s*$|\[\s*4o6fs\s*\]|^\s*tag\s*:\s*4o6fs\s*$)",
-                RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
-            return "80070005";
-        if (Regex.IsMatch(normalized, @"(?i)(?:^1001$|(?:error|ошибка|שגיאה)\W*1001\b|\[\s*1001\s*\])",
-                RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
-            return "1001";
-        return "";
+        var timeout = TimeSpan.FromMilliseconds(100);
+        var options = RegexOptions.CultureInvariant | RegexOptions.IgnoreCase;
+        try
+        {
+            if (Regex.IsMatch(normalized, @"^[0-9]{5,6}$", options, timeout))
+                return "AADSTS" + normalized;
+
+            var aad = Regex.Matches(normalized, @"\bAADSTS(?<code>[0-9]{5,6})\b",
+                options, timeout).Cast<Match>()
+                .Select(m => "AADSTS" + m.Groups["code"].Value)
+                .Distinct(StringComparer.Ordinal).Take(2).ToArray();
+            if (aad.Length > 1) return "";
+
+            var local = new HashSet<string>(StringComparer.Ordinal);
+            foreach (Match match in Regex.Matches(normalized,
+                @"\b(?:0x)?(?<code>800900(?:11|16|30|31|34))\b", options, timeout))
+                local.Add(match.Groups["code"].Value);
+            if (Regex.IsMatch(normalized,
+                @"(?:\b(?:0x)?CAA20003\b|(?<![\w-])(?:-895352829|3399614467)(?!\w))",
+                options, timeout))
+                local.Add("CAA20003");
+            if (Regex.IsMatch(normalized,
+                @"(?:\b(?:0x)?80070005\b|(?<![\w-])(?:-2147024891|2147942405)(?!\w))",
+                options, timeout) ||
+                Regex.IsMatch(normalized,
+                    @"(?:^\s*4o6fs\s*$|\[\s*4o6fs\s*\]|^\s*tag\s*:\s*4o6fs\s*$)",
+                    options | RegexOptions.Multiline, timeout))
+                local.Add("80070005");
+            if (Regex.IsMatch(normalized,
+                @"(?:^1001$|(?:error|ошибка|שגיאה)\W*1001\b|\[\s*1001\s*\])",
+                options, timeout))
+                local.Add("1001");
+
+            // CAA20003 is a documented outer HRESULT for an accompanying
+            // AADSTS error. Other independent codes must not be silently
+            // discarded to make an escalation appear eligible.
+            if (aad.Length == 1)
+                return local.All(x => x == "CAA20003") ? aad[0] : "";
+            return local.Count == 1 ? local.Single() : "";
+        }
+        catch (RegexMatchTimeoutException) { return ""; }
     }
 
     internal static bool SelfTest()
@@ -299,6 +321,16 @@ internal static class SignInIssueAdvisor
             !Explain("AADSTS70008").NextStep.Contains("Clear TPM", StringComparison.Ordinal) &&
             Explain("person@example.com").Scope == SignInIssueScope.Investigation &&
             ExtractCode("12345 other details") == "" &&
-            ExtractCode("1001") == "1001";
+            ExtractCode("1001") == "1001" &&
+            ExtractCode("Error code: -2147024891") == "80070005" &&
+            MatchingCodes("-214702").Contains("80070005") &&
+            ExtractCode("CAA20003 AADSTS70008 AADSTS53003") == "" &&
+            ExtractCode("AADSTS70008 AADSTS70008 CAA20003") == "AADSTS70008" &&
+            ExtractCode("AADSTS70008 0x80090016") == "" &&
+            ExtractCode("0x80070005 0x80090016") == "" &&
+            ExtractCode("AADSTS７０００８") == "" &&
+            ExtractCode(new string('x', MaxErrorTextLength) + " AADSTS70008") == "" &&
+            ExtractCode(new string('x', MaxErrorTextLength - 12) + " AADSTS70008") == "AADSTS70008" &&
+            MatchingCodes(new string('1', 100)).Count == 0;
     }
 }
