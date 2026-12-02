@@ -110,6 +110,29 @@ internal static class UpdateHandoff
         catch (DirectoryNotFoundException) { return false; }
     }
 
+    // The shared transaction can be terminated between moving an older
+    // backup and replacing the target. Detect its exact orphan filenames too.
+    private static bool RecoveryArtifactExists(string target)
+    {
+        if (ArtifactPresent(target + ".bak")) return true;
+        var directory = Path.GetDirectoryName(target)!;
+        var name = Path.GetFileName(target);
+        foreach (var pattern in new[] { name + ".bak.prior-*", "." + name + ".*.new", "." + name + ".*.restore" })
+        {
+            foreach (var path in Directory.EnumerateFileSystemEntries(directory, pattern, SearchOption.TopDirectoryOnly))
+            {
+                string candidate = Path.GetFileName(path);
+                var segments = candidate.Split('.');
+                // .EXE.GUID.new, .EXE.GUID.restore, EXE.bak.prior-GUID
+                string id = candidate.StartsWith(name + ".bak.prior-", StringComparison.OrdinalIgnoreCase)
+                    ? candidate[(name.Length + ".bak.prior-".Length)..]
+                    : segments.Length >= 3 ? segments[^2] : "";
+                if (Guid.TryParseExact(id, "N", out _)) return true;
+            }
+        }
+        return false;
+    }
+
     private static bool RequiresRecoveryReview(string code) =>
         code is "INSTALL_PENDING" or "ROLLBACK_REQUIRES_ATTENTION" or "RESTART_INTEGRITY_FAILED";
 
@@ -123,7 +146,7 @@ internal static class UpdateHandoff
     {
         bool hasReceipt = ArtifactPresent(ReceiptPath(target));
         var receipt = hasReceipt ? ReadReceipt(target) : null;
-        if (RecoveryBlocksInstall(hasReceipt, receipt?.Code, ArtifactPresent(target + ".bak")))
+        if (RecoveryBlocksInstall(hasReceipt, receipt?.Code, RecoveryArtifactExists(target)))
             throw new InvalidOperationException(
                 "Previous update requires review. Keep the existing backup and recovery record; use manual deployment to a separate folder if needed.");
     }
@@ -664,26 +687,75 @@ internal static class UpdateHandoff
             using var lease = AcquireTargetLease(Path.Combine(Root, "UpdaterLocks"), target);
             var receipt = ReadReceipt(target);
             if (receipt is null)
-                return ArtifactPresent(ReceiptPath(target)) || ArtifactPresent(target + ".bak")
-                    ? "Previous update evidence requires review. Keep the backup and recovery record." : null;
+                return ArtifactPresent(ReceiptPath(target)) || RecoveryArtifactExists(target)
+                    ? UpdateUiText.T("Previous update requires review. Keep the backup and recovery record.",
+                        "Предыдущее обновление требует проверки. Сохраните резервную копию и запись восстановления.",
+                        "נדרשת בדיקת העדכון הקודם. שמור את הגיבוי ואת רשומת השחזור.") : null;
             if (receipt.Code != "INSTALL_OK")
             {
                 if (!RequiresRecoveryReview(receipt.Code)) DeleteReceipt(target);
                 return receipt.Code switch
                 {
-                    "INSTALL_PENDING" => "Update was interrupted or its outcome was not recorded. Keep the backup; manual review is required.",
-                    "INSTALL_FAILED_RESTORED" => "Update failed; previous version restored. Check updater logs.",
-                    "ROLLBACK_REQUIRES_ATTENTION" => "Update failed; manual rollback is required.",
-                    "RESTART_INTEGRITY_FAILED" => "Installed update integrity could not be established. Keep the backup; manual review is required.",
-                    _ => "Update did not finish (" + receipt.Code + ")."
+                    "INSTALL_PENDING" => DescribePending(target, receipt),
+                    "INSTALL_FAILED_RESTORED" => UpdateUiText.T(
+                        "Update failed; previous version restored. Check updater logs.",
+                        "Обновление не удалось; предыдущая версия восстановлена. Проверьте журнал обновления.",
+                        "העדכון נכשל; הגרסה הקודמת שוחזרה. בדוק את יומן העדכון."),
+                    "ROLLBACK_REQUIRES_ATTENTION" => UpdateUiText.T(
+                        "Update failed; manual rollback review is required.",
+                        "Обновление не удалось; необходимо проверить откат вручную.",
+                        "העדכון נכשל; נדרשת בדיקת שחזור ידנית."),
+                    "RESTART_INTEGRITY_FAILED" => UpdateUiText.T(
+                        "Installed update integrity is unverified. Keep the backup.",
+                        "Целостность обновления не подтверждена. Сохраните резервную копию.",
+                        "שלמות העדכון לא אומתה. שמור את הגיבוי."),
+                    _ => UpdateUiText.T(
+                        "Update did not finish. Check updater logs.",
+                        "Обновление не завершено. Проверьте журнал обновления.",
+                        "העדכון לא הושלם. בדוק את יומן העדכון.") + " (" + receipt.Code + ")"
                 };
             }
             if (receipt.Version != Repair.Version ||
                 !Digest(target).Equals(receipt.InstalledSha256, StringComparison.OrdinalIgnoreCase))
-                return "Previous update record does not match this executable. Keep the backup; manual review is required.";
+                return UpdateUiText.T(
+                    "Previous update record does not match this executable. Keep the backup.",
+                    "Запись обновления не соответствует этому EXE. Сохраните резервную копию.",
+                    "רשומת העדכון אינה תואמת לקובץ ההפעלה. שמור את הגיבוי.");
             return "Updated successfully to v" + receipt.Version + ".";
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
+    // These are read-only file comparisons, not a completed transaction.
+    // Do not infer success or authorize automatic cleanup from matching bytes.
+    private static string PendingBytes(string actualHash, string oldHash, string newHash) =>
+        Sha(actualHash) && Sha(oldHash) && Sha(newHash) &&
+        !string.Equals(oldHash, newHash, StringComparison.OrdinalIgnoreCase)
+            ? string.Equals(actualHash, oldHash, StringComparison.OrdinalIgnoreCase) ? "OLD_BYTES" :
+              string.Equals(actualHash, newHash, StringComparison.OrdinalIgnoreCase) ? "NEW_BYTES" :
+              "UNKNOWN_BYTES"
+            : "UNKNOWN_BYTES";
+
+    private static string DescribePending(string target, Receipt receipt)
+    {
+        string state;
+        try { state = PendingBytes(Digest(target), receipt.BackupSha256, receipt.InstalledSha256); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { state = "UNKNOWN_BYTES"; }
+        return state switch
+        {
+            "OLD_BYTES" => UpdateUiText.T(
+                "Interrupted update: previous EXE matches. Keep recovery files; review required.",
+                "Обновление прервано: исходный EXE совпадает. Сохраните файлы восстановления.",
+                "העדכון הופסק: הקובץ הקודם תואם. שמור את קובצי השחזור."),
+            "NEW_BYTES" => UpdateUiText.T(
+                "Interrupted update: new EXE matches, completion unverified. Keep recovery files.",
+                "Обновление прервано: новый EXE совпадает, завершение не подтверждено. Сохраните файлы восстановления.",
+                "העדכון הופסק: הקובץ החדש תואם, ההשלמה לא אומתה. שמור את קובצי השחזור."),
+            _ => UpdateUiText.T(
+                "Interrupted update: EXE unverified. Keep recovery files; manual review required.",
+                "Обновление прервано: EXE не подтверждён. Сохраните файлы восстановления.",
+                "העדכון הופסק: הקובץ לא אומת. שמור את קובצי השחזור; נדרשת בדיקה ידנית.")
+        };
     }
 
     internal static bool CanDeleteSuccessfulBackup(string code,
@@ -836,9 +908,48 @@ internal static class UpdateHandoff
         return !ValidReceipt(pending, target);
     }
 
+    private static bool RecoveryFileSelfTest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "m365-recovery-test-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(root, ExeName);
+        var id = Guid.NewGuid().ToString("N");
+        var files = new[] { target, target + ".bak", target + ".bak.prior-" + id,
+            Path.Combine(root, "." + ExeName + "." + id + ".new"),
+            Path.Combine(root, "." + ExeName + "." + id + ".restore"),
+            target + ".bak.prior-unrelated" };
+        try
+        {
+            Directory.CreateDirectory(root);
+            File.WriteAllText(target, "old fixture");
+            File.WriteAllText(files[^1], "unrelated fixture");
+            if (RecoveryArtifactExists(target)) return false;
+            var oldHash = Digest(target);
+            for (int i = 1; i < files.Length - 1; i++)
+            {
+                File.WriteAllText(files[i], "recovery fixture");
+                if (!RecoveryArtifactExists(target)) return false;
+                File.Delete(files[i]);
+                if (RecoveryArtifactExists(target)) return false;
+            }
+            File.WriteAllText(target, "new fixture");
+            var newHash = Digest(target);
+            if (PendingBytes(oldHash, oldHash, newHash) != "OLD_BYTES" ||
+                PendingBytes(newHash, oldHash, newHash) != "NEW_BYTES" ||
+                PendingBytes(oldHash, oldHash, oldHash) != "UNKNOWN_BYTES") return false;
+            File.WriteAllText(target, "modified fixture");
+            return PendingBytes(Digest(target), oldHash, newHash) == "UNKNOWN_BYTES" &&
+                File.ReadAllText(files[^1]) == "unrelated fixture";
+        }
+        finally
+        {
+            foreach (var file in files) File.Delete(file);
+            if (Directory.Exists(root)) Directory.Delete(root, false);
+        }
+    }
+
     internal static bool SelfTest()
     {
-        return RecoveryGuardSelfTest() && TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
+        return RecoveryFileSelfTest() && RecoveryGuardSelfTest() && TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
             RegexVersion("1.0.2-preview.3")
             && RegexVersion("1.2.3")
             && !RegexVersion("0.0.3 && whoami")
