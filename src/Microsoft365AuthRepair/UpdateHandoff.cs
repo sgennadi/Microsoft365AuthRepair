@@ -147,8 +147,47 @@ internal static class UpdateHandoff
         bool hasReceipt = ArtifactPresent(ReceiptPath(target));
         var receipt = hasReceipt ? ReadReceipt(target) : null;
         if (RecoveryBlocksInstall(hasReceipt, receipt?.Code, RecoveryArtifactExists(target)))
-            throw new InvalidOperationException(
-                "Previous update requires review. Keep the existing backup and recovery record; use manual deployment to a separate folder if needed.");
+            throw new InvalidOperationException(RecoveryReviewMessage());
+        if (new UpdateStateStore(UpdaterIntegration.Options(UpdateChannel.Stable)).Read().FailureHold)
+            throw new InvalidOperationException(SharedHoldMessage());
+    }
+
+    private static string RecoveryReviewMessage() => UpdateUiText.T(
+        "Previous update requires review. Keep recovery files; use a separate folder for manual deployment.",
+        "Предыдущее обновление требует проверки. Сохраните файлы восстановления; для ручной установки используйте отдельную папку.",
+        "נדרשת בדיקת העדכון הקודם. שמור את קובצי השחזור; להתקנה ידנית השתמש בתיקייה נפרדת.");
+
+    private static string SharedHoldMessage() => UpdateUiText.T(
+        "Automatic installation is blocked by an unresolved updater failure. Manual review is required.",
+        "Автоматическая установка заблокирована после сбоя обновления. Требуется ручная проверка.",
+        "ההתקנה האוטומטית חסומה עקב כשל עדכון שלא נבדק. נדרשת בדיקה ידנית.");
+
+    // Advisory preflight for Update Center, before any package download.
+    // Queue and the helper still revalidate under the target lease.
+    internal static string? InstallBlockReason()
+    {
+        if (!AllowsAutomaticInstall(Identity.IsElevated()))
+            return UpdateUiText.T(
+                "Automatic elevated installation is disabled. Use the release page for manual deployment.",
+                "Автоматическая установка с повышенными правами отключена. Используйте страницу релиза.",
+                "התקנה אוטומטית בהרשאות מנהל מושבתת. השתמש בדף הגרסה.");
+        try
+        {
+            var target = CurrentTarget();
+            if (target is null) return RecoveryReviewMessage();
+            using var lease = AcquireTargetLease(Path.Combine(Root, "UpdaterLocks"), target);
+            RequireNoUnresolvedUpdate(target);
+            return null;
+        }
+        catch (InvalidOperationException ex) when (ex.Message == RecoveryReviewMessage() ||
+            ex.Message == SharedHoldMessage()) { return ex.Message; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return UpdateUiText.T(
+                "Update readiness could not be verified. Close other updater windows or use manual deployment.",
+                "Готовность к обновлению не подтверждена. Закройте другие окна обновления или используйте ручную установку.",
+                "לא ניתן לאמת מוכנות לעדכון. סגור חלונות עדכון אחרים או השתמש בהתקנה ידנית.");
+        }
     }
 
     private static bool Sha(string? value) =>
