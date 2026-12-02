@@ -237,7 +237,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
-          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall', '--read-only-event-log Application 24', '--read-only-event-log Microsoft-Windows-AAD/Operational 25', '--native-task-register INVALID INVALID reregister EXE 0', '--native-task-register S-1-5-21-1-2-3-4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa full PowerShell 0', '--native-task-delete-own INVALID INVALID reregister', '--native-task-inventory INVALID', '--read-only-appx INVALID', '--native-wam-deployment INVALID INVALID', '--native-wam-deployment register INVALID', '--native-wam-deployment deep INVALID', '--native-wam-deployment cloud-check INVALID', '--native-wam-deployment cloud-register INVALID')) {
+          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall', '--read-only-event-log Application 24', '--read-only-event-log Microsoft-Windows-AAD/Operational 25', '--read-only-event-log Microsoft-Windows-AAD/Operational 0', '--read-only-event-log Microsoft-Windows-AppXDeploymentServer/Operational 15m-1098', '--native-task-register INVALID INVALID reregister EXE 0', '--native-task-register S-1-5-21-1-2-3-4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa full PowerShell 0', '--native-task-delete-own INVALID INVALID reregister', '--native-task-inventory INVALID', '--read-only-appx INVALID', '--native-wam-deployment INVALID INVALID', '--native-wam-deployment register INVALID', '--native-wam-deployment deep INVALID', '--native-wam-deployment cloud-check INVALID', '--native-wam-deployment cloud-register INVALID')) {
             $test = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait
             if ($test.ExitCode -ne 2) {
               throw "Background worker accepted invalid input: $arguments ($($test.ExitCode))"
@@ -251,7 +251,8 @@ jobs:
           $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
           $out = Join-Path $env:RUNNER_TEMP ("auth-event-" + [guid]::NewGuid().ToString("N") + ".txt")
           try {
-            $p = Start-Process -FilePath $exe -ArgumentList '--read-only-event-log Microsoft-Windows-AAD/Operational 24' -RedirectStandardOutput $out -PassThru
+            foreach ($window in @('24', '15m-1098')) {
+            $p = Start-Process -FilePath $exe -ArgumentList "--read-only-event-log Microsoft-Windows-AAD/Operational $window" -RedirectStandardOutput $out -PassThru
             if (-not $p.WaitForExit(25000)) {
               try { $p.Kill($true) } catch {}
               throw 'Native event-log worker exceeded CI deadline.'
@@ -266,8 +267,12 @@ jobs:
               if ($line.Length -gt 220 -or $line -notmatch '^EVENT\|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}\+00:00\|\d{1,5}\|[123]\|(PROCESS_USER|SYSTEM|UNATTRIBUTED)\|(-|(?:AADSTS\d{5,6}|0X[0-9A-F]{8})(?:,(?:AADSTS\d{5,6}|0X[0-9A-F]{8})){0,2})$') {
                 throw 'Unexpected native event-log record protocol.'
               }
+              if ($window -eq '15m-1098' -and $line -notmatch '\|1098\|[123]\|PROCESS_USER\|') {
+                throw 'Recent WAM query returned an unexpected event or account scope.'
+              }
             }
-            Write-Host 'Native event-log worker returned bounded, classified output (event contents not printed).'
+            Write-Host "Native event-log worker ($window) returned bounded, classified output (event contents not printed)."
+            }
           }
           finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
       - name: Smoke-test local native Task Scheduler connection (read-only)

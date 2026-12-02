@@ -15,10 +15,12 @@ internal sealed record WamTokenSample(string LogState, bool Capped,
     internal int WrapperOnlyCount => Rows.Count(e => Wrapper(e) && !Mismatch(e));
     internal int PairCount => Rows.Count(e => Mismatch(e) && Wrapper(e));
     internal int Unclassified => Rows.Count(e => e.Codes == "-");
+    internal int Skipped { get; init; }
     internal bool Readable => LogState is "OK" or "EMPTY";
+    internal bool Limited => !Readable || Capped || Skipped > 0 || Unclassified > 0;
     internal string State => MismatchCount > 0 ? "ACCOUNT_MISMATCH_OBSERVED" :
         WrapperOnlyCount > 0 ? "TOKEN_TASK_EXCEPTION_OBSERVED" :
-        Readable ? "NO_MATCH_OBSERVED" : "UNVERIFIED";
+        !Limited ? "NO_MATCH_OBSERVED" : "UNVERIFIED";
     internal bool NeedsReview => State is "ACCOUNT_MISMATCH_OBSERVED" or "TOKEN_TASK_EXCEPTION_OBSERVED";
 
     internal static WamTokenSample FromChannel(AuthEventChannel channel, DateTimeOffset now)
@@ -28,7 +30,8 @@ internal sealed record WamTokenSample(string LogState, bool Capped,
             return Unknown with { LogState = channel.State };
         var rows = channel.Events.Where(e => e.EventId == 1098 && e.Scope == "PROCESS_USER" &&
             e.Utc <= now && e.Utc >= now.AddMinutes(-15)).ToArray();
-        return new(channel.State, channel.Capped, now, rows);
+        return new(channel.State, channel.Capped, now, rows)
+        { Skipped = channel.SkippedOtherUsers + channel.Events.Count - rows.Length };
     }
 
     internal static bool CorrectContext() =>
@@ -48,15 +51,14 @@ internal sealed record WamTokenSample(string LogState, bool Capped,
     internal string Format() =>
         "WAM token events (AAD 1098, current user, 15 min): " + State + Environment.NewLine +
         "AAD log: " + LogState + "; capped=" + (Capped ? "YES" : "NO") +
-        "; unclassified=" + Unclassified + Environment.NewLine +
+        "; excluded=" + Skipped + "; unclassified=" + Unclassified + Environment.NewLine +
         "Observed 0xCAA100D8: " + MismatchCount + "; paired 0xCAA5011E: " + PairCount +
         "; 0xCAA5011E without mismatch: " + WrapperOnlyCount;
 
     internal static string Compare(WamTokenSample before, WamTokenSample after, DateTimeOffset started)
     {
         var newer = after.Rows.Where(e => e.Utc >= started).ToArray();
-        var coverage = !before.Readable || !after.Readable || before.Capped || after.Capped ||
-            before.Unclassified > 0 || after.Unclassified > 0 ||
+        var coverage = before.Limited || after.Limited ||
             started < after.CapturedUtc.AddMinutes(-15) || started > after.CapturedUtc
             ? "LIMITED_OR_UNVERIFIED" : "BOUNDED_SAMPLE";
         return "Before action (recent sample): CAA100D8=" + before.MismatchCount +
@@ -83,6 +85,10 @@ internal sealed record WamTokenSample(string LogState, bool Capped,
         return sample.MismatchCount == 1 && sample.PairCount == 1 && sample.WrapperOnlyCount == 1 &&
             sample.State == "ACCOUNT_MISMATCH_OBSERVED" && wrapper.State == "TOKEN_TASK_EXCEPTION_OBSERVED" &&
             empty.State == "NO_MATCH_OBSERVED" && !empty.NeedsReview &&
+            (empty with { Skipped = 3 }).State == "UNVERIFIED" &&
+            (empty with { Capped = true }).State == "UNVERIFIED" &&
+            FromChannel(new(AadChannel, "OK", [m with { Codes = "-" }], 0, false), now).State == "UNVERIFIED" &&
+            sample.Skipped == 6 &&
             unreadable.State == "UNVERIFIED" && !unreadable.Readable &&
             Compare(empty, sample, now.AddMilliseconds(-1500)).Contains(
                 "Observed since action started: CAA100D8=0; CAA5011E alone=1", StringComparison.Ordinal) &&

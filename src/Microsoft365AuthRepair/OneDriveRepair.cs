@@ -7,7 +7,11 @@ namespace Microsoft365AuthRepair;
 
 internal enum OneDriveAction { Restart, Reset, RefreshSignIn }
 internal enum OneDriveStage { Preflight, Stopping, BackingUp, Resetting, Starting, Observing, Rechecking }
-internal sealed record OneDriveOutcome(string Code, bool ResetUncertain = false);
+internal sealed record OneDriveOutcome(string Code, bool ResetUncertain = false)
+{
+    internal WamTokenSample? BeforeTokens { get; init; }
+    internal DateTimeOffset? StartedUtc { get; init; }
+}
 
 internal sealed record OneDriveSnapshot(string Installation, string Version, string Running,
     string SyncBlocked, string PersonalBlocked, string AllowedTenants, string BlockedTenants,
@@ -443,6 +447,8 @@ internal static class OneDriveRepairService
         RequireContext();
         using var log = new RepairLog(true, null);
         bool backedUp = false, resetRequested = false;
+        WamTokenSample? before = null;
+        DateTimeOffset? started = null;
         try
         {
             progress?.Report(OneDriveStage.Preflight);
@@ -466,6 +472,17 @@ internal static class OneDriveRepairService
                     p.Hive != "LOADED" || p.ProfileRoot != "ACCESSIBLE" || p.LocalAppData != "ACCESSIBLE")
                     throw new IOException("Current-user profile prerequisites not verified.");
             }
+            // Capture baseline while holding the cross-process lease, just
+            // before mutation. Do not rely solely on stale UI eligibility.
+            before = WamTokenSample.CaptureAsync().GetAwaiter().GetResult();
+            if (action != OneDriveAction.Restart && before.NeedsReview)
+            {
+                log.Info("Recent WAM account/token error requires review; OneDrive reset/refresh not performed.");
+                return new("ACCOUNT_REVIEW_REQUIRED") { BeforeTokens = before };
+            }
+            if (!string.Equals(RequireExecutable(), exe, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("OneDrive installation changed during preflight.");
+            started = DateTimeOffset.UtcNow;
             progress?.Report(OneDriveStage.Stopping);
             Stop(exe);
             if (action == OneDriveAction.RefreshSignIn)
@@ -501,13 +518,14 @@ internal static class OneDriveRepairService
                     : (running ? "CLIENT_RUNNING" : "START_UNVERIFIED"));
             }
             log.Info("OneDrive " + action + ": " + result.Code + "; sign-in, reset internals and sync not verified.");
-            return result;
+            return result with { BeforeTokens = before, StartedUtc = started };
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             log.Error("OneDrive request not verified: " + RepairLog.ExceptionDetail(ex));
-            return resetRequested ? new("RESET_UNVERIFIED", true) :
-                new(backedUp ? "CONFIG_BACKED_UP_START_UNVERIFIED" : "NOT_VERIFIED");
+            var result = resetRequested ? new OneDriveOutcome("RESET_UNVERIFIED", true) :
+                new OneDriveOutcome(backedUp ? "CONFIG_BACKED_UP_START_UNVERIFIED" : "NOT_VERIFIED");
+            return result with { BeforeTokens = before, StartedUtc = started };
         }
     }
 
@@ -864,20 +882,17 @@ internal sealed class OneDriveRepairForm : Form
         try
         {
             status.Text = StageText(OneDriveStage.Preflight);
-            beforeAccountReview = await WamTokenSample.CaptureAsync();
-            accountReviewStarted = DateTimeOffset.UtcNow;
-            if (action != OneDriveAction.Restart && beforeAccountReview.NeedsReview)
-            {
-                await CaptureCoreAsync();
-                return;
-            }
             var result = await Task.Run(() => OneDriveRepairService.Execute(action, progress));
+            beforeAccountReview = result.BeforeTokens;
+            accountReviewStarted = result.StartedUtc;
             lastOutcome = result.Code;
             status.Text = StageText(OneDriveStage.Rechecking);
             await CaptureCoreAsync();
             if (result.ResetUncertain && GuardReady) guardState = "UNVERIFIED";
             string outcome = result.Code switch
             {
+                "ACCOUNT_REVIEW_REQUIRED" => T("WAM account review required. No reset or refresh performed.",
+                    "Требуется проверка аккаунта WAM. Reset и Refresh не выполнены.", "יש לבדוק את חשבון WAM. לא בוצע איפוס או רענון."),
                 "RESET_CLIENT_RUNNING" => T("Reset command exited successfully; OneDrive observed running. Test sign-in and sync; reset internals are not verified.",
                     "Команда Reset завершилась; OneDrive запущен. Проверьте вход и синхронизацию; внутренний сброс не подтверждён.",
                     "פקודת האיפוס הסתיימה; OneDrive פועל. בדוק כניסה וסנכרון."),
@@ -899,7 +914,9 @@ internal sealed class OneDriveRepairForm : Form
             summary.Text = outcome;
             status.Text = !GuardReady ? GuardMessage() :
                 snapshot is null ? T("Post-check incomplete.", "Повторная проверка не завершена.", "בדיקה חוזרת לא הושלמה.") :
-                Recommendation(snapshot);
+                result.Code == "ACCOUNT_REVIEW_REQUIRED" && beforeAccountReview?.NeedsReview == true
+                    ? T("Review Windows Accounts and retry actual sign-in.", "Проверьте учётные записи Windows и повторите вход.", "בדוק חשבונות Windows ונסה להתחבר.")
+                    : Recommendation(snapshot);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {

@@ -103,9 +103,9 @@ internal static class UpdateUiText
     }
 
     internal static string CurrentChangelog() => T(
-        "1. OneDrive Repair: staged progress and automatic read-only recheck.\n2. Observe the current user's client; a single best-effort restart after reset.\n3. Durable reset guard and exclusive operation lease.\n4. Copy diagnostics and clear recommendations; no shared Office cache deletion.",
-        "1. OneDrive Repair: этапы операции и автоматическая повторная диагностика.\n2. Контроль процесса текущего пользователя; однократный запуск после сброса при подходящих условиях.\n3. Постоянная блокировка незавершённого Reset и защита между экземплярами.\n4. Копирование диагностики и рекомендации; без очистки общих кешей Office.",
-        "1. OneDrive Repair: שלבי פעולה ובדיקה אוטומטית חוזרת.\n2. מעקב אחר תהליך המשתמש והפעלה יחידה לאחר איפוס בתנאים מתאימים.\n3. נעילה מתמשכת של איפוס לא ודאי ונעילה בין מופעים.\n4. העתקת אבחון והמלצות ללא מחיקת מטמוני Office משותפים.");
+        "1. OneDrive Repair: staged progress and automatic read-only recheck.\n2. Observe the current user's client; a single best-effort restart after reset.\n3. Durable reset guard and exclusive operation lease.\n4. Copy diagnostics and clear recommendations; no shared Office cache deletion.\n5. WAM account mismatch (CAA100D8/CAA5011E), event 1098 and Windows Accounts.",
+        "1. OneDrive Repair: этапы операции и автоматическая повторная диагностика.\n2. Контроль процесса текущего пользователя; однократный запуск после сброса при подходящих условиях.\n3. Постоянная блокировка незавершённого Reset и защита между экземплярами.\n4. Копирование диагностики и рекомендации; без очистки общих кешей Office.\n5. Ошибки WAM CAA100D8/CAA5011E, событие 1098 и учётные записи Windows.",
+        "1. OneDrive Repair: שלבי פעולה ובדיקה אוטומטית חוזרת.\n2. מעקב אחר תהליך המשתמש והפעלה יחידה לאחר איפוס בתנאים מתאימים.\n3. נעילה מתמשכת של איפוס לא ודאי ונעילה בין מופעים.\n4. העתקת אבחון והמלצות ללא מחיקת מטמוני Office משותפים.\n5. שגיאות WAM CAA100D8/CAA5011E, אירוע 1098 וניהול חשבונות Windows.");
 
     internal static string ForMultilineBox(string text) => text.ReplaceLineEndings(Environment.NewLine);
 

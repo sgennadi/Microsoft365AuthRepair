@@ -4,6 +4,7 @@
 2. Automatic read-only post-check after repair; current-user process ownership and guarded one-time best-effort start after reset.
 3. Per-profile exclusive operation lease and durable pending-reset marker. Uncertain results block further repair until reviewed.
 4. No automatic shared identity reset, forced process kill or repeated reset; actual sign-in and sync require field validation.
+5. WAM account mismatch CAA100D8/CAA5011E guidance, bounded user-scoped event 1098 diagnostics, before/after samples and Windows Accounts settings. Fresh evidence checked under the repair lease.
 
 [Candidate notes](docs/releases/v1.0.9.md) · [Pilot checklist](docs/PILOT-1.0.9.md)
 

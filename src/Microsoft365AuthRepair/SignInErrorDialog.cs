@@ -150,15 +150,12 @@ internal sealed class SignInErrorDialog : Form
         cloudRepair.Visible = false;
         manageAccounts.Visible = false;
         actions.Controls.Add(cloudRepair);
-        manageAccounts.Visible = false;
         actions.Controls.Add(manageAccounts);
         manageAccounts.Click += (_, _) =>
         {
-            if (cloudBusy || !allowCloudRepair || Identity.IsElevated() ||
-                UserProfileHealth.CurrentContext() != "CURRENT_USER") return;
-            try { using var p = Process.Start(new ProcessStartInfo("ms-settings:emailandaccounts") { UseShellExecute = true }); }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            { MessageBox.Show(this, UpdateUiText.T("Unable to open Windows Accounts.", "Не удалось открыть учётные записи Windows.", "לא ניתן לפתוח חשבונות Windows."), Text); }
+            if (cloudBusy || !allowCloudRepair) return;
+            if (!WamAccountEvidence.OpenWindowsAccounts())
+                MessageBox.Show(this, UpdateUiText.T("Unable to open Windows Accounts.", "Не удалось открыть учётные записи Windows.", "לא ניתן לפתוח חשבונות Windows."), Text);
         };
         cloudRepair.Click += async (_, _) => await RepairCloudAsync(layout);
         FormClosing += (_, args) => { if (cloudBusy) args.Cancel = true; };
@@ -324,7 +321,7 @@ internal sealed class SignInErrorDialog : Form
                 linkedArticle = null;
                 documentation.Visible = false;
                 cloudRepair.Visible = false;
-        manageAccounts.Visible = false;
+                manageAccounts.Visible = false;
                 diagnosis.Text = UpdateUiText.T(
                     "Matches are shown above. Continue typing or select one.",
                     "Совпадения показаны выше. Продолжайте ввод или выберите результат.",
@@ -480,6 +477,10 @@ internal sealed class SignInErrorDialog : Form
             form.HasVerifiedSource;
         form.code.Text = "8004DEC5";
         var oneDrive = form.diagnosis.Text.Contains("8004DEC5", StringComparison.Ordinal) && form.HasVerifiedSource;
+        form.code.Text = "0xCAA100D8";
+        var mismatch = form.diagnosis.Text.Contains("CAA100D8", StringComparison.Ordinal) && form.HasVerifiedSource;
+        form.code.Text = "0xCAA5011E";
+        var wrapper = form.diagnosis.Text.Contains("CAA5011E", StringComparison.Ordinal) && form.HasVerifiedSource;
         form.code.Text = "70008";
         var expired = form.diagnosis.Text.Contains("AADSTS70008", StringComparison.Ordinal) &&
             form.HasVerifiedSource;
@@ -501,7 +502,7 @@ internal sealed class SignInErrorDialog : Form
         var noSensitiveEcho = form.matches.Items.Count == 0 &&
             !form.diagnosis.Text.Contains("some.person", StringComparison.Ordinal);
         form.ShowExplanation("AADSTS53003");
-        return oneDrive && hasMatches && liveExact && wam && expired &&
+        return mismatch && wrapper && oneDrive && hasMatches && liveExact && wam && expired &&
             outlookDecimal && outlookHex && decimalCode && tagCode && bySubject && noSensitiveEcho &&
             form.LookupIsOffline && form.HasResult && form.HasVerifiedSource &&
             form.scenario.Items.Count >= 12 && UiTheme.VerifyButtons(form, 1);

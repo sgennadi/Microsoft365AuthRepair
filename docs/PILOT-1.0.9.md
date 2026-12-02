@@ -10,3 +10,5 @@ All earlier v1.0.8 safety and regression requirements remain in [the previous ch
 - Policy-blocked and wrong-user cases: no mutation. Unknown guard state disables repair.
 - EN/RU/HE at normal and 200% DPI, small work area and maximized window; readable stage/outcome and reachable controls.
 - CI: x64 and ARM64 package architecture and version checks; isolated guard and decision tests; GUI initialization and read-only workers. Live repair and physical ARM64 are field tests, not CI claims.
+
+- WAM 1098 field case: reproduce the token error and verify both codes, user scoping, incomplete/capped sample handling, fresh-event comparison, service-side account-review guard, and actual sign-in after reviewing Windows Accounts. Standalone + consumers + no PRT alone must not trigger repair. Test Windows Settings opens without changing accounts. Verify behavior when log access is denied or message formatting unavailable.

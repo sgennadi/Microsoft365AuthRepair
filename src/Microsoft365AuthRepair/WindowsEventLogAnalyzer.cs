@@ -57,7 +57,7 @@ internal static class WindowsEventLogProbe
         sid == own ? "PROCESS_USER" :
         sid is "S-1-5-18" or "S-1-5-19" or "S-1-5-20" ? "SYSTEM" : "SKIP";
 
-    private static string ExtractCodes(string? message)
+    private static string ExtractCodes(string? message, bool preferWamCodes = false)
     {
         if (string.IsNullOrEmpty(message)) return "-";
         if (message.Length > 16384) message = message[..16384];
@@ -65,6 +65,20 @@ internal static class WindowsEventLogProbe
         {
             var found = new HashSet<string>(StringComparer.Ordinal);
             var ordered = new List<string>(3);
+            // Preserve the primary/wrapper pair even if other HRESULTs
+            // appear earlier in a long provider message. The general viewer
+            // retains its existing order. No raw text crosses the worker.
+            if (preferWamCodes)
+            {
+                foreach (Match match in Regex.Matches(message,
+                    @"\b(?:0x)?(?<code>CAA100D8|CAA5011E)\b",
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
+                {
+                    string code = "0X" + match.Groups["code"].Value.ToUpperInvariant();
+                    if (found.Add(code)) ordered.Add(code);
+                    if (ordered.Count == 2) break;
+                }
+            }
             foreach (Match match in Regex.Matches(message, CodePattern,
                 RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
             {
@@ -119,7 +133,7 @@ internal static class WindowsEventLogProbe
                 // Only render messages after account-scope filtering. The
                 // rendered text never leaves the worker or enters its logs.
                 string codes = "-";
-                try { codes = ExtractCodes(record.FormatDescription()); }
+                try { codes = ExtractCodes(record.FormatDescription(), preferWamCodes: hours == 0); }
                 catch (Exception ex) when (ex is not OutOfMemoryException) { }
                 rows.Add(new(new DateTimeOffset(created).ToUniversalTime(), record.Id,
                     level, scope, codes));
@@ -164,7 +178,7 @@ internal static class WindowsEventLogProbe
 
     // Strict typed protocol. Never show child stderr or unexpected output
     // in the GUI, even if the provider included paths, user names or tokens.
-    internal static AuthEventChannel Parse(string channel, string output)
+    internal static AuthEventChannel Parse(string channel, string output, bool recentWam = false)
     {
         if (!Channels.Contains(channel, StringComparer.Ordinal))
             throw new ArgumentException("Invalid channel.");
@@ -199,6 +213,8 @@ internal static class WindowsEventLogProbe
                 level is < 1 or > 3 ||
                 p[4] is not ("PROCESS_USER" or "SYSTEM" or "UNATTRIBUTED"))
                 return Unavailable(channel, "INVALID_OUTPUT");
+            if (recentWam && (channel != Channels[0] || eventId != 1098 || p[4] != "PROCESS_USER"))
+                return Unavailable(channel, "INVALID_OUTPUT");
             if (p[5] != "-")
             {
                 var codes = p[5].Split(',');
@@ -221,7 +237,7 @@ internal static class WindowsEventLogProbe
             var response = ExternalCommand.Run(Application.ExecutablePath,
                 ["--read-only-event-log", channel, hours == 0 ? "15m-1098" : hours.ToString(CultureInfo.InvariantCulture)],
                 TimeoutSeconds);
-            return response.ExitCode == 0 ? Parse(channel, response.StdOut) : Unavailable(channel);
+            return response.ExitCode == 0 ? Parse(channel, response.StdOut, recentWam: hours == 0) : Unavailable(channel);
         }
         catch (TimeoutException) { return Unavailable(channel, "TIMEOUT"); }
         catch (UnauthorizedAccessException) { return Unavailable(channel, "ACCESS_DENIED"); }
@@ -282,6 +298,12 @@ internal static class WindowsEventLogProbe
             RunReadOnlyWorker(Channels[1], "15m-1098") == 2 &&
             RunReadOnlyWorker(log, "0") == 2 &&
             ExtractCodes("Error: 0xCAA100D8 Log: 0xcaa5011e") == "0XCAA100D8,0XCAA5011E" &&
+            ExtractCodes("0x80070005 AADSTS70008 0x80090016 0xcaa100d8 CAA5011E", true) ==
+                "0XCAA100D8,0XCAA5011E,0X80070005" &&
+            ExtractCodes("xCAA100D8 0xCAA5011E0", true) == "-" &&
+            Parse(log, evt + "STATUS|OK|0|0", recentWam: true).State == "OK" &&
+            Parse(log, evt.Replace("|1098|", "|1099|") + "STATUS|OK|0|0", recentWam: true).State == "INVALID_OUTPUT" &&
+            Parse(log, evt.Replace("PROCESS_USER", "SYSTEM") + "STATUS|OK|0|0", recentWam: true).State == "INVALID_OUTPUT" &&
             RunReadOnlyWorker(log, "25") == 2 &&
             RunReadOnlyWorker(log, "024") == 2 &&
             RunReadOnlyWorker(log + " ", "24") == 2 &&
