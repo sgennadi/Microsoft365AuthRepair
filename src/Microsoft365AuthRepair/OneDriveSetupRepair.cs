@@ -61,15 +61,30 @@ internal static partial class OneDriveRepairService
         if (HasPendingSetup(root)) throw new IOException("Setup marker remains.");
     }
 
-    internal static bool AcknowledgeSetup()
+    internal static Guid? PendingSetupId()
     {
         try
         {
             RequireContext();
             string root = GuardRoot();
+            if (!SafePath(root, true) || !SafePath(Path.Combine(root, LockName), false)) return null;
+            using var lease = AcquireOperation(root, false);
+            return PendingStateAt(root) == "SETUP_PENDING" ? ReadSetupPending(root) : null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
+    internal static bool AcknowledgeSetup(Guid? expected)
+    {
+        try
+        {
+            RequireContext();
+            if (expected is null || expected == Guid.Empty) return false;
+            string root = GuardRoot();
             using var lease = AcquireOperation(root, true);
-            if (HasPendingReset(root) || !HasPendingSetup(root) || !SetupProcessAbsent()) return false;
-            ClearSetupPending(root, ReadSetupPending(root));
+            if (HasPendingReset(root) || !HasPendingSetup(root) || !SetupProcessAbsent() ||
+                ReadSetupPending(root) != expected.Value) return false;
+            ClearSetupPending(root, expected.Value);
             return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
