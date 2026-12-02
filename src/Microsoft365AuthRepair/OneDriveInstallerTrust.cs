@@ -5,8 +5,8 @@ using System.Text;
 namespace Microsoft365AuthRepair;
 
 // Read-only preflight of a user-selected local installer. Windows trust policy
-// is the trust anchor; certificate names are not independent publisher pins.
-// Never execute the inspected file or pass it to an elevated helper.
+// is supplemented by the native Microsoft root-key policy, using the same
+// verified signer chain. Never execute or elevate the inspected file.
 internal static class OneDriveInstallerTrust
 {
     internal const string DownloadUrl = "https://www.microsoft.com/en-us/microsoft-365/onedrive/download";
@@ -73,6 +73,69 @@ internal static class OneDriveInstallerTrust
         internal IntPtr Certificate;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProviderSigner
+    {
+        internal uint Size;
+        internal System.Runtime.InteropServices.ComTypes.FILETIME VerifyAsOf;
+        internal uint CertChainCount;
+        internal IntPtr CertChain;
+        internal uint SignerType;
+        internal IntPtr SignerInfo;
+        internal uint Error, CounterSignerCount;
+        internal IntPtr CounterSigners, ChainContext;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ChainPolicyParameters
+    {
+        internal uint Size, Flags;
+        internal IntPtr Extra;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ChainPolicyStatus
+    {
+        internal uint Size, Error;
+        internal int ChainIndex, ElementIndex;
+        internal IntPtr Extra;
+    }
+
+    [DllImport("crypt32.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CertVerifyCertificateChainPolicy(IntPtr policy, IntPtr chain,
+        ref ChainPolicyParameters parameters, ref ChainPolicyStatus status);
+
+    private static bool MicrosoftRoot(IntPtr chain, uint flags)
+    {
+        // Policy 7 compares the root public key to Windows' built-in Microsoft
+        // keys. No test roots, no flight roots; application/product roots only.
+        // WinVerifyTrust must also succeed: root policy alone is not signature
+        // or certificate-chain validation.
+        var parameters = new ChainPolicyParameters
+        {
+            Size = (uint)Marshal.SizeOf<ChainPolicyParameters>(), Flags = flags
+        };
+        var status = new ChainPolicyStatus { Size = (uint)Marshal.SizeOf<ChainPolicyStatus>() };
+        return CertVerifyCertificateChainPolicy(new IntPtr(7), chain, ref parameters, ref status)
+            && status.Error == 0;
+    }
+
+    private static bool MicrosoftSigner(IntPtr signer)
+    {
+        if (signer == IntPtr.Zero ||
+            unchecked((uint)Marshal.ReadInt32(signer)) < (uint)Marshal.SizeOf<ProviderSigner>())
+            return false;
+        var native = Marshal.PtrToStructure<ProviderSigner>(signer);
+        if (native.Error != 0 || native.ChainContext == IntPtr.Zero ||
+            native.CertChainCount == 0 || (native.SignerType & 0x10) != 0) return false;
+        const uint disableFlightRoot = 0x00040000;
+        const uint applicationRoot = 0x00020000;
+        return MicrosoftRoot(native.ChainContext, disableFlightRoot | applicationRoot) ||
+            MicrosoftRoot(native.ChainContext, disableFlightRoot);
+    }
+
     [DllImport("wintrust.dll", ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern int WinVerifyTrust(IntPtr hwnd, ref Guid action, ref TrustData data);
@@ -125,11 +188,13 @@ internal static class OneDriveInstallerTrust
             if (provider == IntPtr.Zero) return Result.Unverified;
             var signer = WTHelperGetProvSignerFromChain(provider, 0, false, 0);
             if (signer == IntPtr.Zero) return Result.Unverified;
+            if (!MicrosoftSigner(signer)) return Result.PublisherUnverified;
             var cert = WTHelperGetProvCertFromChain(signer, 0);
             if (cert == IntPtr.Zero) return Result.Unverified;
+            if (unchecked((uint)Marshal.ReadInt32(cert)) < (uint)Marshal.SizeOf<ProviderCertPrefix>())
+                return Result.Unverified;
             var prefix = Marshal.PtrToStructure<ProviderCertPrefix>(cert);
-            if (prefix.Size < (uint)Marshal.SizeOf<ProviderCertPrefix>() ||
-                prefix.Certificate == IntPtr.Zero) return Result.Unverified;
+            if (prefix.Certificate == IntPtr.Zero) return Result.Unverified;
             // Inspect the actual verified leaf, not a separate untrusted
             // certificate extracted from a potentially multi-signed file.
             if (!PublisherMatches(SubjectAttribute(prefix.Certificate, "2.5.4.3"),
@@ -157,20 +222,61 @@ internal static class OneDriveInstallerTrust
         }
     }
 
-    internal static int RunWorker(string path)
+    private static Result VerifyLocalFile(string path)
     {
         try
         {
-            if (!WamTokenSample.CorrectContext() || !LocalFile(path))
-                return (int)Result.InvalidFile;
+            if (!LocalFile(path)) return Result.InvalidFile;
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (file.Length < 1024 || file.Length > MaxBytes ||
                 file.ReadByte() != 'M' || file.ReadByte() != 'Z')
-                return (int)Result.InvalidFile;
+                return Result.InvalidFile;
             file.Position = 0;
-            return (int)Verify(file, path);
+            return Verify(file, path);
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { return (int)Result.Unverified; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return Result.Unverified; }
+    }
+
+    internal static int RunWorker(string path) =>
+        !WamTokenSample.CorrectContext() ? (int)Result.InvalidFile : (int)VerifyLocalFile(path);
+
+    // Actual native rejection, not just enum/predicate tests. Run only on the
+    // app's own temporary fixtures; no elevation, downloads, account changes
+    // or execution of the files. This is also safe on elevated CI runners.
+    internal static bool NativeRejectionSelfTest()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "m365-installer-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            string fixture = Path.Combine(root, "OneDriveSetup.exe");
+            File.WriteAllBytes(fixture, new byte[64]);
+            if (VerifyLocalFile(fixture) != Result.InvalidFile) return false;
+            var malformed = new byte[2048];
+            malformed[0] = (byte)'M'; malformed[1] = (byte)'Z';
+            File.WriteAllBytes(fixture, malformed);
+            // Must reach the native trust API and fail there, rather than
+            // silently pass a mock or a generic path-validation failure.
+            if (VerifyLocalFile(fixture) != Result.TrustFailed) return false;
+            string wrongProduct = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+            if (!File.Exists(wrongProduct))
+                wrongProduct = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            File.Copy(wrongProduct, fixture, true);
+            // A different signed Windows program (or a catalog-only signature)
+            // cannot be accepted as OneDrive merely by renaming it.
+            return VerifyLocalFile(fixture) is Result.TrustFailed or
+                Result.PublisherUnverified or Result.ProductUnverified;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
+        finally
+        {
+            try
+            {
+                File.Delete(Path.Combine(root, "OneDriveSetup.exe"));
+                Directory.Delete(root, false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        }
     }
 
     internal static async Task<Result> CaptureAsync(string path)
