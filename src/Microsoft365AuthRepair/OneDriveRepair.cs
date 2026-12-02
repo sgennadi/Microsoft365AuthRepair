@@ -721,6 +721,7 @@ internal sealed class OneDriveRepairForm : Form
     private string lastOutcome = "";
     private OneDriveRecoveryRead recovery = OneDriveRecoveryRead.Missing;
     private readonly LinkLabel reportRecovery = new() { AutoSize = true, Visible = false };
+    private readonly LinkLabel verifyInstaller = new() { AutoSize = true, Margin = new Padding(3, 6, 10, 3) };
     private string guardState = "UNVERIFIED";
     private bool resetUncertain => guardState == "PENDING";
     private bool GuardReady => guardState == "READY";
@@ -782,6 +783,11 @@ internal sealed class OneDriveRepairForm : Form
         Link("Microsoft: Cached credentials", OneDriveRepairService.CacheUrl);
         Link("Microsoft: 0x8004DEC5", OneDriveRepairService.ErrorUrl);
         Link(T("Microsoft: Reinstall", "Microsoft: переустановка", "Microsoft: התקנה מחדש"), OneDriveRepairService.ReinstallUrl);
+        Link(T("Download OneDrive", "Скачать OneDrive", "הורד OneDrive"), OneDriveInstallerTrust.DownloadUrl);
+        verifyInstaller.Text = T("Verify installer", "Проверить установщик", "אמת מתקין");
+        verifyInstaller.AccessibleName = verifyInstaller.Text;
+        links.Controls.Add(verifyInstaller);
+        verifyInstaller.LinkClicked += async (_, _) => await VerifyInstallerAsync();
         root.Controls.Add(links, 0, 5);
         root.Controls.Add(status, 0, 6);
         Controls.Add(ResponsiveLayout.Center(this, root, 1050));
@@ -856,6 +862,54 @@ internal sealed class OneDriveRepairForm : Form
         SetBusy(false);
     }
 
+    private async Task VerifyInstallerAsync()
+    {
+        if (busy || !WamTokenSample.CorrectContext()) return;
+        using var picker = new OpenFileDialog
+        {
+            Title = T("Select the downloaded Microsoft OneDrive installer", "Выберите скачанный установщик OneDrive", "בחר מתקין OneDrive שהורד"),
+            Filter = "OneDriveSetup.exe|OneDriveSetup.exe", CheckFileExists = true,
+            CheckPathExists = true, Multiselect = false, RestoreDirectory = true,
+            DereferenceLinks = false
+        };
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        SetBusy(true);
+        try
+        {
+            status.Text = T("Verifying installer trust…", "Проверяется подпись установщика…", "בודק חתימת מתקין…");
+            var result = await OneDriveInstallerTrust.CaptureAsync(picker.FileName);
+            status.Text = result switch
+            {
+                OneDriveInstallerTrust.Result.Verified => T("Selected installer passed Windows Authenticode, publisher and product checks. No installation started.",
+                    "Выбранный установщик прошёл проверки Authenticode, издателя и продукта. Установка не запускалась.",
+                    "המתקין עבר בדיקת Authenticode, מפרסם ומוצר. לא הופעלה התקנה."),
+                OneDriveInstallerTrust.Result.InvalidFile => T("Unsupported installer file or location.", "Неподдерживаемый файл или расположение установщика.", "קובץ או מיקום מתקין אינו נתמך."),
+                OneDriveInstallerTrust.Result.TrustFailed => T("Windows signature trust check failed. Do not run this file.", "Проверка доверия Windows не прошла. Не запускайте этот файл.", "אימות האמון נכשל; אין להפעיל קובץ זה."),
+                OneDriveInstallerTrust.Result.PublisherUnverified or OneDriveInstallerTrust.Result.ProductUnverified =>
+                    T("Microsoft publisher or OneDrive installer identity not verified. Do not run this file.", "Издатель Microsoft или продукт OneDrive не подтверждены. Не запускайте этот файл.", "המפרסם או מוצר OneDrive לא אומתו; אין להפעיל."),
+                _ => T("Verification incomplete. Download from Microsoft and check again.", "Проверка не завершена. Скачайте файл у Microsoft и проверьте ещё раз.", "האימות לא הושלם; הורד מ-Microsoft ובדוק שוב.")
+            };
+            if (result == OneDriveInstallerTrust.Result.Verified)
+            {
+                // The result applies only to the inspected bytes at that time.
+                // No automatic or elevated installation from a selected path.
+                string scope = snapshot?.InstallScope switch
+                {
+                    "MACHINE" => T("Machine-wide installation detected. Follow the organization's IT deployment procedure.", "Обнаружена установка на компьютер. Используйте принятую в организации процедуру IT.", "זוהתה התקנה לכל המחשב; פעל לפי נוהל IT."),
+                    "CURRENT_USER" => T("Current-user installation detected. Follow Microsoft's reinstall instructions for this account.", "Обнаружена установка на пользователя. Следуйте инструкции Microsoft для этой учётной записи.", "זוהתה התקנה למשתמש הנוכחי; פעל לפי הוראות Microsoft."),
+                    _ => T("Installation scope is not established. Review it before choosing an installation procedure.", "Тип установки не подтверждён. Уточните его перед выбором процедуры установки.", "היקף ההתקנה לא אומת; בדוק לפני בחירת נוהל התקנה.")
+                };
+                MessageBox.Show(this, status.Text + Environment.NewLine + Environment.NewLine + scope +
+                    Environment.NewLine + Environment.NewLine +
+                    T("Protect unsynced files. Review any pending repair first. This is a point-in-time result, not permission to execute changed bytes. After the manual reinstall, return to Check and test sign-in and sync.",
+                      "Сохраните несинхронизированные файлы. Сначала разберите незавершённый ремонт. Результат относится только к проверенному файлу в момент проверки. После ручной переустановки вернитесь в Check и проверьте вход и синхронизацию.",
+                      "שמור קבצים שלא סונכרנו ובדוק תיקון קודם. התוצאה מתייחסת לקובץ בזמן הבדיקה בלבד. לאחר התקנה ידנית חזור לבדיקה ובדוק כניסה וסנכרון."),
+                    Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+        finally { SetBusy(false); }
+    }
+
     private void ShowRecoveryChoices()
     {
         if (busy || recovery.Entry is not { } entry || guardState is "BUSY" or "UNVERIFIED") return;
@@ -911,6 +965,7 @@ internal sealed class OneDriveRepairForm : Form
         UseWaitCursor = value;
         progressBar.Visible = value;
         check.Enabled = close.Enabled = !value;
+        verifyInstaller.Enabled = !value;
         copy.Enabled = !value && output.TextLength > 0;
         acknowledge.Visible = resetUncertain;
         acknowledge.Enabled = !value && resetUncertain;
@@ -1102,7 +1157,7 @@ internal sealed class OneDriveRepairForm : Form
         if (!form.restart.Enabled || !form.reset.Enabled || !form.refresh.Enabled) return false;
         form.SetBusy(true);
         return !form.check.Enabled && !form.restart.Enabled && !form.reset.Enabled &&
-            !form.refresh.Enabled && !form.close.Enabled;
+            !form.refresh.Enabled && !form.close.Enabled && !form.verifyInstaller.Enabled;
     }
 
     private async Task Run(OneDriveAction action)
