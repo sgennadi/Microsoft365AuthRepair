@@ -8,7 +8,7 @@ internal enum SmartRepairAction
     ReRegisterWam, ReviewOfficeLicensing, VerifyAppSignIn, ReviewPolicy,
     ReviewTpmState, ReviewTpmAttestation, ReviewWritableDc, ReviewBitLocker,
     ReviewOutlook, ReviewSignInError, ReviewRepairHistory, ConsiderDeepWamRepair,
-    ReviewWamServices, ReviewUserProfile, ReviewOneDrive
+    ReviewWamServices, ReviewUserProfile, ReviewOneDrive, ReviewTeams
 }
 
 internal sealed record SmartRepairDecision(
@@ -270,6 +270,41 @@ internal static class SmartRepairEngine
             return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep,
                 false, true);
 
+        if (evidence.HasTeamsScenario)
+        {
+            // An app-specific symptom is not sufficient evidence for a shared
+            // identity reset. Explicit administrator errors already took priority.
+            if (basic.Action == SmartRepairAction.ReviewSignInError) return basic;
+            if (issue?.Scope == SignInIssueScope.UserAction)
+                return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep,
+                    false, false);
+            if (evidence.HasPendingOrFailedCommand)
+                return new(SmartRepairAction.ReviewRepairHistory,
+                    T("Review the previous repair first", "Сначала проверьте предыдущий ремонт", "בדוק תחילה את התיקון הקודם"),
+                    T("The previous command or sign-in result is not resolved.", "Результат предыдущей команды или входа не подтверждён.", "תוצאת הפקודה או הכניסה הקודמת אינה מאומתת."),
+                    T("Review local repair history before any additional action.", "Проверьте историю ремонта до новых действий.", "בדוק היסטוריית תיקונים לפני פעולה נוספת."), false, false);
+            return new(SmartRepairAction.ReviewTeams,
+                T("Investigate Teams separately", "Проверьте Teams отдельно", "בדוק את Teams בנפרד"),
+                evidence.TeamsWeb == SignInTrial.Fails
+                    ? T("Teams also fails in the browser. This does not establish a damaged local app.",
+                        "Teams также не работает в браузере. Это не доказывает повреждение локального клиента.",
+                        "גם Teams בדפדפן נכשל; אין זו הוכחה ליישום מקומי פגום.")
+                    : T("Review the current-user Teams MSIX package and WebView2 separately from WAM.",
+                        "Проверьте пакет Teams MSIX текущего пользователя и WebView2 отдельно от WAM.",
+                        "בדוק את חבילת Teams MSIX של המשתמש ואת WebView2 בנפרד מ-WAM."),
+                evidence.TeamsWeb == SignInTrial.Fails
+                    ? T("Review the account, error and service access. Do not reset the local app for this symptom.",
+                        "Проверьте аккаунт, ошибку и доступ к сервису. Не сбрасывайте локальное приложение из-за этого симптома.",
+                        "בדוק חשבון, שגיאה וגישה לשירות. אין לאפס את היישום המקומי בשל תסמין זה.")
+                    : evidence.TeamsWeb == SignInTrial.Works
+                        ? T("Review Advanced details. If Teams is installed, consider Windows Settings > Apps > Microsoft Teams > Advanced options > Repair, then test actual sign-in.",
+                            "Проверьте подробности Advanced. Если Teams установлен, рассмотрите Settings > Apps > Microsoft Teams > Advanced options > Repair, затем проверьте вход.",
+                            "עיין בפרטים במתקדם. אם Teams מותקן, שקול Repair בהגדרות היישום, ואז בדוק כניסה בפועל.")
+                        : T("Test Teams on the web with the same account before any local repair.",
+                            "До локального ремонта проверьте Teams в браузере с тем же аккаунтом.",
+                            "בדוק Teams בדפדפן עם אותו חשבון לפני תיקון מקומי."), false, false);
+        }
+
         // OneDrive symptoms route to app-specific read-only diagnostics,
         // never a shared identity repair.
         if (evidence.HasOneDriveScenario)
@@ -389,6 +424,8 @@ internal static class SmartRepairEngine
             bool complete = true, bool own = true, bool working = false) =>
             EvaluateScenario(wam, null, p ?? pre, own, null, input, complete, working);
         var one = e with { OneDrive = OneDriveSymptom.Loading, OneDriveWeb = SignInTrial.Works };
+        var teams = SignInScenarioEvidence.Empty with
+        { Teams = TeamsSymptom.Loading, TeamsWeb = SignInTrial.Works };
         var adminIssue = SignInIssueAdvisor.Explain("AADSTS53003");
         bool AdminCodePrecedesRecentEvents(string state, SignInScenarioEvidence scenario)
         {
@@ -397,7 +434,17 @@ internal static class SmartRepairEngine
             return result.Action == SmartRepairAction.ReviewSignInError &&
                 result.Heading == adminIssue.Title && result.NeedsAdminReview && !result.SafeToOfferRepair;
         }
-        return AdminCodePrecedesRecentEvents("ACCOUNT_MISMATCH_OBSERVED", one) &&
+        return Check(teams).Action == SmartRepairAction.ReviewTeams && !Check(teams).SafeToOfferRepair &&
+            Check(teams with { TeamsWeb = SignInTrial.Fails }).Action == SmartRepairAction.ReviewTeams &&
+            Check(teams with { TeamsWeb = SignInTrial.Unknown }).Action == SmartRepairAction.ReviewTeams &&
+            Check(teams with { ErrorCode = "AADSTS53003" }).Action == SmartRepairAction.ReviewSignInError &&
+            AdminCodePrecedesRecentEvents("ACCOUNT_MISMATCH_OBSERVED", teams) &&
+            Check(teams with { Reset = RepairAttempt.Queued }).Action == SmartRepairAction.ReviewRepairHistory &&
+            Check(teams, pre with { MicrosoftLoginReachable = false }).Action == SmartRepairAction.ReviewNetwork &&
+            Check(teams, own: false).Action == SmartRepairAction.ReviewSession &&
+            !Check(teams, complete: false).SafeToOfferRepair &&
+            Check(teams, working: true).Action == SmartRepairAction.None &&
+            AdminCodePrecedesRecentEvents("ACCOUNT_MISMATCH_OBSERVED", one) &&
             AdminCodePrecedesRecentEvents("TOKEN_TASK_EXCEPTION_OBSERVED", e) &&
             AdminCodePrecedesRecentEvents("ACCOUNT_MISMATCH_OBSERVED", e) && Check(one).Action == SmartRepairAction.ReviewOneDrive && !Check(one).SafeToOfferRepair &&
             Check(one with { ErrorCode = "CAA100D8" }).Action == SmartRepairAction.ReviewOneDrive &&

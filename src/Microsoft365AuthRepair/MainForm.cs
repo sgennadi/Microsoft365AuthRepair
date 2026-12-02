@@ -930,7 +930,7 @@ internal sealed partial class MainForm : Form
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         signInScenario = dialog.Evidence;
         appSignInReportedWorking = false;
-        appSignInReportedFailed = signInScenario.HasOneDriveScenario ||
+        appSignInReportedFailed = signInScenario.HasOneDriveScenario || signInScenario.HasTeamsScenario ||
             signInScenario.NewOutlook == SignInTrial.Fails ||
             signInScenario.ClassicOutlook == SignInTrial.Fails || appSignInReportedFailed;
         DisplayDiagnosis(lastRawDiagnostic);
