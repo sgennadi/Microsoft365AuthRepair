@@ -13,6 +13,7 @@ internal sealed record WamHealthResult(WamHealthLevel Level, string Summary, str
     internal IReadOnlyList<string> Findings { get; init; } = Array.Empty<string>();
     internal IReadOnlyList<string> NextSteps { get; init; } = Array.Empty<string>();
     internal IReadOnlyList<WamHealthSignal> Signals { get; init; } = Array.Empty<WamHealthSignal>();
+    internal string TokenEventState { get; init; } = "UNVERIFIED";
 }
 
 internal static class WamHealthAnalysis
@@ -76,6 +77,20 @@ internal static class WamHealthAnalysis
 
         var findings = new List<string>();
         var advice = new List<string>();
+        var tokenEvents = currentDesktopContext ? ReadValue(raw, "WamTokenEventState") : "UNVERIFIED";
+        tokenEvents = tokenEvents is ("ACCOUNT_MISMATCH_OBSERVED" or "TOKEN_TASK_EXCEPTION_OBSERVED" or "NO_MATCH_OBSERVED") ? tokenEvents : "UNVERIFIED";
+        bool tokenReview = tokenEvents is "ACCOUNT_MISMATCH_OBSERVED" or "TOKEN_TASK_EXCEPTION_OBSERVED";
+        if (tokenEvents == "UNVERIFIED" && currentDesktopContext &&
+            raw.Split('\n').Any(line => line.TrimStart().StartsWith("WamTokenEventState:", StringComparison.OrdinalIgnoreCase)))
+            findings.Add(T("Recent WAM token events were not fully verified. Package health is not evidence of successful sign-in.",
+                "Недавние события получения токена WAM проверены не полностью. Состояние пакета не подтверждает успешный вход.",
+                "אירועי אסימון WAM לא אומתו במלואם. מצב החבילה אינו מוכיח כניסה."));
+        if (tokenReview)
+        {
+            var issue = SignInIssueAdvisor.Explain(tokenEvents == "ACCOUNT_MISMATCH_OBSERVED" ? "CAA100D8" : "CAA5011E");
+            findings.Add(issue.Title + ": " + issue.Cause);
+            advice.Add(issue.NextStep);
+        }
 
         if (!currentDesktopContext)
         {
@@ -214,7 +229,8 @@ internal static class WamHealthAnalysis
         }
 
         WamHealthLevel level;
-        if (currentDesktopContext && brokerMissing && !cloudFailure && !deviceKeys.NeedsReview)
+        if (tokenReview) level = WamHealthLevel.AttentionRequired;
+        else if (currentDesktopContext && brokerMissing && !cloudFailure && !deviceKeys.NeedsReview)
             level = WamHealthLevel.RepairRecommended;
         else if (currentDesktopContext && brokerReady && wam == "YES" &&
             !cloudFailure && !deviceKeys.NeedsReview &&
@@ -279,6 +295,7 @@ internal static class WamHealthAnalysis
         sb.AppendLine("  Windows join: " + join.DisplayName);
         sb.AppendLine("  WorkplaceJoined (current user): " + join.WorkplaceJoined);
         sb.AppendLine("  WAM default authority: " + join.WamAuthority);
+        sb.AppendLine("  WAM token events (recent, current user): " + tokenEvents);
         sb.AppendLine("  AzureAdJoined: " + joined);
         sb.AppendLine("  DomainJoined: " + domain);
         sb.AppendLine("  DeviceAuthStatus: " + auth);
@@ -357,7 +374,8 @@ internal static class WamHealthAnalysis
         {
             Findings = findings.ToArray(),
             NextSteps = advice.ToArray(),
-            Signals = signals
+            Signals = signals,
+            TokenEventState = tokenEvents
         };
     }
 
@@ -414,6 +432,9 @@ internal static class WamHealthAnalysis
             noHello.Signals[7].State == WamSignalState.Neutral &&
             noHello.Level == WamHealthLevel.Healthy &&
             known.Level == WamHealthLevel.Healthy &&
+            Evaluate(healthy + "\nWamTokenEventState: ACCOUNT_MISMATCH_OBSERVED", true).Level == WamHealthLevel.AttentionRequired &&
+            Evaluate(healthy + "\nWamTokenEventState: TOKEN_TASK_EXCEPTION_OBSERVED", true).TokenEventState == "TOKEN_TASK_EXCEPTION_OBSERVED" &&
+            Evaluate(healthy + "\nWamTokenEventState: ACCOUNT_MISMATCH_OBSERVED", false).TokenEventState == "UNVERIFIED" &&
             Evaluate(healthy, true).NextSteps.Count > 0 &&
             Evaluate(healthy, true).Findings.Count > 0 &&
             Evaluate(missing, true).Level == WamHealthLevel.RepairRecommended &&

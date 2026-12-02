@@ -1,19 +1,19 @@
 # Microsoft 365 Auth Repair
 
-**Stable v1.0.7** · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
+**Stable v1.0.8** · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
 
 A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM), Office sign-in and Office licensing**. It explains what needs attention before offering a repair. Read-only checks do not change account, TPM or BitLocker settings.
 
-> Published Stable is still v1.0.7. The v1.0.8 candidate includes Smart Repair 3.0, OneDrive Repair, CloudExperienceHost registration, Microsoft known-issue guidance, Office update-channel evidence and the read-only Enterprise CLI. See [release notes](docs/releases/v1.0.8.md), [OneDrive Repair](docs/ONEDRIVE-REPAIR.md) and [pilot checklist](docs/PILOT-1.0.8.md). Verified candidate packages are available from successful [GitHub Actions runs](https://github.com/sgennadi/Microsoft365AuthRepair/actions/workflows/build.yml) on the feature/smart-repair-3 branch (sign-in may be required).
+> Stable v1.0.8 was published on 2026-12-02 after successful Windows CI and release package checks. The v1.0.9 development candidate improves the OneDrive repair workflow; it is not yet published. See [v1.0.8 release notes](docs/releases/v1.0.8.md), [v1.0.9 candidate notes](docs/releases/v1.0.9.md), [OneDrive Repair](docs/ONEDRIVE-REPAIR.md) and [pilot checklist](docs/PILOT-1.0.9.md).
 
 ## Download
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 (Intel / AMD) | [Microsoft365AuthRepair-win-x64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.7/Microsoft365AuthRepair-win-x64.zip) |
-| Windows ARM64 | [Microsoft365AuthRepair-win-arm64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.7/Microsoft365AuthRepair-win-arm64.zip) |
+| Windows x64 (Intel / AMD) | [Microsoft365AuthRepair-win-x64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.8/Microsoft365AuthRepair-win-x64.zip) |
+| Windows ARM64 | [Microsoft365AuthRepair-win-arm64.zip](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.8/Microsoft365AuthRepair-win-arm64.zip) |
 
-[Latest Stable](https://github.com/sgennadi/Microsoft365AuthRepair/releases/latest) · [SHA-256 checksums](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.7/SHA256SUMS.txt) · [Release notes](docs/releases/v1.0.7.md)
+[Latest Stable](https://github.com/sgennadi/Microsoft365AuthRepair/releases/latest) · [SHA-256 checksums](https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.8/SHA256SUMS.txt) · [Release notes](docs/releases/v1.0.8.md)
 
 Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separate .NET runtime is required. The application targets Windows x64/ARM64 with a declared Windows platform floor of 10.0.17763 (Windows 10 LTSC 2019); supported operating-system servicing and actual API availability still matter. CI runs on Windows Server 2025; older Windows builds and physical ARM64 require validation.
 
@@ -21,11 +21,12 @@ Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separa
 
 - **Native First:** ordinary Check, native WAM/Office identity repair, Task Scheduler and event-log inspection no longer require PowerShell. Explicit optional PowerShell subscription checks, Outlook reset and legacy scheduled-worker mode remain available in Advanced. No policy bypass or silent fallback.
 - **Simple mode:** Check and Repair are the only main action buttons; the installed version and Updates link remain visible. Advanced opens all other tools without starting another repair.
-- **Smart Repair 2.0:** Symptom and previous-attempt evidence; read-only Windows event logs, native WAM services and network/time probes; before/after comparison and local repair history. Optional case metadata keeps the existing anonymous report schema.
+- **Smart Repair 3.0:** Symptom and previous-attempt evidence; read-only Windows event logs, native WAM services and network/time probes; before/after comparison and local repair history. Optional case metadata keeps the existing anonymous report schema.
 
 - **Check & Diagnose:** Entra device trust/PRT, WAM/BrokerPlugin, Office sign-in prerequisites, network and policy hints, with a recommended next action. The offline error guide recognizes `4o6fs`, `2147942405` and `0x80070005` as access-denied variants; if browser Office works but desktop sign-in fails, it prioritizes local WAM/profile diagnosis.
 - **Repair:** Confirmed WAM re-registration, Office sign-in reset and separate **Deep WAM Repair**. Current-user operations use the affected account; administrator wizard supports EXE and independent PowerShell workers for existing profiles. Full Office sign-in reset requires EXE.
 - **Outlook tools:** Detect Classic/New Outlook and WebView2, inspect local migration settings, switch the local Outlook preference, open native Windows Repair / Reset settings or explicitly select the optional PowerShell reset for New Outlook. No automatic organization-policy changes.
+- **OneDrive Repair:** Read-only checks, confirmed restart/reset and pre-sign-in JSON backup; shared Office identity caches remain untouched. See the OneDrive guide for version-specific behavior.
 - **Error lookup:** Includes the reported desktop Outlook failure `AADSTS70008` / `0xCAA20003` / `-895352829` / `3399614467`. Deep WAM Repair is a fallback after unsuccessful ordinary repairs, not a universal fix for an expired token.
 - **Administrator task logs:** Per-run worker logs and dispatch errors with HRESULT/Win32 details; task registration is not a claim that sign-in works.
 - **Office / Visio / Project:** Office 2024 Volume licensing inventory, KMS/MAK assistance and guarded handling of obsolete Preview keys. Native Microsoft 365 subscription indicators are not verified activation; use the optional Microsoft subscription check or Office File > Account for detailed status.
@@ -49,6 +50,6 @@ Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separa
 
 ## Documentation
 
-[Stable v1.0.7 notes](docs/releases/v1.0.7.md) · [Changelog](CHANGELOG.md) · [Outlook tools](docs/OUTLOOK-TOOLS.md) · [Administrator repair logs](docs/ADMIN-REPAIR-LOGS.md) · [Build, deployment and verification](docs/DEVELOPMENT.md) · [Native First architecture and limitations](docs/NATIVE-FIRST.md)
+[Stable v1.0.8 notes](docs/releases/v1.0.8.md) · [Changelog](CHANGELOG.md) · [Outlook tools](docs/OUTLOOK-TOOLS.md) · [Administrator repair logs](docs/ADMIN-REPAIR-LOGS.md) · [Build, deployment and verification](docs/DEVELOPMENT.md) · [Native First architecture and limitations](docs/NATIVE-FIRST.md)
 
 **Stable** identifies the release channel, not a guarantee of tenant compatibility. Validate on a pilot device before broad deployment.

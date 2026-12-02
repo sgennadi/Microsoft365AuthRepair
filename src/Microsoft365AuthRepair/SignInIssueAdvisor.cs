@@ -100,6 +100,24 @@ internal static class SignInIssueAdvisor
                   "Проверьте UPN и tenant, обновите истёкший пароль или попросите IT проверить статус и синхронизацию учётной записи. WAM сбрасывать сначала не нужно.",
                   "בדוק שם משתמש והדייר, חידוש סיסמה וסטטוס חשבון עם התמיכה."),
                 SignInIssueScope.UserAction),
+            "CAA100D8" => new(code,
+                T("WAM account mismatch (0xCAA100D8)", "WAM — несоответствие аккаунта (0xCAA100D8)", "WAM — אי התאמת חשבון (0xCAA100D8)"),
+                T("The AAD token broker reports a login hint that does not match any WebAccount. Package status OK does not establish token availability. Confirm the requesting app and account.",
+                  "AAD Token Broker сообщает, что login hint не соответствует ни одному WebAccount. Статус пакета OK не подтверждает наличие токена. Уточните приложение и аккаунт.",
+                  "מתווך AAD מדווח על רמז כניסה ללא חשבון WebAccount תואם. מצב חבילה תקין אינו מוכיח זמינות אסימון."),
+                T("Review Windows Email & accounts and the intended app account. Try interactive sign-in with the correct UPN according to organizational policy. Compare current-user event 1098 before and after. No automatic account disconnect, device join, TPM clear or shared identity reset.",
+                  "Проверьте Email & accounts и нужный аккаунт в приложении. Выполните интерактивный вход с правильным UPN согласно политике организации. Сравните события 1098 текущего пользователя до и после. Без автоматического отключения аккаунтов, присоединения, очистки TPM и общих кешей.",
+                  "בדוק חשבונות Windows ואת החשבון ביישום. היכנס עם UPN נכון לפי המדיניות. השווה אירוע 1098 לפני ואחרי; אין ניתוק או איפוס אוטומטי."),
+                SignInIssueScope.UserAction),
+            "CAA5011E" => new(code,
+                T("WAM token task exception (0xCAA5011E)", "WAM — исключение задачи токена (0xCAA5011E)", "WAM — חריגה במשימת אסימון (0xCAA5011E)"),
+                T("The broker token task failed. This accompanying code alone does not identify the cause; look for the primary error in the same event.",
+                  "Задача получения токена завершилась исключением. Сам сопутствующий код не определяет причину; найдите основной код в том же событии.",
+                  "משימת האסימון נכשלה. הקוד הנלווה אינו מזהה את הסיבה; בדוק את השגיאה הראשית באותו אירוע."),
+                T("Review AAD Operational event 1098. If 0xCAA100D8 occurs in the same event, use WAM account mismatch guidance. Do not reset identity caches from this code alone.",
+                  "Проверьте событие 1098 журнала AAD. Если в том же событии есть 0xCAA100D8, используйте диагностику несоответствия WAM. Не сбрасывайте кеши только по сопутствующему коду.",
+                  "בדוק אירוע 1098. אם באותו אירוע מופיע 0xCAA100D8, בדוק אי התאמת חשבון; אין לאפס מטמון לפי הקוד הנלווה בלבד."),
+                SignInIssueScope.UserAction),
             "CAA20003" => new(code,
                 T("Outlook desktop sign-in error (0xCAA20003 / -895352829)",
                   "Ошибка входа Outlook (0xCAA20003 / -895352829)",
@@ -212,7 +230,7 @@ internal static class SignInIssueAdvisor
     // verified fixes, and never query a remote service as the user types.
     private static readonly string[] KnownCodes =
     [
-        "1001", "80041008", "8004DEC5", "8004DE80", "8004DE86", "8004DE85", "8004DE8A", "80070005", "80090011", "80090016", "80090030", "80090031", "80090034", "CAA20003",
+        "1001", "80041008", "8004DEC5", "8004DE80", "8004DE86", "8004DE85", "8004DE8A", "80070005", "80090011", "80090016", "80090030", "80090031", "80090034", "CAA20003", "CAA100D8", "CAA5011E",
         "AADSTS50034", "AADSTS50055", "AADSTS50057", "AADSTS50058",
         "AADSTS50072", "AADSTS50076", "AADSTS50079", "AADSTS500121",
         "AADSTS50126", "AADSTS50127", "AADSTS50131", "AADSTS50155",
@@ -239,8 +257,8 @@ internal static class SignInIssueAdvisor
         if (prefix.Length >= 5 && ("2147942405".StartsWith(prefix, StringComparison.Ordinal) ||
             "-2147024891".StartsWith(prefix, StringComparison.Ordinal)))
             return ["80070005"];
-        if (prefix.Length >= 3 && "CAA20003".StartsWith(prefix, StringComparison.Ordinal))
-            return ["CAA20003"];
+        if (prefix.Length >= 3 && Regex.IsMatch(prefix, @"^CAA[0-9A-F]{0,5}$", RegexOptions.CultureInvariant))
+            return KnownCodes.Where(x => x.StartsWith(prefix, StringComparison.Ordinal)).Take(7).ToArray();
         if (prefix.Length >= 5 && ("-895352829".StartsWith(prefix, StringComparison.Ordinal) ||
             "3399614467".StartsWith(prefix, StringComparison.Ordinal)))
             return ["CAA20003"];
@@ -282,6 +300,9 @@ internal static class SignInIssueAdvisor
 
             var local = new HashSet<string>(StringComparer.Ordinal);
             foreach (Match match in Regex.Matches(normalized,
+                @"\b(?:0x)?(?<code>CAA100D8|CAA5011E)\b", options, timeout))
+                local.Add(match.Groups["code"].Value.ToUpperInvariant());
+            foreach (Match match in Regex.Matches(normalized,
                 @"\b(?:0x)?(?<code>80041008|8004DE(?:C5|80|86|85|8A))\b", options, timeout))
                 local.Add(match.Groups["code"].Value.ToUpperInvariant());
             foreach (Match match in Regex.Matches(normalized,
@@ -308,6 +329,8 @@ internal static class SignInIssueAdvisor
             // discarded to make an escalation appear eligible.
             if (aad.Length == 1)
                 return local.All(x => x == "CAA20003") ? aad[0] : "";
+            // Observed primary/wrapper pair; no destructive action follows.
+            if (local.SetEquals(["CAA100D8", "CAA5011E"])) return "CAA100D8";
             return local.Count == 1 ? local.Single() : "";
         }
         catch (RegexMatchTimeoutException) { return ""; }
@@ -355,6 +378,15 @@ internal static class SignInIssueAdvisor
             Explain("AADSTS700084").Scope == SignInIssueScope.UserAction &&
             MatchingCodes("70008").Contains("AADSTS70008") &&
             MatchingCodes("0xCAA").Contains("CAA20003") &&
+            MatchingCodes("0xcaa10").Contains("CAA100D8") &&
+            MatchingCodes("CAA5").Contains("CAA5011E") &&
+            ExtractCode("0xcaa100d8") == "CAA100D8" &&
+            ExtractCode("0xcaa5011e") == "CAA5011E" &&
+            ExtractCode("Error: 0xCAA100D8; Log: 0xcaa5011e") == "CAA100D8" &&
+            ExtractCode("0xCAA100D8 0xCAA5011E 0x80090016") == "" &&
+            ExtractCode("0xCAA100D8 AADSTS70008") == "" &&
+            Explain("CAA100D8").Scope == SignInIssueScope.UserAction &&
+            Explain("CAA5011E").Scope == SignInIssueScope.UserAction &&
             MatchingCodes("-89535").Contains("CAA20003") &&
             MatchingCodes("3399614467").Contains("CAA20003") &&
             ExtractCode("-895352829") == "CAA20003" &&

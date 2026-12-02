@@ -5,7 +5,7 @@ namespace Microsoft365AuthRepair;
 
 internal static class Repair
 {
-    internal const string Version = "1.0.8";
+    internal const string Version = "1.0.9";
     private static readonly string[] RegistryKeys =
     [
         @"Software\Microsoft\Office\16.0\Common\Identity",
@@ -243,6 +243,7 @@ internal static class Repair
     {
         // Independent, bounded app probe: do not delay other diagnostic providers.
         var newOutlook = Task.Run(NewOutlookProbe.Capture);
+        var tokenEvents = Task.Run(WamTokenSample.CaptureAsync);
         var output = new System.Text.StringBuilder();
         output.AppendLine("Microsoft 365 Auth Repair - read-only diagnostics");
         output.AppendLine($"Account: {Environment.UserDomainName}\\{Environment.UserName}");
@@ -279,6 +280,14 @@ internal static class Repair
         {
             output.AppendLine(NewOutlookProbe.UnknownReport);
         }
+        try
+        {
+            var events = tokenEvents.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
+            output.AppendLine("WamTokenEventState: " + events.State);
+            output.AppendLine(events.Format());
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        { output.AppendLine("WamTokenEventState: UNVERIFIED"); }
         return output.ToString();
     }
 
