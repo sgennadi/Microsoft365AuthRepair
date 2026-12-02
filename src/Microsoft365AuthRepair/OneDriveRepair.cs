@@ -5,7 +5,7 @@ using Microsoft.Win32;
 
 namespace Microsoft365AuthRepair;
 
-internal enum OneDriveAction { Restart, Reset, RefreshSignIn }
+internal enum OneDriveAction { Restart, Reset, RefreshSignIn, RepairInstallation }
 internal enum OneDriveStage { Preflight, Stopping, BackingUp, Resetting, Starting, Observing, Rechecking }
 internal sealed record OneDriveOutcome(string Code, bool ResetUncertain = false)
 {
@@ -24,7 +24,7 @@ internal sealed record OneDriveSnapshot(string Installation, string Version, str
     internal bool InstallationVerified => Installation is "DETECTED" or "MULTIPLE_SUPPORTED_PATHS";
 }
 
-internal static class OneDriveRepairService
+internal static partial class OneDriveRepairService
 {
     internal const string ResetUrl = "https://support.microsoft.com/en-us/onedrive/reset-onedrive";
     internal const string CacheUrl = "https://support.microsoft.com/en-us/onedrive/clear-onedrive-cached-credentials";
@@ -131,6 +131,12 @@ internal static class OneDriveRepairService
 
     private static bool SharingViolation(IOException ex) => (ex.HResult & 0xffff) is 32 or 33;
 
+    private static string PendingStateAt(string root)
+    {
+        bool reset = HasPendingReset(root), setup = HasPendingSetup(root);
+        return reset && setup ? "UNVERIFIED" : reset ? "PENDING" : setup ? "SETUP_PENDING" : "READY";
+    }
+
     private static string GuardStateAt(string root)
     {
         try
@@ -138,9 +144,9 @@ internal static class OneDriveRepairService
             if (!SafePath(root, true)) return "READY";
             // Read-only Check never creates a directory, lock or marker.
             if (!SafePath(Path.Combine(root, LockName), false))
-                return HasPendingReset(root) ? "PENDING" : "READY";
+                return PendingStateAt(root);
             using var lease = AcquireOperation(root, false);
-            return HasPendingReset(root) ? "PENDING" : "READY";
+            return PendingStateAt(root);
         }
         catch (IOException ex) when (SharingViolation(ex)) { return "BUSY"; }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return "UNVERIFIED"; }
@@ -177,6 +183,7 @@ internal static class OneDriveRepairService
             RequireContext();
             string root = GuardRoot();
             using var lease = AcquireOperation(root, true);
+            if (HasPendingSetup(root)) return false;
             ClearResetPending(root);
             return true;
         }
@@ -198,7 +205,18 @@ internal static class OneDriveRepairService
                 catch (IOException ex) when (SharingViolation(ex)) { }
             }
             if (GuardStateAt(root) != "PENDING") return false;
-            using (var lease = AcquireOperation(root, true)) ClearResetPending(root);
+            using (var lease = AcquireOperation(root, true))
+            {
+                ClearResetPending(root);
+                MarkSetupPending(root, Guid.Parse("00000000-0000-0000-0000-000000000001"));
+            }
+            if (GuardStateAt(root) != "SETUP_PENDING") return false;
+            using (var lease = AcquireOperation(root, true))
+            {
+                if (ReadSetupPending(root) != Guid.Parse("00000000-0000-0000-0000-000000000001"))
+                    return false;
+                File.Delete(Path.Combine(root, SetupPendingName));
+            }
             return GuardStateAt(root) == "READY";
         }
         finally
@@ -206,7 +224,7 @@ internal static class OneDriveRepairService
             // Only fixed test files; no recursive deletion or live repair.
             if (SafePath(root, true))
             {
-                foreach (string name in new[] { PendingName, LockName })
+                foreach (string name in new[] { PendingName, SetupPendingName, LockName })
                 {
                     string file = Path.Combine(root, name);
                     if (SafePath(file, false)) File.Delete(file);
@@ -561,6 +579,7 @@ internal static class OneDriveRepairService
                 log.Info("Previous OneDrive reset requires confirmation; no repair started.");
                 return new("RESET_PENDING", true);
             }
+            if (HasPendingSetup(guard)) return new("SETUP_PENDING");
             var recoveryGate = RecoveryGate(OneDriveRecoveryHistory.Read(), expectedRecovery);
             if (recoveryGate.Length != 0) return new(recoveryGate);
             var exe = RequireExecutable();
