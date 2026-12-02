@@ -1,0 +1,219 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Microsoft365AuthRepair;
+
+// Read-only preflight of a user-selected local installer. Windows trust policy
+// is the trust anchor; certificate names are not independent publisher pins.
+// Never execute the inspected file or pass it to an elevated helper.
+internal static class OneDriveInstallerTrust
+{
+    internal const string DownloadUrl = "https://www.microsoft.com/en-us/microsoft-365/onedrive/download";
+    internal const string MachineUrl = "https://learn.microsoft.com/en-us/sharepoint/per-machine-installation";
+    internal enum Result { Verified = 0, InvalidFile = 10, TrustFailed = 11,
+        PublisherUnverified = 12, ProductUnverified = 13, Unverified = 14, TimedOut = 15 }
+
+    private const long MaxBytes = 512L * 1024 * 1024;
+    private static bool CorrectName(string? name) =>
+        string.Equals(name, "OneDriveSetup.exe", StringComparison.OrdinalIgnoreCase);
+    internal static bool PublisherMatches(string? cn, string? organization) =>
+        string.Equals(cn, "Microsoft Corporation", StringComparison.Ordinal) &&
+        string.Equals(organization, "Microsoft Corporation", StringComparison.Ordinal);
+    internal static bool ProductMatches(string? original, string? product) =>
+        CorrectName(original) && product is not null &&
+        product.Contains("OneDrive", StringComparison.OrdinalIgnoreCase);
+
+    private static bool LocalFile(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || !CorrectName(Path.GetFileName(path))) return false;
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full);
+        if (root is null || root.Length != 3 || root[1] != ':' ||
+            full[root.Length..].Contains(':') || new DriveInfo(root).DriveType != DriveType.Fixed)
+            return false;
+        var current = root;
+        var parts = full[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; ++i)
+        {
+            current = Path.Combine(current, parts[i]);
+            var attributes = File.GetAttributes(current);
+            if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+                ((attributes & FileAttributes.Directory) != 0) != (i < parts.Length - 1))
+                return false;
+        }
+        return parts.Length != 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct FileInfoNative
+    {
+        internal uint Size;
+        [MarshalAs(UnmanagedType.LPWStr)] internal string Path;
+        internal IntPtr File, KnownSubject;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TrustData
+    {
+        internal uint Size;
+        internal IntPtr PolicyCallback, SipClient;
+        internal uint UIChoice, RevocationChecks, UnionChoice;
+        internal IntPtr FileInfo;
+        internal uint StateAction;
+        internal IntPtr StateData, UrlReference;
+        internal uint ProviderFlags, UIContext;
+        internal IntPtr SignatureSettings;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProviderCertPrefix
+    {
+        internal uint Size;
+        internal IntPtr Certificate;
+    }
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int WinVerifyTrust(IntPtr hwnd, ref Guid action, ref TrustData data);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr WTHelperProvDataFromStateData(IntPtr state);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr provider, uint index,
+        [MarshalAs(UnmanagedType.Bool)] bool counterSigner, uint counterIndex);
+
+    [DllImport("wintrust.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern IntPtr WTHelperGetProvCertFromChain(IntPtr signer, uint index);
+
+    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern uint CertGetNameStringW(IntPtr cert, uint type, uint flags,
+        [MarshalAs(UnmanagedType.LPStr)] string oid, StringBuilder buffer, uint chars);
+
+    private static string SubjectAttribute(IntPtr cert, string oid)
+    {
+        var buffer = new StringBuilder(256);
+        uint count = CertGetNameStringW(cert, 3, 0, oid, buffer, 256);
+        return count > 1 && count < 256 ? buffer.ToString() : "";
+    }
+
+    private static Result Verify(FileStream file, string path)
+    {
+        var action = new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
+        var info = new FileInfoNative { Size = (uint)Marshal.SizeOf<FileInfoNative>(),
+            Path = path, File = file.SafeFileHandle.DangerousGetHandle() };
+        var pointer = Marshal.AllocHGlobal(Marshal.SizeOf<FileInfoNative>());
+        bool initialized = false;
+        var data = new TrustData { Size = (uint)Marshal.SizeOf<TrustData>(),
+            UIChoice = 2, RevocationChecks = 1, UnionChoice = 1, StateAction = 1,
+            FileInfo = pointer, ProviderFlags = 0x80 | 0x2000 | 0x4000 };
+        try
+        {
+            Marshal.StructureToPtr(info, pointer, false);
+            initialized = true;
+            // Generic Authenticode policy, no UI, chain revocation requested.
+            // The return value is a LONG, not a HRESULT success range.
+            if (WinVerifyTrust(new IntPtr(-1), ref action, ref data) != 0)
+                return Result.TrustFailed;
+            if (data.StateData == IntPtr.Zero) return Result.Unverified;
+            var provider = WTHelperProvDataFromStateData(data.StateData);
+            if (provider == IntPtr.Zero) return Result.Unverified;
+            var signer = WTHelperGetProvSignerFromChain(provider, 0, false, 0);
+            if (signer == IntPtr.Zero) return Result.Unverified;
+            var cert = WTHelperGetProvCertFromChain(signer, 0);
+            if (cert == IntPtr.Zero) return Result.Unverified;
+            var prefix = Marshal.PtrToStructure<ProviderCertPrefix>(cert);
+            if (prefix.Size < (uint)Marshal.SizeOf<ProviderCertPrefix>() ||
+                prefix.Certificate == IntPtr.Zero) return Result.Unverified;
+            // Inspect the actual verified leaf, not a separate untrusted
+            // certificate extracted from a potentially multi-signed file.
+            if (!PublisherMatches(SubjectAttribute(prefix.Certificate, "2.5.4.3"),
+                                  SubjectAttribute(prefix.Certificate, "2.5.4.10")))
+                return Result.PublisherUnverified;
+            var version = FileVersionInfo.GetVersionInfo(path);
+            return ProductMatches(version.OriginalFilename, version.ProductName)
+                ? Result.Verified : Result.ProductUnverified;
+        }
+        finally
+        {
+            try
+            {
+                if (data.StateData != IntPtr.Zero)
+                {
+                    data.StateAction = 2;
+                    _ = WinVerifyTrust(new IntPtr(-1), ref action, ref data);
+                }
+            }
+            finally
+            {
+                if (initialized) Marshal.DestroyStructure<FileInfoNative>(pointer);
+                Marshal.FreeHGlobal(pointer);
+            }
+        }
+    }
+
+    internal static int RunWorker(string path)
+    {
+        try
+        {
+            if (!WamTokenSample.CorrectContext() || !LocalFile(path))
+                return (int)Result.InvalidFile;
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (file.Length < 1024 || file.Length > MaxBytes ||
+                file.ReadByte() != 'M' || file.ReadByte() != 'Z')
+                return (int)Result.InvalidFile;
+            file.Position = 0;
+            return (int)Verify(file, path);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return (int)Result.Unverified; }
+    }
+
+    internal static async Task<Result> CaptureAsync(string path)
+    {
+        try
+        {
+            if (!WamTokenSample.CorrectContext() || Environment.ProcessPath is not { } exe)
+                return Result.Unverified;
+            var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
+            info.ArgumentList.Add("--read-only-onedrive-installer");
+            info.ArgumentList.Add(path);
+            using var process = Process.Start(info);
+            if (process is null) return Result.Unverified;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            try { await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException)
+            {
+                // Terminate only this application's read-only verifier worker.
+                try { if (!process.HasExited) process.Kill(); }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { }
+                return Result.TimedOut;
+            }
+            return Decode(process.ExitCode);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return Result.Unverified; }
+    }
+
+    internal static Result Decode(int code) => code switch
+    {
+        0 => Result.Verified, 10 => Result.InvalidFile, 11 => Result.TrustFailed,
+        12 => Result.PublisherUnverified, 13 => Result.ProductUnverified,
+        14 => Result.Unverified, 15 => Result.TimedOut, _ => Result.Unverified
+    };
+
+    internal static bool SelfTest() =>
+        PublisherMatches("Microsoft Corporation", "Microsoft Corporation") &&
+        !PublisherMatches("Other Publisher", "Microsoft Corporation") &&
+        !PublisherMatches("Microsoft Corporation", null) &&
+        ProductMatches("OneDriveSetup.exe", "Microsoft OneDrive") &&
+        !ProductMatches("Other.exe", "OneDrive") &&
+        !ProductMatches("OneDriveSetup.exe", "Other") &&
+        !LocalFile(@"\\example.invalid\share\OneDriveSetup.exe") &&
+        !LocalFile("OneDriveSetup.exe") &&
+        Decode(0) == Result.Verified && Decode(-1) == Result.Unverified &&
+        Decode(11) == Result.TrustFailed;
+}
