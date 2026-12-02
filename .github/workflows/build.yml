@@ -30,10 +30,12 @@ jobs:
       MODULES_READ_TOKEN: ${{ secrets.MODULES_READ_TOKEN }}
     steps:
       - name: Checkout application
-        uses: actions/checkout@v4
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (Node 24)
+        with:
+          persist-credentials: false
       - name: Checkout canonical UniversalUpdater
         if: ${{ env.MODULES_READ_TOKEN != '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (Node 24)
         with:
           repository: sgennadi/UniversalUpdater
           ref: a909a7dd033799f5e0783fb8085478c3e3b52c42
@@ -42,7 +44,7 @@ jobs:
           persist-credentials: false
       - name: Checkout canonical UniversalDiagnostics
         if: ${{ env.MODULES_READ_TOKEN != '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (Node 24)
         with:
           repository: sgennadi/UniversalDiagnocticsModule
           ref: 16ce43a34fc99002f69bbf86673fb8e7c451c662
@@ -53,7 +55,7 @@ jobs:
       # They are pinned to reviewed commits, not floating branch names.
       - name: Checkout public UniversalUpdater snapshot
         if: ${{ env.MODULES_READ_TOKEN == '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (Node 24)
         with:
           repository: sgennadi/TermsrvPatcherUnified
           ref: 65cceb96cba8524ede659961df2e3814c9c5355c
@@ -61,7 +63,7 @@ jobs:
           persist-credentials: false
       - name: Checkout public UniversalDiagnostics snapshot
         if: ${{ env.MODULES_READ_TOKEN == '' }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (Node 24)
         with:
           repository: sgennadi/BitKeyBridge
           ref: eac3178a627d524c92ef310f46d8c3b6c9fcd1af
@@ -84,7 +86,7 @@ jobs:
           Copy-Item $diagnosticsSource "$diagnosticsTarget/UniversalDiagnosticsEmbedded.vb" -Force
           Write-Host 'Using pinned public snapshots of existing UniversalUpdater and UniversalDiagnostics.'
       - name: Setup .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0 (Node 24)
         with:
           dotnet-version: '10.0.x'
       - name: Guard explicit runtime PowerShell entry points
@@ -495,7 +497,7 @@ jobs:
           }
           finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
       - name: Upload verified build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0 (Node 24)
         with:
           name: Microsoft365AuthRepair-v1.0.10-x64-arm64
           path: artifacts/*
@@ -512,11 +514,11 @@ jobs:
       contents: write
     steps:
       - name: Checkout the exact tested stable commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (Node 24)
         with:
           persist-credentials: false
       - name: Fetch verified x64 and ARM64 packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0 (Node 24)
         with:
           name: Microsoft365AuthRepair-v1.0.10-x64-arm64
           path: release-assets
