@@ -14,3 +14,7 @@ Sources:
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-system#disableonedrivefilesync
 
 CI tests are non-mutating. Real restart, reset, backup, sign-in and sync must be tested on a pilot Windows profile. CloudExperienceHost native registration and general Microsoft known-issue catalog are separate pending work.
+
+## Follow-up hardening
+
+The network check reports the classified transport outcome rather than a nullable bool. PreventNetworkTrafficPreUserSignIn and DisableAutoConfig are read from the documented HKLM policy root; the latter distinguishes Entra and MSA auto-sign-in flags (not a manual sign-in ban). See https://learn.microsoft.com/en-us/sharepoint/use-group-policy. Ambiguous stopped installations are refused. A successful JSON backup followed by an unverified launch is reported separately. Constructor-only UI tests exercise action eligibility without actual OneDrive changes.

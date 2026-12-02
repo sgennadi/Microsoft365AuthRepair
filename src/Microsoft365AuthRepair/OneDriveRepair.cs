@@ -8,7 +8,7 @@ namespace Microsoft365AuthRepair;
 internal enum OneDriveAction { Restart, Reset, RefreshSignIn }
 internal sealed record OneDriveSnapshot(string Installation, string Version, string Running,
     string SyncBlocked, string PersonalBlocked, string AllowedTenants, string BlockedTenants,
-    string PreSignInNetwork, string PreSignInConfig, string Broker, string Cloud, string Network);
+    string PreSignInNetwork, string AutoSignIn, string PreSignInConfig, string Broker, string Cloud, string Network);
 
 internal static class OneDriveRepairService
 {
@@ -55,8 +55,12 @@ internal static class OneDriveRepairService
 
     private static string LocalRoot()
     {
-        var profile = Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-        var local = Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!Path.IsPathFullyQualified(profile) || !Path.IsPathFullyQualified(local))
+            throw new IOException("Profile folder unavailable.");
+        profile = Path.GetFullPath(profile);
+        local = Path.GetFullPath(local);
         if (!local.StartsWith(Path.TrimEndingDirectorySeparator(profile) + "\\", StringComparison.OrdinalIgnoreCase) ||
             !SafePath(profile, true) || !SafePath(local, true))
             throw new IOException("Current-user local profile path not verified.");
@@ -86,13 +90,18 @@ internal static class OneDriveRepairService
 
     private static string? SelectExecutable(string[] candidates, string[] active)
     {
-        if (active.Length == 0) return candidates.FirstOrDefault();
+        if (active.Length == 0)
+        {
+            if (candidates.Length > 1)
+                throw new IOException("Multiple OneDrive installations; start the intended client from Start, then Check again.");
+            return candidates.FirstOrDefault();
+        }
         if (active.Length != 1 || !candidates.Contains(active[0], StringComparer.OrdinalIgnoreCase))
             throw new IOException("Running OneDrive installation is ambiguous or not at a supported path.");
         return candidates.First(x => x.Equals(active[0], StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string Policy(RegistryHive hive, string key, string name)
+    private static string Policy(RegistryHive hive, string key, string name, bool bitmask = false)
     {
         try
         {
@@ -100,10 +109,28 @@ internal static class OneDriveRepairService
             using var k = root.OpenSubKey(key, writable: false);
             var v = k?.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
             return v is null ? "NOT_CONFIGURED" : v is int i && k!.GetValueKind(name) == RegistryValueKind.DWord
-                ? i switch { 0 => "0", 1 => "1", _ => "UNKNOWN" } : "UNKNOWN";
+                ? PolicyValue(i, bitmask) : "UNKNOWN";
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return "UNKNOWN"; }
     }
+
+    internal static string PolicyValue(int value, bool bitmask = false) => value switch
+    {
+        0 => "0", 1 => "1", 2 when bitmask => "2", 3 when bitmask => "3", _ => "UNKNOWN"
+    };
+
+    internal static string AutoSignInLabel(string value) => value switch
+    {
+        "0" => "NOT_BLOCKED",
+        "1" => "ENTRA_AUTO_SIGNIN_BLOCKED",
+        "2" => "MSA_AUTO_SIGNIN_BLOCKED",
+        "3" => "BOTH_AUTO_SIGNIN_BLOCKED",
+        "NOT_CONFIGURED" => value,
+        _ => "UNKNOWN"
+    };
+
+    internal static string NetworkState(string outcome) =>
+        MicrosoftNetworkProbe.IsKnownOutcome(outcome) ? outcome : "UNKNOWN";
 
     private static string TenantList(string name)
     {
@@ -143,13 +170,13 @@ internal static class OneDriveRepairService
         var personal = Policy(RegistryHive.CurrentUser, Policies, "DisablePersonalSync");
         var allow = TenantList("AllowTenantList");
         var block = TenantList("BlockTenantList");
-        var preNetwork = Policy(RegistryHive.LocalMachine, @"SOFTWARE\Microsoft\OneDrive", "PreventNetworkTrafficPreUserSignIn");
+        var preNetwork = Policy(RegistryHive.LocalMachine, Policies, "PreventNetworkTrafficPreUserSignIn");
+        var autoSignIn = AutoSignInLabel(Policy(RegistryHive.LocalMachine, Policies, "DisableAutoConfig", bitmask: true));
         var net = await transport.ConfigureAwait(false);
         return new(exe is null ? "NOT_DETECTED" : candidates.Length > 1 ? "MULTIPLE_SUPPORTED_PATHS" : "DETECTED",
             version, active.Length == 0 ? "STOPPED" : "RUNNING", sync, personal, allow, block,
-            preNetwork, config, PackageState(await broker.ConfigureAwait(false)),
-            PackageState(await cloud.ConfigureAwait(false)), net.Reachable switch
-            { true => "REACHABLE", false => "UNREACHABLE", _ => "UNKNOWN" });
+            preNetwork, autoSignIn, config, PackageState(await broker.ConfigureAwait(false)),
+            PackageState(await cloud.ConfigureAwait(false)), NetworkState(net.Outcome));
     }
 
     internal static bool CanAct(string syncBlocked, bool installed) =>
@@ -206,7 +233,9 @@ internal static class OneDriveRepairService
     internal static string Execute(OneDriveAction action)
     {
         _ = Argument(action); // Reject invalid modes before any mutation.
+        RequireContext();
         using var log = new RepairLog(true, null);
+        bool backedUp = false;
         try
         {
             var exe = RequireExecutable();
@@ -232,6 +261,7 @@ internal static class OneDriveRepairService
                 if (!SafePath(path, false)) return "CONFIG_ABSENT";
                 var backup = BackupName(path, Guid.NewGuid());
                 File.Move(path, backup, overwrite: false);
+                backedUp = true;
                 log.Ok("OneDrive pre-sign-in JSON renamed to adjacent .authrepair-*.bak; no credentials or shared Office caches touched.");
             }
             Launch(exe, Argument(action));
@@ -244,8 +274,14 @@ internal static class OneDriveRepairService
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             log.Error("OneDrive request not verified: " + RepairLog.ExceptionDetail(ex));
-            return "NOT_VERIFIED";
+            return backedUp ? "CONFIG_BACKED_UP_START_UNVERIFIED" : "NOT_VERIFIED";
         }
+    }
+
+    private static bool RejectsAmbiguousInstall()
+    {
+        try { _ = SelectExecutable(["A", "B"], []); return false; }
+        catch (IOException) { return true; }
     }
 
     internal static bool SelfTest()
@@ -253,6 +289,16 @@ internal static class OneDriveRepairService
         var id = Guid.Parse("00000000-0000-0000-0000-000000000001");
         return ContextAllowed(false, "CURRENT_USER") && !ContextAllowed(true, "CURRENT_USER") &&
             !ContextAllowed(false, "WRONG_USER") && !ContextAllowed(false, "UNVERIFIED") &&
+            PolicyValue(2) == "UNKNOWN" && PolicyValue(2, true) == "2" &&
+            PolicyValue(3, true) == "3" && PolicyValue(4, true) == "UNKNOWN" &&
+            AutoSignInLabel("1") == "ENTRA_AUTO_SIGNIN_BLOCKED" &&
+            AutoSignInLabel("2") == "MSA_AUTO_SIGNIN_BLOCKED" &&
+            AutoSignInLabel("3") == "BOTH_AUTO_SIGNIN_BLOCKED" &&
+            AutoSignInLabel("UNKNOWN") == "UNKNOWN" &&
+            NetworkState("HTTPS_RESPONSE") == "HTTPS_RESPONSE" &&
+            NetworkState("PROXY_AUTH_REQUIRED") == "PROXY_AUTH_REQUIRED" &&
+            NetworkState("untrusted input") == "UNKNOWN" &&
+            RejectsAmbiguousInstall() &&
             CanAct("0", true) && CanAct("NOT_CONFIGURED", true) &&
             !CanAct("1", true) && !CanAct("UNKNOWN", true) && !CanAct("0", false) &&
             Argument(OneDriveAction.Reset) == "/reset" && Argument(OneDriveAction.Restart) == "" &&
@@ -322,14 +368,14 @@ internal sealed class OneDriveRepairForm : Form
         UiIcons.TrackDpi(this);
         RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
         RightToLeftLayout = UiStrings.Language == "he";
-        check.Click += async (_, _) => await Capture();
+        check.Click += async (_, _) => await RefreshDiagnosticsAsync();
         restart.Click += async (_, _) => await Run(OneDriveAction.Restart);
         reset.Click += async (_, _) => await Run(OneDriveAction.Reset);
         refresh.Click += async (_, _) => await Run(OneDriveAction.RefreshSignIn);
         close.Click += (_, _) => Close();
         CancelButton = close;
         FormClosing += (_, e) => { if (busy) e.Cancel = true; };
-        Shown += async (_, _) => await Capture();
+        Shown += async (_, _) => await RefreshDiagnosticsAsync();
         SetBusy(false);
     }
 
@@ -344,7 +390,7 @@ internal sealed class OneDriveRepairForm : Form
         refresh.Enabled = allowed && snapshot?.PreSignInConfig == "PRESENT";
     }
 
-    private async Task Capture()
+    private async Task RefreshDiagnosticsAsync()
     {
         if (busy) return;
         SetBusy(true);
@@ -359,9 +405,14 @@ internal sealed class OneDriveRepairForm : Form
                 "DisableFileSyncNGSC: " + s.SyncBlocked, "DisablePersonalSync: " + s.PersonalBlocked,
                 "AllowTenantList: " + s.AllowedTenants, "BlockTenantList: " + s.BlockedTenants,
                 "PreventNetworkTrafficPreUserSignIn: " + s.PreSignInNetwork,
+                "DisableAutoConfig: " + s.AutoSignIn,
                 "PreSignInSettingsConfig.json: " + s.PreSignInConfig,
                 "AAD BrokerPlugin: " + s.Broker, "CloudExperienceHost: " + s.Cloud,
                 "Microsoft login HTTPS: " + s.Network, "",
+                T("DisableAutoConfig concerns automatic sign-in, not all manual sign-ins. Personal/tenant restrictions may be intentional; consult IT.",
+                  "DisableAutoConfig ограничивает автоматический, но не весь ручной вход. Ограничения организаций могут быть намеренными; согласуйте с IT.",
+                  "DisableAutoConfig מגביל כניסה אוטומטית ולא כל כניסה ידנית. פנה ל-IT."),
+                "",
                 T("Loading / sign-in hangs: first check the same account in OneDrive web. Restart, then consider Reset or Refresh sign-in if needed.",
                   "Зависание Loading: сначала проверьте тот же аккаунт в OneDrive Web. Затем Restart; при необходимости Reset или обновление данных входа.",
                   "טעינה נתקעת: בדוק את אותו חשבון ב-OneDrive Web. הפעל מחדש ובמידת הצורך אפס או רענן נתוני כניסה."),
@@ -384,6 +435,26 @@ internal sealed class OneDriveRepairForm : Form
             status.Text = "NOT_VERIFIED (" + ex.GetType().Name + ")";
         }
         finally { SetBusy(false); }
+    }
+
+    internal static bool SelfTest()
+    {
+        using var form = new OneDriveRepairForm();
+        if (!form.check.Enabled || form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled)
+            return false;
+        form.snapshot = new("DETECTED", "1.0.0.0", "STOPPED", "0", "0",
+            "NOT_CONFIGURED", "NOT_CONFIGURED", "0", "NOT_BLOCKED", "PRESENT", "OK", "OK", "HTTPS_RESPONSE");
+        form.SetBusy(false);
+        if (!form.restart.Enabled || !form.reset.Enabled || !form.refresh.Enabled) return false;
+        form.snapshot = form.snapshot with { SyncBlocked = "1" };
+        form.SetBusy(false);
+        if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled) return false;
+        form.snapshot = form.snapshot with { SyncBlocked = "0", PreSignInConfig = "MISSING" };
+        form.SetBusy(false);
+        if (!form.restart.Enabled || !form.reset.Enabled || form.refresh.Enabled) return false;
+        form.SetBusy(true);
+        return !form.check.Enabled && !form.restart.Enabled && !form.reset.Enabled &&
+            !form.refresh.Enabled && !form.close.Enabled;
     }
 
     private async Task Run(OneDriveAction action)
@@ -413,6 +484,9 @@ internal sealed class OneDriveRepairForm : Form
                     "Reset запущен. После завершения откройте OneDrive через Start и проверьте вход.",
                     "האיפוס התבקש. בסיום הפעל OneDrive מתפריט התחל ובדוק כניסה."),
                 "CONFIG_BACKED_UP_START_REQUESTED" => T("JSON backed up; start requested. Test sign-in.", "JSON сохранён; запуск запрошен. Проверьте вход.", "JSON גובה; בדוק כניסה."),
+                "CONFIG_BACKED_UP_START_UNVERIFIED" => T("JSON backup created, but start not verified. Open OneDrive from Start; review the local log.",
+                    "Резервная копия JSON создана, но запуск не подтверждён. Откройте OneDrive через Start; проверьте журнал.",
+                    "גיבוי JSON נוצר אך ההפעלה לא אומתה. הפעל OneDrive ובדוק יומן."),
                 "START_REQUESTED" => T("Start requested. Test sign-in and sync.", "Запуск запрошен. Проверьте вход и синхронизацию.", "הפעלה התבקשה; בדוק כניסה וסנכרון."),
                 "CONFIG_ABSENT" => T("Configuration absent; nothing to rename.", "JSON отсутствует; переименовывать нечего.", "הקובץ חסר; אין מה לשנות."),
                 _ => T("Not verified. Review local repair logs; quit OneDrive manually if still running.",

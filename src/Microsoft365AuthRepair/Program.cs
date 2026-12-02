@@ -124,6 +124,7 @@ internal static class Program
                     ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("OneDrive fixed paths, policy and action guards", OneDriveRepairService.SelfTest),
+                    ("OneDrive UI action eligibility without mutation", OneDriveRepairForm.SelfTest),
                     ("Enterprise registry evidence, wrong-user exclusion and classification", EnterprisePolicyProbe.SelfTest),
                     ("Enterprise CLI argument, status and privacy schema", EnterpriseCli.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),
