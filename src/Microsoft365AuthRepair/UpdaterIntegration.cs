@@ -286,10 +286,9 @@ internal sealed class UpdateCenter : Form
         FormClosing += (_, _) => active?.Cancel();
         Shown += async (_, _) =>
         {
-            // UAC was confirmed by a user already clicking Update in a
-            // protected installation. Continue without a second Update click.
+            // Privileged replacement is disabled; elevated UI may check releases only.
             await CheckAsync();
-            if (autoUpdate && release is not null && !busy)
+            if (autoUpdate && release is not null && !busy && UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated()))
                 await UpdateAsync();
         };
     }
@@ -311,7 +310,8 @@ internal sealed class UpdateCenter : Form
         refresh.Enabled = channel.Enabled = !value;
         cancel.Enabled = value;
         cancel.Visible = value;
-        download.Enabled = !value && release is not null && staged is null;
+        download.Enabled = !value && release is not null && staged is null &&
+            UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated());
         page.Enabled = !value && release is not null;
         folder.Enabled = !value && staged is not null;
     }
@@ -348,6 +348,11 @@ internal sealed class UpdateCenter : Form
                 bytesText.Text = UpdateUiText.T("Update will verify, install and restart (same-user writable installs).",
                     "Update проверит файл, установит и перезапустит программу (без UAC).",
                     "העדכון ייבדק ויותקן ללא העלאת הרשאות.");
+                if (!UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated()))
+                    bytesText.Text = UpdateUiText.T(
+                        "Automatic elevated installation is disabled. Open the release page for manual deployment.",
+                        "Автоматическая установка с повышенными правами отключена. Откройте страницу релиза для ручной установки.",
+                        "התקנה אוטומטית בהרשאות מנהל מושבתת. פתח את דף הגרסה להתקנה ידנית.");
             }
         }
         catch (OperationCanceledException) { status.Text = UpdateUiText.T("Cancelled.", "Отменено.", "בוטל."); }
@@ -368,7 +373,7 @@ internal sealed class UpdateCenter : Form
 
     private async Task UpdateAsync()
     {
-        if (busy || release is null) return;
+        if (busy || release is null || !UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated())) return;
         var chosen = release;
         Busy(true);
         progress.Style = ProgressBarStyle.Continuous;
@@ -400,25 +405,8 @@ internal sealed class UpdateCenter : Form
             progress.Value = 100;
             bytesText.Text = "100% - SHA-256 and architecture verified";
             status.Text = UpdateUiText.T("Installing verified update...", "Установка проверенного обновления...", "מתקין עדכון מאומת...");
-            // A same-user helper runs outside the application, after it exits.
-            // The helper calls PortableExeTransaction for atomic replacement,
-            // health probe and rollback. Never silently elevate.
-            try
-            {
-                UpdateHandoff.Queue(staged);
-            }
-            catch (UnauthorizedAccessException) when (!Identity.IsElevated())
-            {
-                // The verified archive is still present. A non-elevated
-                // instance in Program Files cannot replace its own EXE.
-                // Ask UAC and continue update from the trusted installed EXE.
-                if (!UpdateHandoff.TryRestartElevated(
-                        includePreview: channel.SelectedIndex == 1, out var explanation))
-                    throw new UnauthorizedAccessException(explanation);
-                status.Text = explanation;
-                Application.Exit();
-                return;
-            }
+            // No UAC handoff from a user-writable portable update path.
+            UpdateHandoff.Queue(staged);
             status.Text = UpdateUiText.T("Restarting to complete update...", "Перезапуск для завершения обновления...", "מפעיל מחדש לסיום העדכון...");
             Application.Exit();
         }
@@ -428,10 +416,19 @@ internal sealed class UpdateCenter : Form
             progress.Value = 0;
             bytesText.Text = string.Empty;
         }
+        catch (UnauthorizedAccessException)
+        {
+            status.Text = UpdateUiText.T(
+                "Automatic installation requires a writable folder without elevation. Use the release page for manual deployment.",
+                "Для автоматической установки нужна доступная папка без повышения прав. Используйте страницу релиза для ручной установки.",
+                "להתקנה אוטומטית נדרשת תיקייה ניתנת לכתיבה ללא הרשאות מנהל. פתח את דף הגרסה להתקנה ידנית.");
+            progress.Value = 0;
+            bytesText.Text = string.Empty;
+        }
         catch (Exception ex)
         {
             status.Text = UpdateUiText.T(
-                "Update not installed: " + ex.Message + " Verified ZIP remains available under Open folder.",
+                "Update not installed: " + ex.Message + " Use the release page or Open folder if a verified package exists.",
                 "Обновление не установлено: " + ex.Message + " Проверенный ZIP доступен через «Открыть папку».",
                 "העדכון לא הותקן: " + ex.GetType().Name + ". הקובץ המאומת זמין בתיקייה.");
             progress.Value = 0;

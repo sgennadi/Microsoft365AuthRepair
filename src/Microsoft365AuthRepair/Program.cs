@@ -224,19 +224,12 @@ internal static class Program
                 && !(hasResetReview && allOptions.Contains("--powershell-tasks", StringComparer.Ordinal));
             bool usePsTask = adminAll && allOptions.Contains("--powershell-tasks", StringComparer.Ordinal);
             bool onlySchedule = adminAll && allOptions.Contains("--schedule-only", StringComparer.Ordinal);
-            bool privilegedUpdate = args.Length == 1 && args[0] is
-                ("--update-elevated-stable" or "--update-elevated-preview");
-            if (args.Length > 0 && !adminAll && !privilegedUpdate) return 2;
-            if (privilegedUpdate && !Identity.IsElevated()) return 2;
+            if (args.Length > 0 && !adminAll) return 2;
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             UpdateHandoff.CleanupOldHelpers();
-            if (privilegedUpdate)
-                Application.Run(new UpdateCenter(autoUpdate: true,
-                    includePreviews: args[0] == "--update-elevated-preview"));
-            else
-                Application.Run(new MainForm(
+            Application.Run(new MainForm(
                     preferAllUsers: adminAll && Identity.IsElevated(),
                     usePowerShellTasks: usePsTask,
                     scheduleOnlyAtLogon: onlySchedule,
