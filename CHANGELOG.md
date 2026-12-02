@@ -1,3 +1,14 @@
+## 1.0.11 — Development candidate
+
+1. Persist update intent before replacement and retain recovery evidence on interruption.
+2. Compare old/new executable hashes without treating a matching hash as completed installation.
+3. Preserve unresolved rollback artifacts and block further automatic installation.
+4. Explain recovery and failure holds in Update Center before downloading.
+5. Exercise the shared replacement and rollback transaction with isolated fixtures.
+6. Pin Node.js 24-compatible build actions by commit SHA.
+
+[Release notes](docs/releases/v1.0.11.md) · [Pilot checklist](docs/PILOT-1.0.11.md)
+
 ## 1.0.10 — Stable (2026-12-02)
 
 1. OneDrive diagnostic continuity: ambiguous/unverified installations block mutations but do not prevent separate account and network checks.
