@@ -745,6 +745,7 @@ internal sealed class OneDriveRepairForm : Form
     private string guardState = "UNVERIFIED";
     private bool resetUncertain => guardState == "PENDING";
     private bool setupUncertain => guardState == "SETUP_PENDING";
+    private Guid? pendingSetupId;
     private bool GuardReady => guardState == "READY";
     private readonly Button check = UiTheme.CreateActionButton(T("Check", "Проверить", "בדוק"), primary: true);
     private readonly Button restart = UiTheme.CreateActionButton(T("Restart", "Перезапустить", "הפעל מחדש"));
@@ -863,6 +864,8 @@ internal sealed class OneDriveRepairForm : Form
         {
             if (busy || (!resetUncertain && !setupUncertain)) return;
             bool setup = setupUncertain;
+            Guid? expectedSetup = pendingSetupId;
+            if (setup && expectedSetup is null) return;
             string question = setup
                 ? T("Confirm that OneDrive Setup and any delegated installation/update have finished. Continue to Check?",
                     "Подтвердите, что установка OneDrive и все запущенные ею обновления завершены. Продолжить проверку?",
@@ -876,7 +879,7 @@ internal sealed class OneDriveRepairForm : Form
             try
             {
                 bool cleared = await Task.Run(() => setup
-                    ? OneDriveRepairService.AcknowledgeSetup() : OneDriveRepairService.AcknowledgeReset());
+                    ? OneDriveRepairService.AcknowledgeSetup(expectedSetup) : OneDriveRepairService.AcknowledgeReset());
                 await CaptureCoreAsync();
                 if (!cleared)
                 {
@@ -1054,7 +1057,7 @@ internal sealed class OneDriveRepairForm : Form
         verifyInstaller.Enabled = !value;
         copy.Enabled = !value && output.TextLength > 0;
         acknowledge.Visible = resetUncertain || setupUncertain;
-        acknowledge.Enabled = !value && (resetUncertain || setupUncertain);
+        acknowledge.Enabled = !value && (resetUncertain || (setupUncertain && pendingSetupId is not null));
         acknowledge.Text = setupUncertain ? T("Setup finished", "Установка завершена", "ההתקנה הסתיימה")
             : T("Reset finished", "Сброс завершён", "האיפוס הסתיים");
         repairInstallation.Visible = GuardReady && OneDriveRepairService.CanRepairInstallation(snapshot, recovery, WebReportedWorks);
@@ -1122,11 +1125,13 @@ internal sealed class OneDriveRepairForm : Form
     {
         snapshot = null;
         recovery = OneDriveRecoveryRead.Unknown;
+        pendingSetupId = null;
         guardState = await Task.Run(OneDriveRepairService.GuardState);
         try
         {
             var s = await Task.Run(OneDriveRepairService.CaptureAsync);
             guardState = await Task.Run(OneDriveRepairService.GuardState);
+            if (setupUncertain) pendingSetupId = await Task.Run(OneDriveRepairService.PendingSetupId);
             snapshot = s;
             recovery = await Task.Run(OneDriveRecoveryHistory.Read);
             summary.Text = RecoveryRecommendation(s);
@@ -1233,7 +1238,10 @@ internal sealed class OneDriveRepairForm : Form
         if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || !form.acknowledge.Enabled) return false;
         form.guardState = "SETUP_PENDING";
         form.SetBusy(false);
-        if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || !form.acknowledge.Enabled || form.repairInstallation.Enabled) return false;
+        if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || form.acknowledge.Enabled || form.repairInstallation.Enabled) return false;
+        form.pendingSetupId = Guid.NewGuid();
+        form.SetBusy(false);
+        if (!form.acknowledge.Enabled) return false;
         using var webFailed = new OneDriveRepairForm(SignInScenarioEvidence.Empty with
             { OneDrive = OneDriveSymptom.Loading, OneDriveWeb = SignInTrial.Fails });
         webFailed.snapshot = form.snapshot with { Account = WamAccountEvidence.Unknown, PreSignInConfig = "PRESENT" };
