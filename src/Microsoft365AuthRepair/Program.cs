@@ -16,6 +16,8 @@ internal static class Program
                 return Scheduling.Worker(args[1], args[2], args[3], args[4]);
             if (args.Length == 2 && args[0] == "--update-helper")
                 return UpdateHandoff.RunHelper(args[1]);
+            if (args.Length == 1 && args[0] == "--update-workspace-self-test")
+                return ProtectedUpdateWorkspace.RunIntegrationTest();
             // Internal only. Fixed, read-only stages for bounded native
             // Windows WMI/TPM providers; no identity or account changes.
             if (args.Length == 6 && args[0] == "--native-task-register")

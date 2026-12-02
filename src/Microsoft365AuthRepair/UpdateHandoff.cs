@@ -405,42 +405,65 @@ internal static class UpdateHandoff
     private static void SaveResult(string code, string version,
         string installedPath = "", string installedHash = "", string backupHash = "")
     {
+        if (!AllowsAutomaticInstall(Identity.IsElevated())) return;
         try
         {
             Directory.CreateDirectory(Root);
+            RejectLinkedAncestors(Root);
             var receipt = JsonSerializer.Serialize(new Receipt
             {
                 Code = code, Version = version,
                 InstalledPath = installedPath,
                 InstalledSha256 = installedHash, BackupSha256 = backupHash
             });
-            File.WriteAllText(Path.Combine(Root, ResultFile), receipt, Encoding.UTF8);
+            var destination = Path.Combine(Root, ResultFile);
+            if (File.Exists(destination)) RejectLinkedAncestors(destination);
+            var temporary = Path.Combine(Root, Guid.NewGuid().ToString("N") + ".receipt.tmp");
+            try
+            {
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(stream, Encoding.UTF8))
+                    writer.Write(receipt);
+                File.Move(temporary, destination, overwrite: true);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or InvalidDataException or System.Security.SecurityException or ArgumentException) { }
     }
 
     private static Receipt? ReadReceipt()
     {
+        if (!AllowsAutomaticInstall(Identity.IsElevated())) return null;
         try
         {
             var file = Path.Combine(Root, ResultFile);
-            if (!File.Exists(file) || new FileInfo(file).Length > 4096)
-                return null;
+            if (!File.Exists(file)) return null;
+            RejectLinkedAncestors(file);
+            if (new FileInfo(file).Length > 4096) return null;
             var receipt = JsonSerializer.Deserialize<Receipt>(File.ReadAllText(file));
             return receipt is { Version.Length: <= 70, Code.Length: <= 70 } &&
                 (receipt.Code != "INSTALL_OK" || RegexVersion(receipt.Version))
                 ? receipt : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-            or JsonException or System.Security.SecurityException)
+            or JsonException or InvalidDataException or System.Security.SecurityException
+            or ArgumentException)
         { return null; }
     }
 
     private static void DeleteReceipt()
     {
-        try { File.Delete(Path.Combine(Root, ResultFile)); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        if (!AllowsAutomaticInstall(Identity.IsElevated())) return;
+        try
+        {
+            var file = Path.Combine(Root, ResultFile);
+            if (!File.Exists(file)) return;
+            RejectLinkedAncestors(file);
+            File.Delete(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or InvalidDataException or System.Security.SecurityException or ArgumentException) { }
     }
 
     // INSTALL_OK is written only after the transaction checked the installed
@@ -526,7 +549,7 @@ internal static class UpdateHandoff
             DeleteReceipt();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-            or System.Security.SecurityException or ArgumentException or
+            or InvalidDataException or System.Security.SecurityException or ArgumentException or
             System.ComponentModel.Win32Exception)
         {
             // Safe retry on a later normal startup; the rollback file is
@@ -553,8 +576,8 @@ internal static class UpdateHandoff
                 catch (UnauthorizedAccessException) { }
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or InvalidDataException or System.Security.SecurityException or ArgumentException) { }
     }
 
     internal static bool SelfTest()

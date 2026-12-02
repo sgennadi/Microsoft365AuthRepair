@@ -375,6 +375,27 @@ jobs:
             Write-Host ('Enterprise CLI machine protocol: PASS (exit ' + $p.ExitCode + ')')
           }
           finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+      - name: Verify protected updater workspace (ACL-only, no install)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP ("update-workspace-" + [guid]::NewGuid().ToString("N") + ".txt")
+          try {
+            $p = Start-Process -FilePath $exe -ArgumentList '--update-workspace-self-test' -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(30000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Protected workspace check exceeded deadline.'
+            }
+            $result = (Get-Content -LiteralPath $out -Raw).Trim()
+            if ($p.ExitCode -ne 0 -or $result -notin @('UPDATE_WORKSPACE|PASS','UPDATE_WORKSPACE|SKIP_NOT_ELEVATED')) {
+              throw 'Protected workspace ACL check failed.'
+            }
+            if ($result -eq 'UPDATE_WORKSPACE|SKIP_NOT_ELEVATED') {
+              Write-Warning 'Pure ACL tests passed, but machine workspace creation requires an elevated pilot.'
+            } else { Write-Host 'Protected workspace creation and ACL validation: PASS.' }
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:

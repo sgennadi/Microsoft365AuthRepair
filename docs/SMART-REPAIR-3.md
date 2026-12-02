@@ -57,6 +57,14 @@ The app handoff now fetches the release metadata again after the parent exits an
 
 Automatic elevated installation and UAC handoff are temporarily disabled: the existing shared module's default staging, state and receipts are user-profile paths, not an independently verified protected machine transaction. Elevated operators may still check and open the release page. Non-elevated updates require a writable local install directory. No elevated helper or automatic backup cleanup runs. Manual admin deployment remains available. This does not eliminate concurrent same-user tampering or establish publisher identity; Authenticode or a separately signed release manifest and an independently reviewed protected staging/ACL design are still needed before restoring privileged automated deployment.
 
+## Phase 7 — Protected machine workspace foundation
+
+Added a separate fixed NTFS workspace under Program Files for a future machine updater, with explicit protected SYSTEM/Administrators-only DACL and trusted ownership at directory creation. Existing directories must already have the expected ACL; never take ownership or reset permissions on an existing directory. Verify all parent directories for reparse points, trusted owners and non-administrator mutation/replacement rights before creating anything. Verify the root and individual state/helpers/receipts subdirectories independently. Strict checks may reject legitimate custom enterprise ACLs; that is intentional fail-closed behavior. No production update path calls the workspace creator yet.
+
+Added a fixed internal CI-only self-test for ACL classification and creation/verification of random empty test directories in Program Files, with nonrecursive cleanup. Non-elevated runners explicitly skip the real filesystem test. Existing user updater receipt I/O now refuses elevated access, rejects linked paths and writes a new receipt atomically; an invalid helper-directory path must not break normal GUI startup.
+
+Machine installation remains disabled until signed publisher evidence and protected staging, transaction, health test and rollback are integrated and exercised end to end. The new workspace alone does not establish trust in an unsigned executable.
+
 ## Remaining agreed scope
 
 Pilot verification across Windows versions. Keep Check / Repair / Advanced layout and local-first data handling. Do not add an automatic destructive operation, upload or security policy bypass.
