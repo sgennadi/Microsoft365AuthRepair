@@ -675,7 +675,7 @@ internal static partial class OneDriveRepairService
         var pending = OneDriveRecoveryEntry.Start(OneDriveAction.Reset, now, WamTokenSample.Unknown);
         var completed = new OneDriveRecoveryRead("PRESENT",
             pending.Complete("RESET_CLIENT_RUNNING", now).WithReport(OneDriveReportedResult.DelayedRecovery, now));
-        return GuardSelfTest() &&
+        return GuardSelfTest() && SetupEligibilitySelfTest() &&
             RecoveryGate(OneDriveRecoveryRead.Missing, OneDriveRecoveryRead.Missing) == "" &&
             RecoveryGate(OneDriveRecoveryRead.Unknown, OneDriveRecoveryRead.Unknown) == "" &&
             RecoveryGate(completed, completed with { }) == "" &&
@@ -741,8 +741,10 @@ internal sealed class OneDriveRepairForm : Form
     private OneDriveRecoveryRead recovery = OneDriveRecoveryRead.Missing;
     private readonly LinkLabel reportRecovery = new() { AutoSize = true, Visible = false };
     private readonly LinkLabel verifyInstaller = new() { AutoSize = true, Margin = new Padding(3, 6, 10, 3) };
+    private readonly LinkLabel repairInstallation = new() { AutoSize = true, Margin = new Padding(3, 6, 10, 3), Visible = false };
     private string guardState = "UNVERIFIED";
     private bool resetUncertain => guardState == "PENDING";
+    private bool setupUncertain => guardState == "SETUP_PENDING";
     private bool GuardReady => guardState == "READY";
     private readonly Button check = UiTheme.CreateActionButton(T("Check", "Проверить", "בדוק"), primary: true);
     private readonly Button restart = UiTheme.CreateActionButton(T("Restart", "Перезапустить", "הפעל מחדש"));
@@ -807,6 +809,10 @@ internal sealed class OneDriveRepairForm : Form
         verifyInstaller.AccessibleName = verifyInstaller.Text;
         links.Controls.Add(verifyInstaller);
         verifyInstaller.LinkClicked += async (_, _) => await VerifyInstallerAsync();
+        repairInstallation.Text = T("Repair installation", "Восстановить установку", "תקן התקנה");
+        repairInstallation.AccessibleName = repairInstallation.Text;
+        links.Controls.Add(repairInstallation);
+        repairInstallation.LinkClicked += async (_, _) => await RepairInstallationAsync();
         root.Controls.Add(links, 0, 5);
         root.Controls.Add(status, 0, 6);
         Controls.Add(ResponsiveLayout.Center(this, root, 1050));
@@ -855,21 +861,28 @@ internal sealed class OneDriveRepairForm : Form
         };
         acknowledge.Click += async (_, _) =>
         {
-            if (busy || !resetUncertain) return;
-            if (MessageBox.Show(this, T("Confirm that OneDrive reset has finished and no reset is still running. Continue to Check?",
-                "Подтверди, что сброс OneDrive завершился и больше не выполняется. Продолжить проверку?",
-                "אשר שהאיפוס הסתיים ואינו פועל עוד. להמשיך לבדיקה?"), Text,
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (busy || (!resetUncertain && !setupUncertain)) return;
+            bool setup = setupUncertain;
+            string question = setup
+                ? T("Confirm that OneDrive Setup and any delegated installation/update have finished. Continue to Check?",
+                    "Подтвердите, что установка OneDrive и все запущенные ею обновления завершены. Продолжить проверку?",
+                    "אשר שמתקין OneDrive וכל עדכון שהפעיל הסתיימו. להמשיך לבדיקה?")
+                : T("Confirm that OneDrive reset has finished and no reset is still running. Continue to Check?",
+                    "Подтвердите, что сброс OneDrive завершился и больше не выполняется. Продолжить проверку?",
+                    "אשר שהאיפוס הסתיים ואינו פועל עוד. להמשיך לבדיקה?");
+            if (MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             SetBusy(true);
             try
             {
-                bool cleared = await Task.Run(OneDriveRepairService.AcknowledgeReset);
+                bool cleared = await Task.Run(() => setup
+                    ? OneDriveRepairService.AcknowledgeSetup() : OneDriveRepairService.AcknowledgeReset());
                 await CaptureCoreAsync();
                 if (!cleared)
                 {
                     guardState = "UNVERIFIED";
-                    status.Text = T("Reset guard not cleared. Check again.",
-                        "Блокировка сброса не снята. Повторите Check.", "נעילת האיפוס לא הוסרה; בדוק שוב.");
+                    status.Text = T("Operation guard not cleared. Check again.",
+                        "Блокировка операции не снята. Повторите Check.", "נעילת הפעולה לא הוסרה; בדוק שוב.");
                 }
             }
             finally { SetBusy(false); }
@@ -925,6 +938,60 @@ internal sealed class OneDriveRepairForm : Form
                       "שמור קבצים שלא סונכרנו ובדוק תיקון קודם. התוצאה מתייחסת לקובץ בזמן הבדיקה בלבד. לאחר התקנה ידנית חזור לבדיקה ובדוק כניסה וסנכרון."),
                     Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
+        }
+        finally { SetBusy(false); }
+    }
+
+    private bool WebReportedWorks => scenario.HasOneDriveScenario && scenario.OneDriveWeb == SignInTrial.Works;
+
+    private async Task RepairInstallationAsync()
+    {
+        if (busy || !GuardReady || !OneDriveRepairService.CanRepairInstallation(snapshot, recovery, WebReportedWorks))
+            return;
+        var expected = recovery;
+        using var picker = new OpenFileDialog
+        {
+            Title = T("Select a freshly downloaded Microsoft OneDrive installer", "Выберите свежий установщик OneDrive от Microsoft", "בחר מתקין OneDrive חדש מ-Microsoft"),
+            Filter = "OneDriveSetup.exe|OneDriveSetup.exe", CheckFileExists = true,
+            CheckPathExists = true, Multiselect = false, RestoreDirectory = true, DereferenceLinks = false
+        };
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        string question = T(
+            "Run the verified Microsoft installer over the current-user installation? No uninstall or cache removal is requested. Save unsynced work first. Microsoft Setup may update files, restart OneDrive or require sign-in; a repair is not guaranteed. Confirm completion after Setup closes.",
+            "Запустить проверенный установщик Microsoft поверх установки текущего пользователя? Удаление клиента или кэша не запрашивается. Сохраните несинхронизированные файлы. Setup может обновить файлы, перезапустить OneDrive или потребовать вход; восстановление не гарантировано. Подтвердите завершение Setup.",
+            "להפעיל את מתקין Microsoft המאומת מעל ההתקנה של המשתמש הנוכחי? לא מתבקשת הסרה או מחיקת מטמון. שמור קבצים שלא סונכרנו. המתקין עשוי לעדכן קבצים, להפעיל מחדש את OneDrive או לדרוש כניסה. התיקון אינו מובטח. אשר סיום התקנה.");
+        if (MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        SetBusy(true);
+        lastOutcome = "";
+        try
+        {
+            status.Text = T("Preparing and verifying OneDrive Setup…", "Подготовка и проверка OneDrive Setup…", "מכין ומאמת מתקין OneDrive…");
+            var result = await Task.Run(() => OneDriveRepairService.RepairInstallationAsync(
+                picker.FileName, expected, WebReportedWorks));
+            beforeAccountReview = result.BeforeTokens;
+            accountReviewStarted = result.StartedUtc;
+            lastOutcome = result.Code;
+            await CaptureCoreAsync();
+            summary.Text = result.Code switch
+            {
+                "SETUP_EXITED" => T("Setup exited with code 0. Installation and sign-in are not yet verified.", "Setup завершился с кодом 0. Установка и вход ещё не подтверждены.", "המתקין הסתיים בקוד 0. ההתקנה והכניסה טרם אומתו."),
+                "SETUP_EXIT_NONZERO" => T("Setup exited with an error. Review the vendor installer before further repair.", "Setup завершился с ошибкой. Проверьте установщик Microsoft перед новым ремонтом.", "המתקין הסתיים בשגיאה. בדוק לפני תיקון נוסף."),
+                "SETUP_TRUST_FAILED" => T("Installer trust not verified; no setup launched.", "Подлинность установщика не подтверждена; Setup не запущен.", "המתקין לא אומת; לא הופעלה התקנה."),
+                "SETUP_PREREQUISITES" or "RECOVERY_CHANGED" or "PREVIOUS_RESULT_REQUIRED" =>
+                    T("Prerequisites changed; no setup launched. Review the updated check.", "Условия изменились; Setup не запущен. Проверьте результаты.", "התנאים השתנו; לא הופעלה התקנה."),
+                _ => T("Setup result unverified. Check whether installation is still running.", "Результат Setup не подтверждён. Проверьте, не продолжается ли установка.", "תוצאת ההתקנה לא אומתה. בדוק אם היא עדיין פועלת.")
+            };
+            status.Text = !GuardReady ? GuardMessage() :
+                snapshot is null ? T("Post-check incomplete.", "Повторная проверка не завершена.", "בדיקה חוזרת לא הושלמה.") :
+                RecoveryRecommendation(snapshot);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            snapshot = null;
+            guardState = "UNVERIFIED";
+            lastOutcome = "SETUP_NOT_VERIFIED";
+            status.Text = T("Setup state not verified. Run Check before any further repair.", "Состояние Setup не подтверждено. Выполните Check перед новым ремонтом.", "מצב ההתקנה לא אומת. בדוק לפני תיקון נוסף.");
         }
         finally { SetBusy(false); }
     }
@@ -986,8 +1053,12 @@ internal sealed class OneDriveRepairForm : Form
         check.Enabled = close.Enabled = !value;
         verifyInstaller.Enabled = !value;
         copy.Enabled = !value && output.TextLength > 0;
-        acknowledge.Visible = resetUncertain;
-        acknowledge.Enabled = !value && resetUncertain;
+        acknowledge.Visible = resetUncertain || setupUncertain;
+        acknowledge.Enabled = !value && (resetUncertain || setupUncertain);
+        acknowledge.Text = setupUncertain ? T("Setup finished", "Установка завершена", "ההתקנה הסתיימה")
+            : T("Reset finished", "Сброс завершён", "האיפוס הסתיים");
+        repairInstallation.Visible = GuardReady && OneDriveRepairService.CanRepairInstallation(snapshot, recovery, WebReportedWorks);
+        repairInstallation.Enabled = !value && repairInstallation.Visible;
         reportRecovery.Visible = recovery.Entry is not null;
         reportRecovery.Enabled = !value && recovery.Entry is not null && guardState is ("READY" or "PENDING");
         bool allowed = !value && GuardReady && !recovery.RequiresResult && snapshot is not null &&
@@ -1114,6 +1185,9 @@ internal sealed class OneDriveRepairForm : Form
     {
         "PENDING" => T("Previous reset requires confirmation before further repair.",
             "Подтвердите завершение предыдущего сброса перед новым ремонтом.", "אשר סיום איפוס קודם לפני תיקון נוסף."),
+        "SETUP_PENDING" => T("Confirm Setup has finished before another repair. Then Check and test actual sign-in and sync.",
+            "Подтвердите завершение Setup перед новым ремонтом. Затем выполните Check и проверьте вход и синхронизацию.",
+            "אשר סיום התקנה לפני תיקון נוסף. לאחר מכן בדוק כניסה וסנכרון."),
         "BUSY" => T("Another instance is repairing OneDrive. Check again after it finishes.",
             "Другой экземпляр восстанавливает OneDrive. Повторите Check после завершения.", "מופע אחר מתקן OneDrive; בדוק לאחר סיום."),
         _ => T("Operation guard not verified. Repair disabled.",
@@ -1157,6 +1231,9 @@ internal sealed class OneDriveRepairForm : Form
         form.guardState = "PENDING";
         form.SetBusy(false);
         if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || !form.acknowledge.Enabled) return false;
+        form.guardState = "SETUP_PENDING";
+        form.SetBusy(false);
+        if (form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled || !form.acknowledge.Enabled || form.repairInstallation.Enabled) return false;
         using var webFailed = new OneDriveRepairForm(SignInScenarioEvidence.Empty with
             { OneDrive = OneDriveSymptom.Loading, OneDriveWeb = SignInTrial.Fails });
         webFailed.snapshot = form.snapshot with { Account = WamAccountEvidence.Unknown, PreSignInConfig = "PRESENT" };
