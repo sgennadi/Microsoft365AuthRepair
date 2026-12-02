@@ -14,6 +14,8 @@ Record exact commit, Windows build, architecture and test outcome. Never publish
 | FSLogix/RDS/redirected profile | Contextual flags; unverified paths prevent cleanup |
 | Outlook web works, desktop fails | App-specific evidence and no repeated blind reset |
 | OneDrive Loading / 0x8004DEC5 | Separate current-user Check, Restart, Reset and JSON backup; no shared Office changes; verify real sign-in and sync; policy block and wrong-user refusal |
+| CloudExperienceHost / 1001 | Fixed package and separate registration; wrong-user/elevated refusal; close Office/Outlook/Teams/OneDrive; verify real sign-in |
+| Known issues / Office channel | Check official links, local build/channel and application-specific guidance; no automatic shared reset or channel/key change |
 | Cleanup-first recovery | On affected disposable profile, verify stage results and actual app sign-in |
 | SYSTEM vs interactive CLI | Machine scope only under SYSTEM; user scope incomplete |
 | 200% DPI and Hebrew RTL | All actions and details accessible |

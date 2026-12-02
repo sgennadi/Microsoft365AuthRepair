@@ -13,7 +13,7 @@ Sources:
 - https://learn.microsoft.com/en-us/sharepoint/use-group-policy
 - https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-system#disableonedrivefilesync
 
-CI tests are non-mutating. Real restart, reset, backup, sign-in and sync must be tested on a pilot Windows profile. CloudExperienceHost native registration and general Microsoft known-issue catalog are separate pending work.
+CI tests are non-mutating. Real restart, reset, backup, sign-in and sync must be tested on a pilot Windows profile. Separate CloudExperienceHost native registration and Microsoft known-issue guidance are available in the sign-in guide; they do not form part of OneDrive Reset.
 
 ## Follow-up hardening
 
