@@ -49,10 +49,52 @@ internal static class UpdateHandoff
         "Microsoft365AuthRepair");
 
     private static string HelperRoot => Path.Combine(Root, HelpersSubfolder);
-    private static string Digest(string file)
+    private static FileStream OpenReadPinned(string path)
     {
-        using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return Convert.ToHexStringLower(SHA256.HashData(fs));
+        RejectLinkedAncestors(path);
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (!Native.IsExpectedLocalFile(file.SafeFileHandle, path))
+                throw new InvalidDataException("Update file path changed.");
+            return file;
+        }
+        catch { file.Dispose(); throw; }
+    }
+
+    private static string Digest(Stream file)
+    {
+        file.Position = 0;
+        var hash = Convert.ToHexStringLower(SHA256.HashData(file));
+        file.Position = 0;
+        return hash;
+    }
+
+    private static string Digest(string path)
+    {
+        using var file = OpenReadPinned(path);
+        return Digest(file);
+    }
+
+    // Stable per-target same-user lease. Never remove the lock file: unlinking
+    // a lock can permit two processes to hold different file objects.
+    private static string TargetLockName(string target) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Full(target).ToUpperInvariant()))) + ".lock";
+
+    private static FileStream AcquireTargetLease(string root, string target)
+    {
+        Directory.CreateDirectory(root);
+        RejectLinkedAncestors(root);
+        string path = Path.Combine(root, TargetLockName(target));
+        if (File.Exists(path)) RejectLinkedAncestors(path);
+        var file = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        try
+        {
+            if (!Native.IsExpectedLocalFile(file.SafeFileHandle, path))
+                throw new InvalidDataException("Update lock path changed.");
+            return file;
+        }
+        catch { file.Dispose(); throw; }
     }
 
     private static bool Sha(string? value) =>
@@ -141,9 +183,18 @@ internal static class UpdateHandoff
         var ticketPath = Path.Combine(helperDir, "update-ticket.json");
         try
         {
-            File.Copy(target, helperPath, overwrite: false);
-            var sourceHash = Digest(target);
-            if (Digest(helperPath) != sourceHash)
+            using var original = OpenReadPinned(target);
+            var sourceHash = Digest(original);
+            using (var copy = new FileStream(helperPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                if (!Native.IsExpectedLocalFile(copy.SafeFileHandle, helperPath))
+                    throw new InvalidDataException("Update helper path changed.");
+                original.CopyTo(copy);
+                copy.Flush(flushToDisk: true);
+            }
+            // Retain the verified helper file handle through process creation.
+            using var pinnedHelper = OpenReadPinned(helperPath);
+            if (Digest(pinnedHelper) != sourceHash)
                 throw new InvalidDataException("Updater helper copy verification failed.");
 
             var ticket = new Ticket
@@ -209,10 +260,17 @@ internal static class UpdateHandoff
             throw new InvalidDataException("Updater ticket is outside the helper directory.");
         RejectLinkedAncestors(ticketPath);
         RejectLinkedAncestors(self);
-        if (new FileInfo(ticketPath).Length is < 1 or > 16384)
-            throw new InvalidDataException("Invalid update ticket length.");
-        var ticket = JsonSerializer.Deserialize<Ticket>(File.ReadAllText(ticketPath))
-            ?? throw new InvalidDataException("Update ticket is missing.");
+        Ticket ticket;
+        using (var ticketFile = OpenReadPinned(ticketPath))
+        {
+            if (ticketFile.Length is < 1 or > 16384)
+                throw new InvalidDataException("Invalid update ticket length.");
+            ticket = JsonSerializer.Deserialize<Ticket>(ticketFile, new JsonSerializerOptions
+            {
+                MaxDepth = 4,
+                UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+            }) ?? throw new InvalidDataException("Update ticket is missing.");
+        }
         if (ticket.ParentPid <= 0 || ticket.InstalledVersion != Repair.Version ||
             !Sha(ticket.OriginalSha256) || !Sha(ticket.ArchiveSha256) ||
             !Sha(ticket.ExtractedSha256) || !RegexVersion(ticket.Version) ||
@@ -228,11 +286,21 @@ internal static class UpdateHandoff
             target.StartsWith(@"\\", StringComparison.Ordinal))
             throw new InvalidDataException("Invalid installed EXE target.");
         RejectLinkedAncestors(target);
+        using var lease = AcquireTargetLease(Path.Combine(Root, "UpdaterLocks"), target);
 
         // Parent has to exit normally; do not kill user processes.
         try
         {
+            if (ticket.ParentPid == Environment.ProcessId)
+                throw new InvalidDataException("Update helper cannot wait for itself.");
             using var parent = Process.GetProcessById(ticket.ParentPid);
+            if (!parent.HasExited)
+            {
+                if (parent.SessionId != Identity.SessionId() ||
+                    !string.Equals(Native.ExplorerOwnerSid(parent.Id), Identity.CurrentSid(), StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(parent.MainModule?.FileName, target, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Update parent identity or executable path differs.");
+            }
             if (!parent.WaitForExit(60000))
                 throw new TimeoutException("The application did not exit for the update.");
         }
@@ -277,8 +345,8 @@ internal static class UpdateHandoff
         // Keep both files open without write/delete sharing until the core
         // transaction finishes. Match the EXE bytes to the verified ZIP entry,
         // not merely to another locally supplied digest in the ticket.
-        using var archive = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        using var extracted = new FileStream(extractedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var archive = OpenReadPinned(archivePath);
+        using var extracted = OpenReadPinned(extractedPath);
         if (archive.Length != release.SizeBytes ||
             !string.Equals(Convert.ToHexStringLower(SHA256.HashData(archive)),
                 release.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -296,8 +364,8 @@ internal static class UpdateHandoff
             options, staged, Path.GetDirectoryName(target)!, ExeName,
             explicitlyApproved: true, async (exe, ct) =>
             {
-                RejectLinkedAncestors(exe);
-                return Digest(exe).Equals(ticket.ExtractedSha256, StringComparison.OrdinalIgnoreCase) &&
+                using var pinned = OpenReadPinned(exe);
+                return Digest(pinned).Equals(ticket.ExtractedSha256, StringComparison.OrdinalIgnoreCase) &&
                     await HealthProbe(exe, ct);
             }, deadline.Token);
 
@@ -309,14 +377,17 @@ internal static class UpdateHandoff
             return 3;
         try
         {
-            RejectLinkedAncestors(target);
+            using var pinned = OpenReadPinned(target);
             var expected = result.Success ? ticket.ExtractedSha256 : ticket.OriginalSha256;
-            if (!Digest(target).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            if (!Digest(pinned).Equals(expected, StringComparison.OrdinalIgnoreCase))
             {
                 SaveResult("RESTART_INTEGRITY_FAILED", ticket.Version);
                 return 3;
             }
-            Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
+            using var restarted = Process.Start(new ProcessStartInfo(target)
+            {
+                UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(target)!
+            });
         }
         catch { /* The user can launch the executable from its original location. */ }
         return result.Success ? 0 : 4;
@@ -580,9 +651,32 @@ internal static class UpdateHandoff
             or InvalidDataException or System.Security.SecurityException or ArgumentException) { }
     }
 
+    private static bool TargetLeaseSelfTest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "m365-update-lease-test-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(root, ExeName);
+        try
+        {
+            if (TargetLockName(target) != TargetLockName(target.ToUpperInvariant()) ||
+                TargetLockName(target) == TargetLockName(Path.Combine(root, "other", ExeName))) return false;
+            using (var first = AcquireTargetLease(root, target))
+            {
+                try { using var second = AcquireTargetLease(root, target); return false; }
+                catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) { }
+            }
+            using (var next = AcquireTargetLease(root, target)) { }
+            return true;
+        }
+        finally
+        {
+            File.Delete(Path.Combine(root, TargetLockName(target)));
+            if (Directory.Exists(root)) Directory.Delete(root, false);
+        }
+    }
+
     internal static bool SelfTest()
     {
-        return AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
+        return TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
             RegexVersion("1.0.2-preview.3")
             && RegexVersion("1.2.3")
             && !RegexVersion("0.0.3 && whoami")
