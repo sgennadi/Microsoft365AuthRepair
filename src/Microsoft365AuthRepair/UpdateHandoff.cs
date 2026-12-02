@@ -101,6 +101,33 @@ internal static class UpdateHandoff
         catch { file.Dispose(); throw; }
     }
 
+    // File.Exists hides access errors. Recovery artifacts must be treated as
+    // unknown (and block replacement) rather than absent on such failures.
+    private static bool ArtifactPresent(string path)
+    {
+        try { _ = File.GetAttributes(path); return true; }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+    }
+
+    private static bool RequiresRecoveryReview(string code) =>
+        code is "INSTALL_PENDING" or "ROLLBACK_REQUIRES_ATTENTION" or "RESTART_INTEGRITY_FAILED";
+
+    private static bool RecoveryBlocksInstall(bool hasReceipt, string? validCode, bool hasBackup) =>
+        hasBackup || hasReceipt && (validCode is null || validCode == "INSTALL_OK" ||
+            RequiresRecoveryReview(validCode));
+
+    // Caller holds the target lease. Never replace a backup that has not
+    // already been reviewed/cleaned by the verified successful-startup path.
+    private static void RequireNoUnresolvedUpdate(string target)
+    {
+        bool hasReceipt = ArtifactPresent(ReceiptPath(target));
+        var receipt = hasReceipt ? ReadReceipt(target) : null;
+        if (RecoveryBlocksInstall(hasReceipt, receipt?.Code, ArtifactPresent(target + ".bak")))
+            throw new InvalidOperationException(
+                "Previous update requires review. Keep the existing backup and recovery record; use manual deployment to a separate folder if needed.");
+    }
+
     private static bool Sha(string? value) =>
         value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
@@ -154,6 +181,8 @@ internal static class UpdateHandoff
 
         var installDir = Path.GetDirectoryName(target)!;
         RejectLinkedAncestors(target);
+        using (var lease = AcquireTargetLease(Path.Combine(Root, "UpdaterLocks"), target))
+            RequireNoUnresolvedUpdate(target);
         var options = UpdaterIntegration.Options(UpdaterIntegration.ChannelFor(package.Release));
         options.Validate();
         if (package.Release.Repository != UpdaterIntegration.Repository ||
@@ -293,6 +322,9 @@ internal static class UpdateHandoff
             throw new InvalidDataException("Invalid installed EXE target.");
         RejectLinkedAncestors(target);
         using var lease = AcquireTargetLease(Path.Combine(Root, "UpdaterLocks"), target);
+        // Do not overwrite a prior recovery record on admission failure.
+        RequireNoUnresolvedUpdate(target);
+        bool transactionStarted = false;
         try
         {
             // Parent has to exit normally; do not kill user processes.
@@ -367,6 +399,13 @@ internal static class UpdateHandoff
                 throw new InvalidDataException("Installed EXE changed before transaction.");
             var staged = new StagedPackage(release, archivePath, release.Sha256,
                 extractedPath, ticket.ExtractedSha256);
+            RequireNoUnresolvedUpdate(target);
+            // Persist the exact intent before the common module can touch the
+            // installation. A terminated helper leaves this record in place.
+            if (!SaveResult(target, "INSTALL_PENDING", ticket.Version,
+                    ticket.ExtractedSha256, ticket.OriginalSha256))
+                return 2;
+            transactionStarted = true;
             var result = await new PortableExeTransaction().ApplyManualAsync(
                 options, staged, Path.GetDirectoryName(target)!, ExeName,
                 explicitlyApproved: true, async (exe, ct) =>
@@ -384,7 +423,7 @@ internal static class UpdateHandoff
             try { pinned = OpenReadPinned(target); }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                SaveResult(target, result.Success ? "RESTART_INTEGRITY_FAILED" :
+                _ = SaveResult(target, result.Success ? "RESTART_INTEGRITY_FAILED" :
                     "ROLLBACK_REQUIRES_ATTENTION", ticket.Version);
                 return 3;
             }
@@ -393,9 +432,9 @@ internal static class UpdateHandoff
                 string code = TransactionOutcome(result.Success, result.Summary, Digest(pinned),
                     ticket.OriginalSha256, ticket.ExtractedSha256);
                 bool installed = code == "INSTALL_OK";
-                SaveResult(target, code, ticket.Version,
+                if (!SaveResult(target, code, ticket.Version,
                     installed ? ticket.ExtractedSha256 : "",
-                    installed ? ticket.OriginalSha256 : "");
+                    installed ? ticket.OriginalSha256 : "")) return 3;
                 if (code is not ("INSTALL_OK" or "INSTALL_FAILED_RESTORED")) return 3;
 
                 // Commit the receipt and release the transaction lease before
@@ -419,7 +458,11 @@ internal static class UpdateHandoff
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            SaveResult(target, "HELPER_FAILED", ticket.Version);
+            // After the intent was persisted, an unexpected exception is
+            // not proof that replacement was never attempted or restored.
+            // Preserve INSTALL_PENDING rather than erase recovery evidence.
+            if (transactionStarted) return 3;
+            _ = SaveResult(target, "HELPER_FAILED", ticket.Version);
             return 2;
         }
     }
@@ -530,18 +573,18 @@ internal static class UpdateHandoff
 
     private static bool ValidReceipt(Receipt? receipt, string target) =>
         receipt is not null && receipt.Version is { Length: <= 70 } &&
-        receipt.Code is ("INSTALL_OK" or "INSTALL_FAILED_RESTORED" or
+        receipt.Code is ("INSTALL_PENDING" or "INSTALL_OK" or "INSTALL_FAILED_RESTORED" or
             "ROLLBACK_REQUIRES_ATTENTION" or "RESTART_INTEGRITY_FAILED" or "HELPER_FAILED") &&
         string.Equals(receipt.InstalledPath, target, StringComparison.OrdinalIgnoreCase) &&
         RegexVersion(receipt.Version) &&
-        (receipt.Code != "INSTALL_OK" ||
+        (receipt.Code is not ("INSTALL_PENDING" or "INSTALL_OK") ||
             Sha(receipt.InstalledSha256) && Sha(receipt.BackupSha256));
 
     // Called only while holding the exact target's update lease.
-    private static void SaveResult(string target, string code, string version,
+    private static bool SaveResult(string target, string code, string version,
         string installedHash = "", string backupHash = "")
     {
-        if (!AllowsAutomaticInstall(Identity.IsElevated())) return;
+        if (!AllowsAutomaticInstall(Identity.IsElevated())) return false;
         try
         {
             var destination = ReceiptPath(target);
@@ -553,8 +596,8 @@ internal static class UpdateHandoff
                 Code = code, Version = version, InstalledPath = target,
                 InstalledSha256 = installedHash, BackupSha256 = backupHash
             };
-            if (!ValidReceipt(record, target)) return;
-            if (File.Exists(destination)) RejectLinkedAncestors(destination);
+            if (!ValidReceipt(record, target)) return false;
+            if (ArtifactPresent(destination)) RejectLinkedAncestors(destination);
             var temporary = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".receipt.tmp");
             try
             {
@@ -568,8 +611,9 @@ internal static class UpdateHandoff
                 File.Move(temporary, destination, overwrite: true);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            return true;
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
     }
 
     private static Receipt? ReadReceipt(string target)
@@ -619,19 +663,24 @@ internal static class UpdateHandoff
             if (target is null) return null;
             using var lease = AcquireTargetLease(Path.Combine(Root, "UpdaterLocks"), target);
             var receipt = ReadReceipt(target);
-            if (receipt is null) return null;
+            if (receipt is null)
+                return ArtifactPresent(ReceiptPath(target)) || ArtifactPresent(target + ".bak")
+                    ? "Previous update evidence requires review. Keep the backup and recovery record." : null;
             if (receipt.Code != "INSTALL_OK")
             {
-                DeleteReceipt(target);
+                if (!RequiresRecoveryReview(receipt.Code)) DeleteReceipt(target);
                 return receipt.Code switch
                 {
+                    "INSTALL_PENDING" => "Update was interrupted or its outcome was not recorded. Keep the backup; manual review is required.",
                     "INSTALL_FAILED_RESTORED" => "Update failed; previous version restored. Check updater logs.",
                     "ROLLBACK_REQUIRES_ATTENTION" => "Update failed; manual rollback is required.",
+                    "RESTART_INTEGRITY_FAILED" => "Installed update integrity could not be established. Keep the backup; manual review is required.",
                     _ => "Update did not finish (" + receipt.Code + ")."
                 };
             }
             if (receipt.Version != Repair.Version ||
-                !Digest(target).Equals(receipt.InstalledSha256, StringComparison.OrdinalIgnoreCase)) return null;
+                !Digest(target).Equals(receipt.InstalledSha256, StringComparison.OrdinalIgnoreCase))
+                return "Previous update record does not match this executable. Keep the backup; manual review is required.";
             return "Updated successfully to v" + receipt.Version + ".";
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
@@ -760,9 +809,36 @@ internal static class UpdateHandoff
         return !ValidReceipt(receipt, target);
     }
 
+    private static bool RecoveryGuardSelfTest()
+    {
+        if (RecoveryBlocksInstall(false, null, false) ||
+            RecoveryBlocksInstall(true, "HELPER_FAILED", false) ||
+            RecoveryBlocksInstall(true, "INSTALL_FAILED_RESTORED", false) ||
+            !RecoveryBlocksInstall(true, null, false) ||
+            !RecoveryBlocksInstall(true, "INSTALL_PENDING", false) ||
+            !RecoveryBlocksInstall(true, "INSTALL_OK", false) ||
+            !RecoveryBlocksInstall(true, "ROLLBACK_REQUIRES_ATTENTION", false) ||
+            !RecoveryBlocksInstall(true, "RESTART_INTEGRITY_FAILED", false) ||
+            !RecoveryBlocksInstall(false, null, true) ||
+            !RecoveryBlocksInstall(true, "INSTALL_FAILED_RESTORED", true)) return false;
+
+        const string target = @"C:\Apps\Microsoft365AuthRepair.exe";
+        var pending = new Receipt
+        {
+            Code = "INSTALL_PENDING", Version = Repair.Version,
+            InstalledPath = target,
+            InstalledSha256 = new string('a', 64), BackupSha256 = new string('b', 64)
+        };
+        if (!ValidReceipt(pending, target) || ValidReceipt(pending, @"C:\Other\Microsoft365AuthRepair.exe") ||
+            CanDeleteSuccessfulBackup(pending.Code, pending.Version, Repair.Version, ExeName, target, target))
+            return false;
+        pending.BackupSha256 = "";
+        return !ValidReceipt(pending, target);
+    }
+
     internal static bool SelfTest()
     {
-        return TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
+        return RecoveryGuardSelfTest() && TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
             RegexVersion("1.0.2-preview.3")
             && RegexVersion("1.2.3")
             && !RegexVersion("0.0.3 && whoami")
