@@ -1,6 +1,12 @@
 name: Microsoft 365 Auth Repair - Stable x64 and ARM64
 on:
   workflow_dispatch:
+    inputs:
+      publish_stable:
+        description: 'Publish tested stable version from main after review'
+        type: boolean
+        required: true
+        default: false
   push:
     branches: [main]
     paths:
@@ -108,6 +114,16 @@ jobs:
             throw 'Runtime PowerShell call-site allowlist changed; review the explicit optional paths.'
           }
           Write-Host 'Direct runtime PowerShell call-site allowlist verified; optional fallbacks only.'
+      - name: Check release metadata consistency
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
+          $g = $project.Project.PropertyGroup
+          $v = [string]$g.Version
+          if ($v -cne '1.0.8' -or [string]$g.FileVersion -cne "$v.0" -or [string]$g.InformationalVersion -cne $v) { throw 'Release metadata mismatch.' }
+          if (-not (Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw).Contains('internal const string Version = "' + $v + '";')) { throw 'Runtime version mismatch.' }
+          if (-not (Test-Path "docs/releases/v$v.md")) { throw 'Missing release notes.' }
       - name: Build self-contained x64 and ARM64 executables
         shell: pwsh
         run: |
@@ -124,6 +140,37 @@ jobs:
             $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
           } | Set-Content artifacts/SHA256SUMS.txt -Encoding ascii
+      - name: Verify packaged EXE architecture and version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = @{ 'win-x64' = 0x8664; 'win-arm64' = 0xAA64 }
+          foreach ($rid in @('win-x64','win-arm64')) {
+            $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "artifacts/Microsoft365AuthRepair-$rid.zip").Path)
+            $tmp = Join-Path $env:RUNNER_TEMP ("m365-package-" + [guid]::NewGuid().ToString("N"))
+            try {
+              if ($archive.Entries.Count -ne 1 -or $archive.Entries[0].FullName -cne 'Microsoft365AuthRepair.exe') { throw "Unexpected archive contents: $rid" }
+              New-Item -ItemType Directory -Path $tmp | Out-Null
+              $exe = Join-Path $tmp 'Microsoft365AuthRepair.exe'
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.Entries[0], $exe)
+              $s = [IO.File]::OpenRead($exe)
+              $r = [IO.BinaryReader]::new($s)
+              try {
+                if ($s.Length -lt 1024 -or $r.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS header.' }
+                $s.Position = 0x3c
+                $pe = $r.ReadInt32()
+                if ($pe -lt 64 -or $pe -gt ($s.Length - 24)) { throw 'Invalid PE offset.' }
+                $s.Position = $pe
+                if ($r.ReadUInt32() -ne 0x4550 -or $r.ReadUInt16() -ne $expected[$rid]) { throw "Incorrect architecture: $rid" }
+              } finally { $r.Dispose(); $s.Dispose() }
+              if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -cne '1.0.8.0') { throw 'Incorrect file version.' }
+              if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath "publish/$rid/Microsoft365AuthRepair.exe" -Algorithm SHA256).Hash) { throw 'Archive differs from built executable.' }
+              Write-Host "Package verified: $rid"
+            } finally {
+              $archive.Dispose()
+              if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+            }
+          }
       - name: Parse protected PowerShell fallback without executing it
         shell: pwsh
         run: |
@@ -190,7 +237,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
-          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall', '--read-only-event-log Application 24', '--read-only-event-log Microsoft-Windows-AAD/Operational 25', '--native-task-register INVALID INVALID reregister EXE 0', '--native-task-register S-1-5-21-1-2-3-4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa full PowerShell 0', '--native-task-delete-own INVALID INVALID reregister', '--native-task-inventory INVALID', '--read-only-appx INVALID', '--native-wam-deployment INVALID INVALID', '--native-wam-deployment register INVALID', '--native-wam-deployment deep INVALID')) {
+          foreach ($arguments in @('--first-logon INVALID', '--first-logon aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '--cleanup-helper INVALID', '--worker INVALID INVALID INVALID reinstall', '--worker aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa S-1-5-21-1-2-3-4 INVALID reinstall', '--read-only-event-log Application 24', '--read-only-event-log Microsoft-Windows-AAD/Operational 25', '--native-task-register INVALID INVALID reregister EXE 0', '--native-task-register S-1-5-21-1-2-3-4 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa full PowerShell 0', '--native-task-delete-own INVALID INVALID reregister', '--native-task-inventory INVALID', '--read-only-appx INVALID', '--native-wam-deployment INVALID INVALID', '--native-wam-deployment register INVALID', '--native-wam-deployment deep INVALID', '--native-wam-deployment cloud-check INVALID', '--native-wam-deployment cloud-register INVALID')) {
             $test = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -Wait
             if ($test.ExitCode -ne 2) {
               throw "Background worker accepted invalid input: $arguments ($($test.ExitCode))"
@@ -281,7 +328,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
-          foreach ($kind in @('broker', 'outlook')) {
+          foreach ($kind in @('broker', 'outlook', 'cloud')) {
             $out = Join-Path $env:RUNNER_TEMP ("appx-probe-" + [guid]::NewGuid().ToString("N") + ".txt")
             try {
               $p = Start-Process -FilePath $exe -ArgumentList "--read-only-appx $kind" -RedirectStandardOutput $out -PassThru
@@ -322,19 +369,93 @@ jobs:
             Write-Host 'Native WAM deployment API available: PASS (no registration attempted).'
           }
           finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+      - name: Smoke-test current-user profile health (read-only)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP ("profile-health-" + [guid]::NewGuid().ToString("N") + ".txt")
+          try {
+            $p = Start-Process -FilePath $exe -ArgumentList '--read-only-profile-health' -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(25000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Native profile health worker exceeded deadline.'
+            }
+            $line = (Get-Content -LiteralPath $out -Raw).Trim()
+            $dir = '(?:ACCESSIBLE|MISSING|DENIED|REDIRECTED|NOT_DIRECTORY|UNKNOWN)'
+            $pattern = '^PROFILE\|(?:CURRENT_USER|UNVERIFIED|WRONG_USER)\|(?:LOCAL|ROAMING|MANDATORY|TEMPORARY|UNKNOWN)\|(?:LOADED|MISSING|DENIED|UNKNOWN)(?:\|' + $dir + '){7}$'
+            if ($p.ExitCode -ne 0 -or $line -notmatch $pattern) { throw 'Invalid profile health worker protocol.' }
+            # Hosted runners may have no affected interactive desktop. An
+            # unavailable context is valid only when all user fields are UNKNOWN.
+            if (-not $line.StartsWith('PROFILE|CURRENT_USER|') -and $line -notmatch '^PROFILE\|(?:UNVERIFIED|WRONG_USER)(?:\|UNKNOWN){9}$') {
+              throw 'Profile worker exposed evidence for an unverified account.'
+            }
+            Write-Host ('Native profile health protocol: PASS (' + ($line.Split('|')[1]) + '; no account or path data)')
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+      - name: Smoke-test Enterprise CLI (read-only machine scope)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP ("enterprise-cli-" + [guid]::NewGuid().ToString("N") + ".json")
+          try {
+            $invalid = Start-Process -FilePath $exe -ArgumentList '--check','--repair' -PassThru
+            if (-not $invalid.WaitForExit(10000)) {
+              try { $invalid.Kill($true) } catch {}
+              throw 'Invalid Enterprise CLI command did not exit.'
+            }
+            if ($invalid.ExitCode -ne 2) { throw 'Invalid CLI arguments accepted.' }
+            $p = Start-Process -FilePath $exe -ArgumentList '--check','--machine','--json' -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(90000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Enterprise CLI exceeded deadline.'
+            }
+            $data = Get-Content -LiteralPath $out -Raw | ConvertFrom-Json
+            if ($p.ExitCode -notin @(0,10,20) -or $data.exit_code -ne $p.ExitCode -or
+                $data.schema -ne 'microsoft365-auth-repair-cli/v1' -or $data.scope -ne 'MACHINE' -or
+                $data.user_context -ne 'NOT_REQUESTED' -or $data.read_only -ne $true -or
+                $data.sign_in_verified -ne $false -or $null -ne $data.wam -or $null -ne $data.profile -or
+                $null -ne $data.enterprise_settings.office_signin_policy) {
+              throw 'Enterprise CLI protocol or scope invalid.'
+            }
+            Write-Host ('Enterprise CLI machine protocol: PASS (exit ' + $p.ExitCode + ')')
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
+      - name: Verify protected updater workspace (ACL-only, no install)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $out = Join-Path $env:RUNNER_TEMP ("update-workspace-" + [guid]::NewGuid().ToString("N") + ".txt")
+          try {
+            $p = Start-Process -FilePath $exe -ArgumentList '--update-workspace-self-test' -RedirectStandardOutput $out -PassThru
+            if (-not $p.WaitForExit(30000)) {
+              try { $p.Kill($true) } catch {}
+              throw 'Protected workspace check exceeded deadline.'
+            }
+            $result = (Get-Content -LiteralPath $out -Raw).Trim()
+            if ($p.ExitCode -ne 0 -or $result -notin @('UPDATE_WORKSPACE|PASS','UPDATE_WORKSPACE|SKIP_NOT_ELEVATED')) {
+              throw 'Protected workspace ACL check failed.'
+            }
+            if ($result -eq 'UPDATE_WORKSPACE|SKIP_NOT_ELEVATED') {
+              Write-Warning 'Pure ACL tests passed, but machine workspace creation requires an elevated pilot.'
+            } else { Write-Host 'Protected workspace creation and ACL validation: PASS.' }
+          }
+          finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Microsoft365AuthRepair-v1.0.7-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.8-x64-arm64
           path: artifacts/*
           if-no-files-found: error
           retention-days: 14
 
 
   publish-stable:
-    name: Publish immutable Stable v1.0.7 release
+    name: Publish immutable Stable v1.0.8 release
     needs: windows-publish
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_stable == true }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -346,7 +467,7 @@ jobs:
       - name: Fetch verified x64 and ARM64 packages
         uses: actions/download-artifact@v4
         with:
-          name: Microsoft365AuthRepair-v1.0.7-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.8-x64-arm64
           path: release-assets
       - name: Validate stable version, archive contents and both SHA-256 packages
         shell: pwsh
@@ -354,8 +475,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
           $version = [string]$project.Project.PropertyGroup.Version
-          if ($version -cne '1.0.7') {
-            throw "Stable v1.0.7 required, got: $version"
+          if ($version -cne '1.0.8') {
+            throw "Stable v1.0.8 required, got: $version"
           }
           $repairVersion = Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw
           if (-not $repairVersion.Contains('internal const string Version = "' + $version + '";')) {
@@ -381,7 +502,7 @@ jobs:
             finally { $archive.Dispose() }
           }
           Write-Host "Stable package verification passed: $version"
-      - name: Publish immutable Stable v1.0.7 GitHub release
+      - name: Publish immutable Stable v1.0.8 GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -389,7 +510,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj | head -1)"
-          test "$version" = "1.0.7"
+          test "$version" = "1.0.8"
           tag="v$version"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "$tag already exists; refusing to overwrite an immutable stable release."
@@ -401,5 +522,5 @@ jobs:
             release-assets/SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
             --title "Microsoft 365 Auth Repair $version (Stable)" \
-            --notes-file docs/releases/v1.0.7.md \
+            --notes-file docs/releases/v1.0.8.md \
             --latest

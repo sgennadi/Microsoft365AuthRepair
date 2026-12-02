@@ -103,9 +103,9 @@ internal static class UpdateUiText
     }
 
     internal static string CurrentChangelog() => T(
-        "1. Native First: Check and the EXE repair paths no longer require PowerShell.\n2. Native AppX health checks and WAM registration; Full Reset stops if preparation is not verified.\n3. Native Task Scheduler registration, inventory and guarded maintenance, with legacy task compatibility.\n4. Native Windows event log reading and TPM 2.0 lockout evidence.\n5. New Outlook Repair / Reset opens Windows Settings; automatic PowerShell reset remains optional.\n6. Native Office subscription indicators; optional Microsoft subscription check in Advanced.\n7. Simple / Advanced, Stable / Preview, updater rollback and report privacy retained.",
-        "1. Native First: Check и восстановление через EXE больше не требуют PowerShell.\n2. Нативная диагностика AppX и регистрация WAM; Full Reset не очищает кеши без подтверждённой подготовки.\n3. Нативные регистрация, инвентаризация и защищённая очистка заданий; поддержка старых заданий.\n4. Нативное чтение журналов Windows и проверка блокировки TPM 2.0.\n5. Repair / Reset New Outlook открывает настройки Windows; автоматический сброс через PowerShell — опция.\n6. Нативные признаки подписки Office; дополнительная проверка Microsoft в Advanced.\n7. Simple / Advanced, каналы Stable / Preview, откат обновлений и конфиденциальность отчётов сохранены.",
-        "1. Native First: בדיקה ותיקון דרך EXE אינם דורשים PowerShell.\n2. בדיקת AppX ורישום WAM מקוריים; איפוס מלא נעצר אם ההכנה לא אומתה.\n3. רישום, בדיקה וניקוי זהיר של משימות מתוזמנות, כולל תאימות למשימות קודמות.\n4. קריאת יומני Windows ובדיקת נעילת TPM 2.0 דרך API מקורי.\n5. תיקון / איפוס New Outlook פותח הגדרות Windows; איפוס PowerShell אופציונלי.\n6. סימני רישוי מקומיים; בדיקת מנוי Microsoft אופציונלית במתקדם.\n7. תצוגה פשוטה ומתקדמת, ערוצי Stable / Preview, חזרה מעדכון ופרטיות דוחות נשמרו.");
+        "1. Smart Repair 3.0: contextual AD and Entra diagnostics.\n2. Read-only profile health and selected enterprise settings.\n3. Bounded error recognition and safe repair recommendations.\n4. Enterprise CLI: local JSON and exit codes, user or machine scope.\n5. Updater checks fresh GitHub SHA-256 and ZIP/EXE binding; elevated auto-install disabled. Use manual admin deployment.\n6. Native First and Check / Repair / Advanced retained.\n7. OneDrive Repair, CloudExperienceHost registration, Microsoft known issues and Office update-channel diagnostics.",
+        "1. Smart Repair 3.0: контекстная диагностика AD и Entra.\n2. Проверка профиля и корпоративных настроек без изменений.\n3. Распознавание ошибок и безопасные рекомендации.\n4. Enterprise CLI: локальный JSON, коды возврата, пользователь или ПК.\n5. Update проверяет SHA-256 GitHub и ZIP/EXE; автоустановка от администратора отключена. Используйте ручную установку.\n6. Native First и Check / Repair / Advanced сохранены.\n7. OneDrive Repair, регистрация CloudExperienceHost, известные ошибки Microsoft и диагностика каналов Office.",
+        "1. Smart Repair 3.0: אבחון AD ו-Entra לפי ההקשר.\n2. בדיקת פרופיל והגדרות ארגון לקריאה בלבד.\n3. זיהוי שגיאות והמלצות תיקון בטוחות.\n4. Enterprise CLI: JSON מקומי, קודי חזרה, משתמש או מחשב.\n5. אימות SHA-256 ו-ZIP/EXE; התקנה אוטומטית כמנהל מושבתת. יש לפרוס ידנית.\n6. Native First ו-Check / Repair / Advanced נשמרו.\n7. OneDrive Repair, רישום CloudExperienceHost, בעיות Microsoft ידועות וערוצי עדכון Office.");
 
     internal static string ForMultilineBox(string text) => text.ReplaceLineEndings(Environment.NewLine);
 
@@ -286,10 +286,9 @@ internal sealed class UpdateCenter : Form
         FormClosing += (_, _) => active?.Cancel();
         Shown += async (_, _) =>
         {
-            // UAC was confirmed by a user already clicking Update in a
-            // protected installation. Continue without a second Update click.
+            // Privileged replacement is disabled; elevated UI may check releases only.
             await CheckAsync();
-            if (autoUpdate && release is not null && !busy)
+            if (autoUpdate && release is not null && !busy && UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated()))
                 await UpdateAsync();
         };
     }
@@ -311,7 +310,8 @@ internal sealed class UpdateCenter : Form
         refresh.Enabled = channel.Enabled = !value;
         cancel.Enabled = value;
         cancel.Visible = value;
-        download.Enabled = !value && release is not null && staged is null;
+        download.Enabled = !value && release is not null && staged is null &&
+            UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated());
         page.Enabled = !value && release is not null;
         folder.Enabled = !value && staged is not null;
     }
@@ -348,6 +348,11 @@ internal sealed class UpdateCenter : Form
                 bytesText.Text = UpdateUiText.T("Update will verify, install and restart (same-user writable installs).",
                     "Update проверит файл, установит и перезапустит программу (без UAC).",
                     "העדכון ייבדק ויותקן ללא העלאת הרשאות.");
+                if (!UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated()))
+                    bytesText.Text = UpdateUiText.T(
+                        "Automatic elevated installation is disabled. Open the release page for manual deployment.",
+                        "Автоматическая установка с повышенными правами отключена. Откройте страницу релиза для ручной установки.",
+                        "התקנה אוטומטית בהרשאות מנהל מושבתת. פתח את דף הגרסה להתקנה ידנית.");
             }
         }
         catch (OperationCanceledException) { status.Text = UpdateUiText.T("Cancelled.", "Отменено.", "בוטל."); }
@@ -368,7 +373,7 @@ internal sealed class UpdateCenter : Form
 
     private async Task UpdateAsync()
     {
-        if (busy || release is null) return;
+        if (busy || release is null || !UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated())) return;
         var chosen = release;
         Busy(true);
         progress.Style = ProgressBarStyle.Continuous;
@@ -400,25 +405,8 @@ internal sealed class UpdateCenter : Form
             progress.Value = 100;
             bytesText.Text = "100% - SHA-256 and architecture verified";
             status.Text = UpdateUiText.T("Installing verified update...", "Установка проверенного обновления...", "מתקין עדכון מאומת...");
-            // A same-user helper runs outside the application, after it exits.
-            // The helper calls PortableExeTransaction for atomic replacement,
-            // health probe and rollback. Never silently elevate.
-            try
-            {
-                UpdateHandoff.Queue(staged);
-            }
-            catch (UnauthorizedAccessException) when (!Identity.IsElevated())
-            {
-                // The verified archive is still present. A non-elevated
-                // instance in Program Files cannot replace its own EXE.
-                // Ask UAC and continue update from the trusted installed EXE.
-                if (!UpdateHandoff.TryRestartElevated(
-                        includePreview: channel.SelectedIndex == 1, out var explanation))
-                    throw new UnauthorizedAccessException(explanation);
-                status.Text = explanation;
-                Application.Exit();
-                return;
-            }
+            // No UAC handoff from a user-writable portable update path.
+            UpdateHandoff.Queue(staged);
             status.Text = UpdateUiText.T("Restarting to complete update...", "Перезапуск для завершения обновления...", "מפעיל מחדש לסיום העדכון...");
             Application.Exit();
         }
@@ -428,10 +416,19 @@ internal sealed class UpdateCenter : Form
             progress.Value = 0;
             bytesText.Text = string.Empty;
         }
+        catch (UnauthorizedAccessException)
+        {
+            status.Text = UpdateUiText.T(
+                "Automatic installation requires a writable folder without elevation. Use the release page for manual deployment.",
+                "Для автоматической установки нужна доступная папка без повышения прав. Используйте страницу релиза для ручной установки.",
+                "להתקנה אוטומטית נדרשת תיקייה ניתנת לכתיבה ללא הרשאות מנהל. פתח את דף הגרסה להתקנה ידנית.");
+            progress.Value = 0;
+            bytesText.Text = string.Empty;
+        }
         catch (Exception ex)
         {
             status.Text = UpdateUiText.T(
-                "Update not installed: " + ex.Message + " Verified ZIP remains available under Open folder.",
+                "Update not installed: " + ex.Message + " Use the release page or Open folder if a verified package exists.",
                 "Обновление не установлено: " + ex.Message + " Проверенный ZIP доступен через «Открыть папку».",
                 "העדכון לא הותקן: " + ex.GetType().Name + ". הקובץ המאומת זמין בתיקייה.");
             progress.Value = 0;

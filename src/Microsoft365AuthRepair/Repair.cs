@@ -5,7 +5,7 @@ namespace Microsoft365AuthRepair;
 
 internal static class Repair
 {
-    internal const string Version = "1.0.7";
+    internal const string Version = "1.0.8";
     private static readonly string[] RegistryKeys =
     [
         @"Software\Microsoft\Office\16.0\Common\Identity",
@@ -41,8 +41,20 @@ internal static class Repair
             return 2;
         }
 
+        // Same guard applies to the EXE worker, not only the GUI.
+        try { UserProfileHealth.RequireSafeForCleanup(); }
+        catch (Exception ex)
+        {
+            log.Error("Profile preflight failed; no identity cleanup started: " + RepairLog.ExceptionDetail(ex));
+            return 2;
+        }
         // Force the broker to release resources, as successfully tested in an interactive user session.
-        try { RegisterAppx(manifest); log.Info("Pre-reset WAM registration/shutdown complete."); }
+        try
+        {
+            RegisterAppx(manifest);
+            UserProfileHealth.RequireSafeForCleanup();
+            log.Info("Pre-reset WAM registration/shutdown and profile preflight complete.");
+        }
         catch (Exception ex)
         {
             // Do not remove identity data after an unconfirmed preparation,
@@ -104,17 +116,18 @@ internal static class Repair
                 throw new FileNotFoundException("AAD BrokerPlugin system manifest was not found.");
             var running = RepairPreflightProbe.DetectOfficeApps(session);
             if (running.Item1)
-                throw new InvalidOperationException("Close Office, Outlook and Teams first: " + running.Item2);
+                throw new InvalidOperationException("Close Office, Outlook, Teams and OneDrive first: " + running.Item2);
             foreach (var relative in ReinstallCacheRelativePaths)
             {
                 var path = CheckedReinstallCachePath(localRoot, relative);
                 if (SafeDirectoryExists(path)) VerifyNoReparsePoint(path);
             }
             NativeWamDeployment.CheckBeforeDeepRepair(manifest);
+            UserProfileHealth.RequireSafeForCleanup();
             // A capability query can take time: recheck this session before
             // starting the cleanup-first sequence.
             if (RepairPreflightProbe.DetectOfficeApps(session).Item1)
-                throw new InvalidOperationException("Close Office, Outlook and Teams before cleanup.");
+                throw new InvalidOperationException("Close Office, Outlook, Teams and OneDrive before cleanup.");
         }
         catch (Exception ex)
         {
@@ -134,7 +147,8 @@ internal static class Repair
             try
             {
                 var path = CheckedReinstallCachePath(localRoot, relative);
-                if (!SafeDirectoryExists(path)) { log.Info("Cache not present: " + relative); continue; }
+                if (!UserProfileHealth.RequireLocalCacheDirectory(localRoot, relative))
+                { log.Info("Cache not present: " + relative); continue; }
                 VerifyNoReparsePoint(path);
                 Directory.Delete(path, recursive: true);
                 if (SafeDirectoryExists(path)) throw new IOException("Cache still exists or was recreated by Windows.");
@@ -247,15 +261,14 @@ internal static class Repair
         {
             var dsregPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "dsregcmd.exe");
             var dsreg = ExternalCommand.Run(dsregPath, ["/status"], 30);
-            foreach (var line in dsreg.StdOut.Split('\n'))
+            if (dsreg.ExitCode == 0)
             {
-                if (new[] { "DomainJoined", "AzureAdJoined", "DeviceAuthStatus", "AzureAdPrt", "WamDefaultSet",
-                    "TpmProtected", "KeySignTest", "AadRecoveryEnabled", "NgcSet" }
-                    .Any(x => line.TrimStart().StartsWith(x + " ", StringComparison.Ordinal)))
-                    output.AppendLine(line.Trim());
+                // Strictly allowlisted local state fields. Do not copy tenant,
+                // device, user, authority URLs or previous sign-in diagnostics.
+                output.AppendLine(WindowsJoinEvidence.FilterDsregStatus(dsreg.StdOut));
             }
-            if (dsreg.StdOut.Contains("AADSTS50155", StringComparison.OrdinalIgnoreCase))
-                output.AppendLine("WARNING: AADSTS50155 - Entra device authentication rejected. WAM reset cannot repair Entra device registration.");
+            else
+                output.AppendLine("Entra registration: check failed (HRESULT=0x" + dsreg.ExitCode.ToString("X8") + ")");
         }
         catch (Exception ex) { output.AppendLine("Entra registration: check failed (" + ex.GetType().Name + ")"); }
         try
@@ -290,7 +303,9 @@ internal static class Repair
         var target = System.IO.Path.GetFullPath(System.IO.Path.Combine(localRoot, relative));
         if (!target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
             throw new IOException("Unsafe cache path outside LocalAppData.");
-        if (!Directory.Exists(target)) return;
+        // Check ancestors before following any cache path; missing paths
+        // are normal, but inaccessible or redirected paths are not absent.
+        if (!UserProfileHealth.RequireLocalCacheDirectory(root, relative)) return;
         VerifyNoReparsePoint(target);
         Directory.Delete(target, recursive: true);
         if (Directory.Exists(target)) throw new IOException("Folder still exists or was recreated by Windows.");

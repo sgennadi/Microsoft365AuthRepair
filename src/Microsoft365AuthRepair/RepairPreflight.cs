@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Net.Http;
-using Microsoft.Win32;
 
 namespace Microsoft365AuthRepair;
 
@@ -11,10 +10,14 @@ internal sealed record RepairPreflight(
     bool? ClockAcceptable, bool OfficeAppsRunning, string OfficeApps,
     bool? AppxDeploymentRestricted, string NetworkStatus)
 {
+    internal EnterprisePolicySnapshot? EnterprisePolicy { get; init; }
+    internal bool NeedsPolicyReview => AppxDeploymentRestricted == true || EnterprisePolicy?.NeedsRepairReview == true;
     internal WamServiceSnapshot? Services { get; init; }
+    internal UserProfileHealthSnapshot? ProfileHealth { get; init; }
     internal NetworkEndpointResult? LoginTransport { get; init; }
     internal bool BlocksFullReset =>
-        !CurrentUserContext || ClockAcceptable == false || OfficeAppsRunning;
+        !CurrentUserContext || ClockAcceptable == false || OfficeAppsRunning ||
+        ProfileHealth is { ReadyForCleanup: false };
     internal bool NeedsNetworkReview => MicrosoftLoginReachable == false;
 }
 
@@ -22,7 +25,7 @@ internal static class RepairPreflightProbe
 {
     private static readonly string[] OfficeProcessNames =
         ["WINWORD", "EXCEL", "POWERPNT", "OUTLOOK", "ONENOTE", "MSACCESS",
-         "MSPUB", "VISIO", "WINPROJ", "Teams", "ms-teams", "olk"];
+         "MSPUB", "VISIO", "WINPROJ", "Teams", "ms-teams", "olk", "OneDrive"];
 
     internal static (bool, string) DetectOfficeApps(int? sessionId = null)
     {
@@ -41,33 +44,21 @@ internal static class RepairPreflightProbe
         return (active.Count > 0, string.Join(", ", active.Distinct(StringComparer.OrdinalIgnoreCase)));
     }
 
-    private static bool? ReadAppxRestriction()
-    {
-        try
-        {
-            // An explicit enterprise app deployment restriction is only a hint:
-            // it is not proof that BrokerPlugin registration is blocked.
-            using var policy = Registry.LocalMachine.OpenSubKey(
-                @"SOFTWARE\Policies\Microsoft\Windows\Appx", writable: false);
-            if (policy?.GetValue("BlockNonAdminUserInstall") is int i) return i == 1;
-            return null;
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException
-            or System.Security.SecurityException or IOException) { return null; }
-    }
-
     internal static async Task<RepairPreflight> CollectAsync(
         bool currentUserContext, CancellationToken cancellationToken = default)
     {
         var services = WamServiceProbe.CaptureAsync(cancellationToken);
+        var profile = UserProfileHealth.CaptureAsync(currentUserContext, cancellationToken);
         var running = DetectOfficeApps();
-        var restriction = ReadAppxRestriction();
+        var policy = EnterprisePolicyProbe.Capture(currentUserContext);
         var transport = await MicrosoftNetworkProbe.CheckLoginAsync(cancellationToken)
             .ConfigureAwait(false);
         return new RepairPreflight(currentUserContext, transport.Reachable, transport.ClockAcceptable,
-            running.Item1, running.Item2, restriction, transport.Summary())
+            running.Item1, running.Item2, policy.AppxRestricted, transport.Summary())
         {
+            EnterprisePolicy = policy,
             Services = await services.ConfigureAwait(false),
+            ProfileHealth = await profile.ConfigureAwait(false),
             LoginTransport = transport
         };
     }
@@ -81,6 +72,7 @@ internal static class RepairPreflightProbe
                blocked.BlocksFullReset && network.NeedsNetworkReview &&
                !(network with { MicrosoftLoginReachable = null }).NeedsNetworkReview &&
                (ok with { CurrentUserContext = false }).BlocksFullReset &&
-               (ok with { ClockAcceptable = false }).BlocksFullReset;
+               (ok with { ClockAcceptable = false }).BlocksFullReset &&
+               (ok with { ProfileHealth = UserProfileHealthSnapshot.Unknown }).BlocksFullReset;
     }
 }

@@ -10,10 +10,14 @@ internal static class Program
         try
         {
             if (!OperatingSystem.IsWindows()) return 2;
+            if (args.Length > 0 && args[0] == "--check")
+                return EnterpriseCli.Run(args);
             if (args.Length == 5 && args[0] == "--worker")
                 return Scheduling.Worker(args[1], args[2], args[3], args[4]);
             if (args.Length == 2 && args[0] == "--update-helper")
                 return UpdateHandoff.RunHelper(args[1]);
+            if (args.Length == 1 && args[0] == "--update-workspace-self-test")
+                return ProtectedUpdateWorkspace.RunIntegrationTest();
             // Internal only. Fixed, read-only stages for bounded native
             // Windows WMI/TPM providers; no identity or account changes.
             if (args.Length == 6 && args[0] == "--native-task-register")
@@ -28,6 +32,8 @@ internal static class Program
                 return NativeWamDeployment.RunWorker(args[1], args[2]);
             if (args.Length == 2 && args[0] == "--read-only-appx")
                 return NativeAppxProbe.RunWorker(args[1]);
+            if (args.Length == 1 && args[0] == "--read-only-profile-health")
+                return UserProfileHealth.RunWorker();
             if (args.Length == 1 && args[0] == "--read-only-wam-services")
                 return WamServiceProbe.RunReadOnlyWorker();
             if (args.Length == 3 && args[0] == "--read-only-event-log")
@@ -117,6 +123,10 @@ internal static class Program
                     ("Local repair history schema, bounds and timeline validation", LocalRepairHistory.SelfTest),
                     ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
+                    ("OneDrive fixed paths, policy and action guards", OneDriveRepairService.SelfTest),
+                    ("OneDrive UI action eligibility without mutation", OneDriveRepairForm.SelfTest),
+                    ("Enterprise registry evidence, wrong-user exclusion and classification", EnterprisePolicyProbe.SelfTest),
+                    ("Enterprise CLI argument, status and privacy schema", EnterpriseCli.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),
                     ("Native AppX evidence, fixed families and strict worker protocol", NativeAppxProbe.SelfTest),
                     ("WAM services viewer", WamServiceForm.SelfTest),
@@ -137,6 +147,8 @@ internal static class Program
                     ("Office report evidence privacy", OfficeDiagnosticEvidence.SelfTest),
                     ("Volume licensing UI", OfficeVolumeLicenseForm.SelfTest),
                     ("WAM health analysis", WamHealthAnalysis.SelfTest),
+                    ("Windows join classification, PRT applicability and sanitized dsreg fields", WindowsJoinEvidence.SelfTest),
+                    ("Current-user profile health, fixed cache paths and cleanup guards", UserProfileHealth.SelfTest),
                     ("Outlook tools user context and safe plans", OutlookToolsService.SelfTest),
                     ("Outlook tools responsive controls and disabled wrong-user actions", outlookTools.SelfTest),
                     ("Deep WAM Repair plan and safety guards", Repair.TokenBrokerReinstallSelfTest),
@@ -216,19 +228,12 @@ internal static class Program
                 && !(hasResetReview && allOptions.Contains("--powershell-tasks", StringComparer.Ordinal));
             bool usePsTask = adminAll && allOptions.Contains("--powershell-tasks", StringComparer.Ordinal);
             bool onlySchedule = adminAll && allOptions.Contains("--schedule-only", StringComparer.Ordinal);
-            bool privilegedUpdate = args.Length == 1 && args[0] is
-                ("--update-elevated-stable" or "--update-elevated-preview");
-            if (args.Length > 0 && !adminAll && !privilegedUpdate) return 2;
-            if (privilegedUpdate && !Identity.IsElevated()) return 2;
+            if (args.Length > 0 && !adminAll) return 2;
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             UpdateHandoff.CleanupOldHelpers();
-            if (privilegedUpdate)
-                Application.Run(new UpdateCenter(autoUpdate: true,
-                    includePreviews: args[0] == "--update-elevated-preview"));
-            else
-                Application.Run(new MainForm(
+            Application.Run(new MainForm(
                     preferAllUsers: adminAll && Identity.IsElevated(),
                     usePowerShellTasks: usePsTask,
                     scheduleOnlyAtLogon: onlySchedule,

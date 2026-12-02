@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -48,11 +49,6 @@ internal static class UpdateHandoff
         "Microsoft365AuthRepair");
 
     private static string HelperRoot => Path.Combine(Root, HelpersSubfolder);
-    // Elevated helper code must live in admin-protected storage, never in a
-    // standard user's writable LocalAppData temp directory.
-    private static string ProtectedHelperRoot =>
-        Path.Combine(Scheduling.ProtectedRoot, HelpersSubfolder);
-
     private static string Digest(string file)
     {
         using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -73,11 +69,34 @@ internal static class UpdateHandoff
     private static string NormalizeRoot(string path) =>
         Full(path).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
+    // Until staging, state and receipts have a separately verified machine ACL
+    // boundary, automatic replacement is deliberately non-elevated only.
+    internal static bool AllowsAutomaticInstall(bool elevated) => !elevated;
+
+    private static void RequireAutomaticInstall()
+    {
+        if (!AllowsAutomaticInstall(Identity.IsElevated()))
+            throw new UnauthorizedAccessException("Automatic elevated updates are disabled; use the release page and your administrator deployment process.");
+    }
+
+    // Check every existing ancestor, not just the final directory/file.
+    // This is a point-in-time path guard; it is not an ACL or signature proof.
+    private static void RejectLinkedAncestors(string path)
+    {
+        path = Full(path);
+        var root = Path.GetPathRoot(path);
+        if (root is null || root.Length != 3 || root[1] != ':' ||
+            path[root.Length..].Contains(':') || new DriveInfo(root).DriveType != DriveType.Fixed)
+            throw new InvalidDataException("Automatic update requires a local fixed drive.");
+        RejectLink(path);
+        for (var parent = Path.GetDirectoryName(path); parent is not null;
+             parent = Path.GetDirectoryName(parent))
+            RejectLink(parent);
+    }
+
     internal static void Queue(StagedPackage package)
     {
-        bool elevated = Identity.IsElevated();
-        if (elevated)
-            Scheduling.EnsureProtectedRoot();
+        RequireAutomaticInstall();
 
         var target = Environment.ProcessPath ??
             throw new InvalidOperationException("Installed application path is unavailable.");
@@ -88,8 +107,7 @@ internal static class UpdateHandoff
             throw new InvalidOperationException("Automatic update is not available from a network share.");
 
         var installDir = Path.GetDirectoryName(target)!;
-        RejectLink(installDir);
-        RejectLink(target);
+        RejectLinkedAncestors(target);
         var options = UpdaterIntegration.Options(UpdaterIntegration.ChannelFor(package.Release));
         options.Validate();
         if (package.Release.Repository != UpdaterIntegration.Repository ||
@@ -113,15 +131,12 @@ internal static class UpdateHandoff
             try { if (File.Exists(writeProbe)) File.Delete(writeProbe); } catch (IOException) { }
         }
 
-        var helperBase = elevated ? ProtectedHelperRoot : HelperRoot;
-        if (elevated)
-        {
-            Directory.CreateDirectory(helperBase); // inherits protected ACL
-            RejectLink(helperBase);
-        }
+        var helperBase = HelperRoot;
+        Directory.CreateDirectory(helperBase);
+        RejectLinkedAncestors(helperBase);
         var helperDir = Path.Combine(helperBase, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(helperDir);
-        RejectLink(helperDir);
+        RejectLinkedAncestors(helperDir);
         var helperPath = Path.Combine(helperDir, HelperName);
         var ticketPath = Path.Combine(helperDir, "update-ticket.json");
         try
@@ -164,74 +179,9 @@ internal static class UpdateHandoff
         }
     }
 
-    // Called only after the user clicked Update and staging verified the
-    // GitHub asset. For a machine-protected install UAC launches a fresh copy
-    // of the installed EXE, which downloads/verifies in its own admin profile
-    // and completes the replacement. Never elevate a copied temp executable.
-    internal static bool TryRestartElevated(bool includePreview, out string result)
-    {
-        result = "No permission change was requested.";
-        if (Identity.IsElevated()) return false;
-        var origin = Environment.ProcessPath;
-        if (string.IsNullOrWhiteSpace(origin) || !File.Exists(origin)) return false;
-        origin = Path.GetFullPath(origin);
-        if (!Path.GetFileName(origin).Equals(ExeName, StringComparison.OrdinalIgnoreCase) ||
-            origin.StartsWith(@"\\", StringComparison.Ordinal)) return false;
-        var dir = Path.GetDirectoryName(origin)!;
-        string programFiles = Path.GetFullPath(Environment.GetFolderPath(
-            Environment.SpecialFolder.ProgramFiles)).TrimEnd('\\') + "\\";
-        string programFilesX86 = Path.GetFullPath(Environment.GetFolderPath(
-            Environment.SpecialFolder.ProgramFilesX86)).TrimEnd('\\') + "\\";
-        string protectedRoot = Path.GetFullPath(Scheduling.ProtectedRoot).TrimEnd('\\') + "\\";
-        if (!origin.StartsWith(programFiles, StringComparison.OrdinalIgnoreCase) &&
-            !origin.StartsWith(programFilesX86, StringComparison.OrdinalIgnoreCase) &&
-            !origin.StartsWith(protectedRoot, StringComparison.OrdinalIgnoreCase))
-        {
-            result = "The executable is in a nonstandard protected folder; " +
-                     "automatic privileged installation is not enabled for that location.";
-            return false;
-        }
-
-        var caption = UpdateUiText.T("Administrator permission required",
-            "Требуются права администратора", "נדרשת הרשאת מנהל");
-        var message = UpdateUiText.T(
-            "Windows requires administrator permission to replace the EXE in this protected folder. Continue automatic Update? The new elevated window will verify the release again and restart the application. No account repair will start.",
-            "Для замены EXE в этой защищённой папке нужны права администратора. Продолжить автоматическое обновление? Новое окно повторно проверит релиз и перезапустит программу. Восстановление учётных записей не запускается.",
-            "דרושה הרשאת מנהל להחלפת ה-EXE בתיקייה זו. להמשיך עדכון אוטומטי? לא תתבצע פעולת תיקון חשבון.");
-        if (System.Windows.Forms.MessageBox.Show(message, caption,
-            System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Information,
-            System.Windows.Forms.MessageBoxDefaultButton.Button2) != System.Windows.Forms.DialogResult.Yes)
-        {
-            result = "Operator declined UAC. No installation was performed.";
-            return false;
-        }
-
-        try
-        {
-            var psi = new ProcessStartInfo(origin)
-            {
-                UseShellExecute = true, Verb = "runas", WorkingDirectory = dir
-            };
-            psi.ArgumentList.Add(includePreview ? "--update-elevated-preview" : "--update-elevated-stable");
-            using var started = Process.Start(psi) ??
-                throw new InvalidOperationException("Windows did not start the elevated updater.");
-            result = "UAC accepted; continuing automated update as administrator.";
-            return true;
-        }
-        catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
-        {
-            result = "UAC cancelled; verified package is still available.";
-            return false;
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            result = "Could not elevate updater (" + ex.GetType().Name + ").";
-            return false;
-        }
-    }
-
     internal static int RunHelper(string ticketPath)
     {
+        if (!AllowsAutomaticInstall(Identity.IsElevated())) return 2;
         try
         {
             return RunHelperAsync(ticketPath).GetAwaiter().GetResult();
@@ -247,7 +197,8 @@ internal static class UpdateHandoff
     {
         var self = Full(Environment.ProcessPath ??
             throw new InvalidOperationException("Update helper executable unavailable."));
-        var expectedHelperRoot = Identity.IsElevated() ? ProtectedHelperRoot : HelperRoot;
+        RequireAutomaticInstall();
+        var expectedHelperRoot = HelperRoot;
         if (!Path.GetFileName(self).Equals(HelperName, StringComparison.Ordinal) ||
             !Path.GetDirectoryName(self)!.StartsWith(NormalizeRoot(expectedHelperRoot), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Updater helper is not in its expected directory.");
@@ -256,8 +207,10 @@ internal static class UpdateHandoff
         if (!Path.GetDirectoryName(ticketPath)!.Equals(Path.GetDirectoryName(self), StringComparison.OrdinalIgnoreCase) ||
             Path.GetFileName(ticketPath) != "update-ticket.json")
             throw new InvalidDataException("Updater ticket is outside the helper directory.");
-        RejectLink(ticketPath);
-        RejectLink(self);
+        RejectLinkedAncestors(ticketPath);
+        RejectLinkedAncestors(self);
+        if (new FileInfo(ticketPath).Length is < 1 or > 16384)
+            throw new InvalidDataException("Invalid update ticket length.");
         var ticket = JsonSerializer.Deserialize<Ticket>(File.ReadAllText(ticketPath))
             ?? throw new InvalidDataException("Update ticket is missing.");
         if (ticket.ParentPid <= 0 || ticket.InstalledVersion != Repair.Version ||
@@ -274,8 +227,7 @@ internal static class UpdateHandoff
         if (!Path.GetFileName(target).Equals(ExeName, StringComparison.OrdinalIgnoreCase) ||
             target.StartsWith(@"\\", StringComparison.Ordinal))
             throw new InvalidDataException("Invalid installed EXE target.");
-        RejectLink(Path.GetDirectoryName(target)!);
-        RejectLink(target);
+        RejectLinkedAncestors(target);
 
         // Parent has to exit normally; do not kill user processes.
         try
@@ -297,19 +249,57 @@ internal static class UpdateHandoff
             channel == UpdateChannel.Stable && version.IsPrerelease)
             throw new InvalidDataException("Refusing a downgrade or an incompatible channel.");
 
-        var tag = "v" + ticket.Version;
-        var url = $"https://github.com/{UpdaterIntegration.Repository}/releases/download/{tag}/{rule.AssetName}";
-        var release = new UpdateRelease(
-            UpdaterIntegration.Repository, version, tag,
-            $"https://github.com/{UpdaterIntegration.Repository}/releases/tag/{tag}",
-            "", null, rule, new Uri(url), new FileInfo(ticket.ArchivePath).Length,
-            ticket.ArchiveSha256);
-        var staged = new StagedPackage(release, ticket.ArchivePath, ticket.ArchiveSha256,
-            ticket.ExtractedPath, ticket.ExtractedSha256);
+        // The ticket is a handoff, NOT an authority for expected hashes.
+        // Re-read authenticated GitHub HTTPS metadata after the parent exits.
+        // If a newer release appeared, fail closed and let the user recheck.
         using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        using var metadata = new GitHubReleaseClient();
+        var release = await metadata.CheckAsync(options, deadline.Token);
+        if (release is null || release.Version != version ||
+            release.Tag != "v" + ticket.Version || release.Rule != rule ||
+            !string.Equals(release.Sha256, ticket.ArchiveSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Release metadata changed; check for updates again.");
+
+        var archivePath = Full(ticket.ArchivePath);
+        var extractedPath = Full(ticket.ExtractedPath);
+        var stageDir = Path.GetDirectoryName(extractedPath)!;
+        var stagingRoot = Full(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "UniversalUpdater", options.ProductId, "staging"));
+        if (!string.Equals(Path.GetDirectoryName(stageDir), stagingRoot, StringComparison.OrdinalIgnoreCase) ||
+            !Guid.TryParseExact(Path.GetFileName(stageDir), "N", out _) ||
+            !string.Equals(Path.GetDirectoryName(archivePath), stageDir, StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(archivePath) != rule.AssetName || Path.GetFileName(extractedPath) != ExeName)
+            throw new InvalidDataException("Update files are outside the expected staging directory.");
+        RejectLinkedAncestors(archivePath);
+        RejectLinkedAncestors(extractedPath);
+
+        // Keep both files open without write/delete sharing until the core
+        // transaction finishes. Match the EXE bytes to the verified ZIP entry,
+        // not merely to another locally supplied digest in the ticket.
+        using var archive = new FileStream(archivePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var extracted = new FileStream(extractedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (archive.Length != release.SizeBytes ||
+            !string.Equals(Convert.ToHexStringLower(SHA256.HashData(archive)),
+                release.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Release archive no longer matches GitHub SHA-256.");
+        archive.Position = 0;
+        if (!ArchiveMatchesExecutable(archive, extracted, options.MaxExpandedBytes, ticket.ExtractedSha256))
+            throw new InvalidDataException("The staged executable does not match the verified ZIP entry.");
+
+        RejectLinkedAncestors(target);
+        if (!Digest(target).Equals(ticket.OriginalSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Installed EXE changed before transaction.");
+        var staged = new StagedPackage(release, archivePath, release.Sha256,
+            extractedPath, ticket.ExtractedSha256);
         var result = await new PortableExeTransaction().ApplyManualAsync(
             options, staged, Path.GetDirectoryName(target)!, ExeName,
-            explicitlyApproved: true, HealthProbe, deadline.Token);
+            explicitlyApproved: true, async (exe, ct) =>
+            {
+                RejectLinkedAncestors(exe);
+                return Digest(exe).Equals(ticket.ExtractedSha256, StringComparison.OrdinalIgnoreCase) &&
+                    await HealthProbe(exe, ct);
+            }, deadline.Token);
 
         SaveResult(result.Success ? "INSTALL_OK" : result.Summary, ticket.Version,
             result.Success ? target : "",
@@ -319,10 +309,71 @@ internal static class UpdateHandoff
             return 3;
         try
         {
+            RejectLinkedAncestors(target);
+            var expected = result.Success ? ticket.ExtractedSha256 : ticket.OriginalSha256;
+            if (!Digest(target).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            {
+                SaveResult("RESTART_INTEGRITY_FAILED", ticket.Version);
+                return 3;
+            }
             Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
         }
         catch { /* The user can launch the executable from its original location. */ }
         return result.Success ? 0 : 4;
+    }
+
+    internal static bool ArchiveMatchesExecutable(Stream archive, Stream executable,
+        long maxExpanded, string expectedHash)
+    {
+        if (!Sha(expectedHash) || executable.Length < 1 || executable.Length > maxExpanded)
+            return false;
+        try
+        {
+            using var zip = new ZipArchive(archive, ZipArchiveMode.Read, leaveOpen: true);
+            if (zip.Entries.Count != 1) return false;
+            var entry = zip.Entries[0];
+            if (entry.FullName != ExeName || entry.Length != executable.Length ||
+                entry.Length > maxExpanded) return false;
+            using var source = entry.Open();
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = new byte[81920];
+            long total = 0;
+            int n;
+            while ((n = source.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                total += n;
+                if (total > entry.Length || total > maxExpanded) return false;
+                hash.AppendData(buffer, 0, n);
+            }
+            if (total != entry.Length) return false;
+            executable.Position = 0;
+            var stagedHash = Convert.ToHexStringLower(SHA256.HashData(executable));
+            return stagedHash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase) &&
+                Convert.ToHexStringLower(hash.GetHashAndReset())
+                    .Equals(stagedHash, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or NotSupportedException)
+        { return false; }
+    }
+
+    private static bool ArchiveBindingSelfTest()
+    {
+        byte[] expected = [1, 2, 3, 4];
+        byte[] modified = [4, 3, 2, 1];
+        using var archive = new MemoryStream();
+        using (var zip = new ZipArchive(archive, ZipArchiveMode.Create, leaveOpen: true))
+        using (var entry = zip.CreateEntry(ExeName).Open())
+            entry.Write(expected);
+        using var good = new MemoryStream(expected);
+        using var bad = new MemoryStream(modified);
+        var hash = Convert.ToHexStringLower(SHA256.HashData(expected));
+        var badHash = Convert.ToHexStringLower(SHA256.HashData(modified));
+        archive.Position = 0;
+        if (!ArchiveMatchesExecutable(archive, good, 100, hash)) return false;
+        archive.Position = 0;
+        if (ArchiveMatchesExecutable(archive, bad, 100, badHash)) return false;
+        archive.Position = 0;
+        return !ArchiveMatchesExecutable(archive, good, 3, hash);
     }
 
     private static bool RegexVersion(string v) =>
@@ -354,42 +405,65 @@ internal static class UpdateHandoff
     private static void SaveResult(string code, string version,
         string installedPath = "", string installedHash = "", string backupHash = "")
     {
+        if (!AllowsAutomaticInstall(Identity.IsElevated())) return;
         try
         {
             Directory.CreateDirectory(Root);
+            RejectLinkedAncestors(Root);
             var receipt = JsonSerializer.Serialize(new Receipt
             {
                 Code = code, Version = version,
                 InstalledPath = installedPath,
                 InstalledSha256 = installedHash, BackupSha256 = backupHash
             });
-            File.WriteAllText(Path.Combine(Root, ResultFile), receipt, Encoding.UTF8);
+            var destination = Path.Combine(Root, ResultFile);
+            if (File.Exists(destination)) RejectLinkedAncestors(destination);
+            var temporary = Path.Combine(Root, Guid.NewGuid().ToString("N") + ".receipt.tmp");
+            try
+            {
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                using (var writer = new StreamWriter(stream, Encoding.UTF8))
+                    writer.Write(receipt);
+                File.Move(temporary, destination, overwrite: true);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or InvalidDataException or System.Security.SecurityException or ArgumentException) { }
     }
 
     private static Receipt? ReadReceipt()
     {
+        if (!AllowsAutomaticInstall(Identity.IsElevated())) return null;
         try
         {
             var file = Path.Combine(Root, ResultFile);
-            if (!File.Exists(file) || new FileInfo(file).Length > 4096)
-                return null;
+            if (!File.Exists(file)) return null;
+            RejectLinkedAncestors(file);
+            if (new FileInfo(file).Length > 4096) return null;
             var receipt = JsonSerializer.Deserialize<Receipt>(File.ReadAllText(file));
             return receipt is { Version.Length: <= 70, Code.Length: <= 70 } &&
                 (receipt.Code != "INSTALL_OK" || RegexVersion(receipt.Version))
                 ? receipt : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-            or JsonException or System.Security.SecurityException)
+            or JsonException or InvalidDataException or System.Security.SecurityException
+            or ArgumentException)
         { return null; }
     }
 
     private static void DeleteReceipt()
     {
-        try { File.Delete(Path.Combine(Root, ResultFile)); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        if (!AllowsAutomaticInstall(Identity.IsElevated())) return;
+        try
+        {
+            var file = Path.Combine(Root, ResultFile);
+            if (!File.Exists(file)) return;
+            RejectLinkedAncestors(file);
+            File.Delete(file);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or InvalidDataException or System.Security.SecurityException or ArgumentException) { }
     }
 
     // INSTALL_OK is written only after the transaction checked the installed
@@ -429,6 +503,7 @@ internal static class UpdateHandoff
     // Failed updates and mismatched versions leave .bak completely untouched.
     internal static void CleanupSuccessfulBackupAfterStartup()
     {
+        if (!AllowsAutomaticInstall(Identity.IsElevated())) return;
         var receipt = ReadReceipt();
         if (receipt is null || receipt.Code != "INSTALL_OK") return;
         try
@@ -445,9 +520,8 @@ internal static class UpdateHandoff
                 DeleteReceipt(); // successful install did not create a backup
                 return;
             }
-            RejectLink(Path.GetDirectoryName(current)!);
-            RejectLink(current);
-            RejectLink(backup);
+            RejectLinkedAncestors(current);
+            RejectLinkedAncestors(backup);
             // A new helper supplies exact before/after hashes. A legacy helper
             // (Preview.26 -> Preview.27) did not; in that case we require the
             // backup's Windows file version to be strictly older than the new
@@ -475,7 +549,7 @@ internal static class UpdateHandoff
             DeleteReceipt();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
-            or System.Security.SecurityException or ArgumentException or
+            or InvalidDataException or System.Security.SecurityException or ArgumentException or
             System.ComponentModel.Win32Exception)
         {
             // Safe retry on a later normal startup; the rollback file is
@@ -485,26 +559,31 @@ internal static class UpdateHandoff
 
     internal static void CleanupOldHelpers()
     {
+        if (!AllowsAutomaticInstall(Identity.IsElevated())) return;
         try
         {
             // Never delete a protected machine worker from a non-elevated
             // process. It might still be needed for offline profile logons.
-            var baseDir = Identity.IsElevated() ? ProtectedHelperRoot : HelperRoot;
+            var baseDir = HelperRoot;
             if (!Directory.Exists(baseDir)) return;
+            RejectLinkedAncestors(baseDir);
             foreach (var dir in Directory.EnumerateDirectories(baseDir))
             {
-                if (Directory.GetCreationTimeUtc(dir) > DateTime.UtcNow.AddDays(-1)) continue;
+                if (!Guid.TryParseExact(Path.GetFileName(dir), "N", out _) ||
+                    (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0 ||
+                    Directory.GetCreationTimeUtc(dir) > DateTime.UtcNow.AddDays(-1)) continue;
                 try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or InvalidDataException or System.Security.SecurityException or ArgumentException) { }
     }
 
     internal static bool SelfTest()
     {
-        return RegexVersion("1.0.2-preview.3")
+        return AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
+            RegexVersion("1.0.2-preview.3")
             && RegexVersion("1.2.3")
             && !RegexVersion("0.0.3 && whoami")
             && !RegexVersion("../evil")

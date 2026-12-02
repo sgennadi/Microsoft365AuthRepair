@@ -30,15 +30,16 @@ internal static class ReadOnlyDiagnosticScan
     private static Task<OfficeResult?>? officeInFlight;
 
 
-    // A timed-out WMI query may remain in a native Windows provider. Reuse
-    // the pending task rather than endlessly spawning additional queries.
+    // A timed-out provider can remain blocked. Do not start unlimited
+    // duplicates, and never publish a result from an earlier scan as fresh
+    // evidence. Report this section unavailable until the previous read ends.
     private static Task<T?> SingleFlight<T>(ref Task<T?>? slot, Func<T> read)
         where T : class
     {
         lock (Sync)
         {
             if (slot is not null && !slot.IsCompleted)
-                return slot;
+                return Task.FromResult<T?>(null);
             slot = Task.Run(() =>
             {
                 try { return read(); }
@@ -119,7 +120,8 @@ internal static class ReadOnlyDiagnosticScan
             catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
         });
         var completion = Task.WhenAll(
-            Track(wam, ok => Finished("WAM_ENTRA", ok)),
+            Track(wam, ok => Finished("WAM_ENTRA",
+                ok && WamHealthAnalysis.HasCompleteCoreEvidence(wam.Result!))),
             Track(office, ok => Finished("OFFICE_LICENSE", ok)),
             Track(tpm, ok => Finished("TPM_BITLOCKER",
                 ok && tpm.Result.UnverifiedParts.Length == 0)),
@@ -142,7 +144,8 @@ internal static class ReadOnlyDiagnosticScan
         var deviceInfo = tpm.IsCompletedSuccessfully ? tpm.Result : null;
         var networkInfo = Successful(network);
         var missing = new List<string>();
-        if (wamReport is null) missing.Add("WAM_ENTRA");
+        if (wamReport is null || !WamHealthAnalysis.HasCompleteCoreEvidence(wamReport))
+            missing.Add("WAM_ENTRA");
         if (officeInfo is null) missing.Add("OFFICE_LICENSE");
         if (deviceInfo is null) missing.Add("TPM_BITLOCKER");
         else missing.AddRange(deviceInfo.UnverifiedParts);
@@ -170,7 +173,16 @@ internal static class ReadOnlyDiagnosticScan
             TpmBitLockerSnapshot.Unknown with { TpmPresent = "YES" });
         var merged = TpmBitLockerProbe.MergePart(
             TpmBitLockerSnapshot.Unknown, partialTpm.Part, partialTpm.Snapshot!);
-        return Successful(good) == "OK" && Successful(pending.Task) is null &&
+        Task<string?>? slot = pending.Task;
+        int invocations = 0;
+        var skipped = SingleFlight(ref slot, () => { invocations++; return "FRESH"; });
+        if (!skipped.IsCompletedSuccessfully || skipped.Result is not null ||
+            !ReferenceEquals(slot, pending.Task) || invocations != 0) return false;
+        pending.SetResult("STALE");
+        var fresh = SingleFlight(ref slot, () => { invocations++; return "FRESH"; });
+        var freshValue = fresh.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+        return Successful(good) == "OK" && freshValue == "FRESH" &&
+            invocations == 1 && !ReferenceEquals(fresh, pending.Task) &&
             partialTpm.State == "FINISHED" && merged.TpmPresent == "YES" &&
             merged.OsVolumeProtection == "UNKNOWN" &&
             IsolatedDeviceProbe.SelfTest() &&

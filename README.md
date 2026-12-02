@@ -4,6 +4,8 @@
 
 A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM), Office sign-in and Office licensing**. It explains what needs attention before offering a repair. Read-only checks do not change account, TPM or BitLocker settings.
 
+> Published Stable is still v1.0.7. The v1.0.8 candidate includes Smart Repair 3.0, OneDrive Repair, CloudExperienceHost registration, Microsoft known-issue guidance, Office update-channel evidence and the read-only Enterprise CLI. See [release notes](docs/releases/v1.0.8.md), [OneDrive Repair](docs/ONEDRIVE-REPAIR.md) and [pilot checklist](docs/PILOT-1.0.8.md). Verified candidate packages are available from successful [GitHub Actions runs](https://github.com/sgennadi/Microsoft365AuthRepair/actions/workflows/build.yml) on the feature/smart-repair-3 branch (sign-in may be required).
+
 ## Download
 
 | Platform | Download |

@@ -31,33 +31,43 @@ internal static class NativeWamDeployment
     internal static string SystemManifest =>
         Path.Combine(WindowsRoot, "SystemApps", NativeAppxProbe.BrokerFamily, "AppxManifest.xml");
 
-    private static bool IsSystemManifest(string candidate)
+    internal static string CloudManifest =>
+        Path.Combine(WindowsRoot, "SystemApps", NativeAppxProbe.CloudFamily, "AppxManifest.xml");
+
+    private static bool IsCloud(string mode) => mode is "cloud-check" or "cloud-register";
+    private static bool IsCheck(string mode) => mode is "check" or "cloud-check";
+    private static string Manifest(string mode) => IsCloud(mode) ? CloudManifest : SystemManifest;
+    private static string Family(string mode) => IsCloud(mode) ? NativeAppxProbe.CloudFamily : NativeAppxProbe.BrokerFamily;
+    private static NativeAppxEvidence Query(string mode) =>
+        IsCloud(mode) ? NativeAppxProbe.QueryCloud() : NativeAppxProbe.QueryBroker();
+
+    private static bool IsSystemManifest(string candidate, string mode = "register")
     {
         return Path.IsPathFullyQualified(candidate) &&
-            string.Equals(Path.GetFullPath(candidate), SystemManifest, StringComparison.OrdinalIgnoreCase);
+            string.Equals(Path.GetFullPath(candidate), Manifest(mode), StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void RequireManifest(string candidate)
+    private static void RequireManifest(string candidate, string mode)
     {
-        if (!IsSystemManifest(candidate)) throw new UnauthorizedAccessException("Unexpected WAM manifest path.");
+        if (!IsSystemManifest(candidate, mode)) throw new UnauthorizedAccessException("Unexpected WAM manifest path.");
         var windows = WindowsRoot;
         foreach (var directory in new[] { windows, Path.Combine(windows, "SystemApps"),
-            Path.Combine(windows, "SystemApps", NativeAppxProbe.BrokerFamily) })
+            Path.Combine(windows, "SystemApps", Family(mode)) })
         {
             var attributes = File.GetAttributes(directory);
             if ((attributes & FileAttributes.ReparsePoint) != 0 ||
                 (attributes & FileAttributes.Directory) == 0)
                 throw new IOException("Redirected or non-directory system package path.");
         }
-        var file = File.GetAttributes(SystemManifest);
+        var file = File.GetAttributes(Manifest(mode));
         if ((file & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
             throw new IOException("Redirected or non-file system package manifest.");
     }
 
     private static bool ValidMode(string mode) =>
-        mode is "probe" or "check" or "register" or "deep";
+        mode is "probe" or "check" or "register" or "deep" or "cloud-check" or "cloud-register";
 
-    private static bool IsMutation(string mode) => mode is "register" or "deep";
+    private static bool IsMutation(string mode) => mode is "register" or "deep" or "cloud-register";
 
     // Same user/session rule as the existing repair engine, tightened for
     // an elevated process without a verifiable interactive desktop owner.
@@ -77,6 +87,19 @@ internal static class NativeWamDeployment
         }
         else if (Identity.IsElevated())
             throw new UnauthorizedAccessException("Elevated process has no verified desktop owner.");
+    }
+
+    // No elevated or cross-user Live ID registration, cleanup, scheduling
+    // or policy bypass. Repeat checks inside the child immediately before use.
+    private static void RequireCloudContext()
+    {
+        if (Identity.IsElevated() || UserProfileHealth.CurrentContext() != "CURRENT_USER")
+            throw new UnauthorizedAccessException("Use the affected non-elevated Windows account.");
+        if (RepairPreflightProbe.DetectOfficeApps(Identity.SessionId()).Item1)
+            throw new InvalidOperationException("Close Office, Outlook, Teams and OneDrive first.");
+        var policy = EnterprisePolicyProbe.Capture(true);
+        if (policy.NeedsRepairReview || !policy.FullyReadForScope(true))
+            throw new UnauthorizedAccessException("Enterprise settings require review.");
     }
 
     internal static DeploymentOptions Options(bool deep, bool targetShutdownSupported) =>
@@ -111,17 +134,18 @@ internal static class NativeWamDeployment
             if (mode != "probe")
             {
                 RequireContext(sid);
+                if (IsCloud(mode)) RequireCloudContext();
                 stage = "MANIFEST";
-                RequireManifest(SystemManifest);
+                RequireManifest(Manifest(mode), mode);
             }
             stage = "CAPABILITY";
             RequireCapability();
             if (mode == "probe") return new("READY", stage, 0);
 
-            if (mode == "check")
+            if (IsCheck(mode))
             {
                 stage = "QUERY";
-                var evidence = NativeAppxProbe.QueryBroker();
+                var evidence = Query(mode);
                 if (evidence.State == "UNKNOWN") return Unverified(stage, evidence.HResult);
                 // A missing or unhealthy registration is a legitimate
                 // repair target. This check cannot guarantee a later
@@ -136,8 +160,8 @@ internal static class NativeWamDeployment
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(150));
                 var manager = new PackageManager();
-                var options = Options(mode == "deep", TargetShutdownAvailable());
-                var operation = manager.RegisterPackageAsync(new Uri(SystemManifest, UriKind.Absolute),
+                var options = Options(mode is "deep" or "cloud-register", TargetShutdownAvailable());
+                var operation = manager.RegisterPackageAsync(new Uri(Manifest(mode), UriKind.Absolute),
                     null, options);
                 return await operation.AsTask(timeout.Token).ConfigureAwait(false);
             }).GetAwaiter().GetResult();
@@ -146,7 +170,7 @@ internal static class NativeWamDeployment
                 return Unverified(stage, extended);
 
             stage = "VERIFY";
-            var post = NativeAppxProbe.QueryBroker();
+            var post = Query(mode);
             return post is { State: "PRESENT", Status: "OK" }
                 ? new("VERIFIED", stage, 0) : Unverified(stage, post.HResult);
         }
@@ -171,12 +195,12 @@ internal static class NativeWamDeployment
         bool valid = p[1] switch
         {
             "READY" => hr == 0 && (mode == "probe" && p[2] == "CAPABILITY" ||
-                mode == "check" && p[2] == "QUERY"),
+                IsCheck(mode) && p[2] == "QUERY"),
             "VERIFIED" => hr == 0 && IsMutation(mode) && p[2] == "VERIFY",
             "NOT_VERIFIED" => hr != 0 &&
                 (p[2] is "CONTEXT" or "CAPABILITY" ||
                  mode != "probe" && p[2] == "MANIFEST" ||
-                 mode == "check" && p[2] == "QUERY" ||
+                 IsCheck(mode) && p[2] == "QUERY" ||
                  IsMutation(mode) && p[2] is "REGISTER" or "VERIFY"),
             _ => false
         };
@@ -200,9 +224,10 @@ internal static class NativeWamDeployment
 
     private static void Execute(string mode, string manifest)
     {
-        RequireManifest(manifest);
+        RequireManifest(manifest, mode);
         string sid = Identity.CurrentSid();
         RequireContext(sid);
+        if (IsCloud(mode)) RequireCloudContext();
         NativeWamResult result;
         try
         {
@@ -224,6 +249,12 @@ internal static class NativeWamDeployment
                 unchecked((int)result.HResult));
     }
 
+    internal static void RegisterCloud()
+    {
+        Execute("cloud-check", CloudManifest);
+        Execute("cloud-register", CloudManifest);
+    }
+
     internal static void CheckBeforeDeepRepair(string manifest) => Execute("check", manifest);
     internal static void Register(string manifest, bool deep) => Execute(deep ? "deep" : "register", manifest);
 
@@ -238,6 +269,15 @@ internal static class NativeWamDeployment
             Options(false, false) == DeploymentOptions.ForceApplicationShutdown &&
             (Options(true, true) & DeploymentOptions.DevelopmentMode) == 0 &&
             IsSystemManifest(SystemManifest) &&
+            IsSystemManifest(CloudManifest, "cloud-register") &&
+            !IsSystemManifest(CloudManifest) &&
+            !IsSystemManifest(SystemManifest, "cloud-register") &&
+            !IsMutation("cloud-check") && IsMutation("cloud-register") &&
+            RunWorker("cloud-register", "INVALID") == 2 &&
+            Parse("cloud-check", Encode(ready)) == ready &&
+            Parse("cloud-register", Encode(verified)) == verified &&
+            Parse("cloud-check", Encode(verified)) is null &&
+            Parse("cloud-register", Encode(ready)) is null &&
             !IsSystemManifest(Path.Combine(WindowsRoot, "SystemApps", "other", "AppxManifest.xml")) &&
             !IsSystemManifest("AppxManifest.xml") &&
             !IsMutation("check") && !IsMutation("probe") &&

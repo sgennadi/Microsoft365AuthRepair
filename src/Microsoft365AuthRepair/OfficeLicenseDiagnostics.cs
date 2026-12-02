@@ -13,6 +13,7 @@ internal sealed record OfficeLicenseSnapshot(
     bool UserLicenseScopeChecked, bool? VNextSelected, int? VNextLicenseFiles,
     int? SharedLicenseFiles, bool MicrosoftVNextDiagAvailable)
 {
+    internal OfficeUpdateEvidence UpdateEvidence { get; init; } = OfficeUpdateEvidence.Unknown;
     internal bool HasLocalLicensingHints =>
         VNextSelected == true || VNextLicenseFiles > 0 || SharedLicenseFiles > 0;
 }
@@ -162,7 +163,8 @@ internal static class OfficeLicenseDiagnostics
         }
 
         return new OfficeLicenseSnapshot(installed, Family(ids), VersionOrUnknown(version),
-            sca, device, ownDesktopSession, vnext, vnextFiles, sharedFiles, MicrosoftToolPresent());
+            sca, device, ownDesktopSession, vnext, vnextFiles, sharedFiles, MicrosoftToolPresent())
+        { UpdateEvidence = installed ? OfficeUpdateEvidence.Capture() : OfficeUpdateEvidence.Unknown };
     }
 
     private static string YesNo(bool? value) => value switch
@@ -197,6 +199,7 @@ internal static class OfficeLicenseDiagnostics
         text.AppendLine(T("OFFICE LICENSING — READ-ONLY", "ЛИЦЕНЗИРОВАНИЕ OFFICE — ТОЛЬКО ЧТЕНИЕ", "רישוי Office — קריאה בלבד"));
         text.AppendLine(T("Installed product class: ", "Класс продукта: ", "סוג מוצר: ") + info.ProductFamily);
         text.AppendLine(T("Office build (inventory): ", "Сборка Office (инвентаризация): ", "גרסת Office: ") + info.OfficeVersion);
+        text.AppendLine(info.UpdateEvidence.Format());
         text.AppendLine("SharedComputerLicensing: " + YesNo(info.SharedComputerActivation));
         text.AppendLine("DeviceBasedLicensing: " + YesNo(info.DeviceBasedLicensing));
         if (info.UserLicenseScopeChecked)
@@ -224,7 +227,7 @@ internal static class OfficeLicenseDiagnostics
         var otherAdmin = good with { UserLicenseScopeChecked = false, VNextSelected = null,
             VNextLicenseFiles = null, SharedLicenseFiles = null };
         var missing = good with { VNextSelected = false, VNextLicenseFiles = 0, SharedLicenseFiles = 0 };
-        return good.HasLocalLicensingHints && !otherAdmin.HasLocalLicensingHints &&
+        return OfficeUpdateEvidence.SelfTest() && good.HasLocalLicensingHints && !otherAdmin.HasLocalLicensingHints &&
             !missing.HasLocalLicensingHints &&
             Summary(good).Length > 25 && Summary(good).Contains("NOT verified", StringComparison.OrdinalIgnoreCase) &&
             Summary(missing).Length > 20 &&
