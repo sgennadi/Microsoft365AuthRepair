@@ -32,6 +32,8 @@ internal static class Program
                 return NativeWamDeployment.RunWorker(args[1], args[2]);
             if (args.Length == 2 && args[0] == "--read-only-onedrive-installer")
                 return OneDriveInstallerTrust.RunWorker(args[1]);
+            if (args.Length == 1 && args[0] == "--onedrive-installer-rejection-self-test")
+                return OneDriveInstallerTrust.NativeRejectionSelfTest() ? 0 : 1;
             if (args.Length == 2 && args[0] == "--read-only-appx")
                 return NativeAppxProbe.RunWorker(args[1]);
             if (args.Length == 1 && args[0] == "--read-only-profile-health")
