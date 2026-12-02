@@ -991,6 +991,8 @@ internal sealed partial class MainForm : Form
             detail.Text += Environment.NewLine + Environment.NewLine + services.Format();
         if (lastPreflight?.ProfileHealth is { } profileHealth)
             detail.Text += Environment.NewLine + Environment.NewLine + profileHealth.Format();
+        if (lastPreflight?.EnterprisePolicy is { } policy)
+            detail.Text += Environment.NewLine + Environment.NewLine + policy.Format();
         if (lastPreflight?.LoginTransport is { } transport)
             detail.Text += Environment.NewLine + Environment.NewLine + transport.Summary();
         deviceSecurityCard.ShowResult(lastDeviceProtection);
@@ -1094,12 +1096,7 @@ internal sealed partial class MainForm : Form
             ": " + network + " · " + clock + Environment.NewLine + apps +
             Environment.NewLine + services +
             (check.ProfileHealth is { } profile ? Environment.NewLine + profile.Summary() : "") +
-            (check.AppxDeploymentRestricted == true
-                ? Environment.NewLine + UpdateUiText.T(
-                    "AppX enterprise deployment restriction detected (advisory only).",
-                    "Найдена политика AppX (только индикатор, не доказательство блокировки).",
-                    "זוהתה מדיניות AppX.")
-                : "");
+            (check.EnterprisePolicy is { } policy ? Environment.NewLine + policy.Summary() : "");
     }
 
     private void SetDiagnosticsCollapsed(bool collapsed)
@@ -1524,14 +1521,14 @@ internal sealed partial class MainForm : Form
         if (guided && (everyone || (full && !reinstall) || !lastDiagnosticComplete ||
             beforeRepair is not { CurrentUserContext: true, MicrosoftLoginReachable: true,
                 ClockAcceptable: true, OfficeAppsRunning: false } ||
-            beforeRepair.AppxDeploymentRestricted == true ||
+            beforeRepair.NeedsPolicyReview ||
             beforeRepair.Services?.CoreReadyForReview != true ||
             beforeRepair.ProfileHealth?.ReadyForCleanup != true))
         {
             ShowStatus(UpdateUiText.T(
-                "Guided repair paused: close Office apps and verify the network, time, service and user checks again.",
-                "Восстановление приостановлено: закройте Office и повторите проверку сети, времени, служб и пользователя.",
-                "התיקון נעצר: סגור Office ובדוק שוב רשת, שעה, שירותים ומשתמש."), UiGlyph.Info);
+                "Guided repair paused: close Office apps and verify the network, time, services, enterprise settings and user checks again.",
+                "Восстановление приостановлено: закройте Office и повторите проверку сети, времени, служб, корпоративных настроек и пользователя.",
+                "התיקון נעצר: סגור Office ובדוק שוב רשת, שעה, שירותים, הגדרות ארגוניות ומשתמש."), UiGlyph.Info);
             return;
         }
         if (full && !everyone && beforeRepair?.ProfileHealth?.ReadyForCleanup != true)

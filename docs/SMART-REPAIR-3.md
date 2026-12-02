@@ -25,8 +25,19 @@ References: https://learn.microsoft.com/en-us/windows/win32/api/userenv/nf-usere
 
 The guided symptom dialog accepts a code or a pasted error message of at most 4096 characters; an oversized paste is rejected using a sentinel character. Only a canonical error code enters session evidence. The accepted input is replaced with that code. No raw text is saved, logged or sent; users are asked not to paste credentials or tokens. Multiple distinct AADSTS codes or incompatible HRESULT signals are ambiguous and require manual selection. A single AADSTS code may take precedence over the known CAA20003 wrapper. Signed and unsigned access-denied HRESULTs normalize to 80070005. Parsing has an input-size and regex time bound and rejects non-ASCII numeric code spellings. Existing guide code-only search remains unchanged except for the shared parser and signed decimal lookup. No new automated repair eligibility or main-window controls. Regression checks cover mixed codes, duplicate codes, oversized input, normalization, and raw-input disposal.
 
+## Phase 4 — Enterprise configuration diagnostics
+
+Check reads ten fixed DWORD settings for AppX deployment, workplace registration, Office 16.0 sign-in restrictions, legacy WAM overrides, and FSLogix profile/identity roaming. Machine values use the native registry view; HKCU values are skipped in a wrong-user context. Missing, explicit values and unavailable/invalid values remain distinct. Policy and ordinary Office settings are shown separately without claiming effective precedence. The compact summary and existing Advanced technical details contain only categorical local findings. A detected AppX restriction, sign-in block for both Office account types, or legacy WAM override pauses guided repair and its preflight recheck; the missing-broker path now checks this before recommending re-registration. Organization-only or personal-only sign-in, workplace registration restrictions and FSLogix settings are contextual findings, not automatic failures. No GPO, registry values, tenant policies, ACLs or device registration are modified. This is not an RSoP, cloud Office policy, Intune/MDM or Conditional Access evaluation; it does not prove FSLogix attachment or inspect arbitrary policy values. No anonymous payload changes. Explicit manual repair remains subject to the existing safeguards.
+
+References:
+- https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-applicationmanagement#blocknonadminuserinstall
+- https://learn.microsoft.com/en-us/entra/identity/devices/faq
+- https://learn.microsoft.com/en-us/troubleshoot/sharepoint/sync/onedrive-for-business-sync-returns-error
+- https://learn.microsoft.com/en-us/entra/identity/conditional-access/concept-continuous-access-evaluation
+- https://learn.microsoft.com/en-us/fslogix/reference-configuration-settings
+
 ## Remaining agreed scope
 
-Enterprise policy diagnostics, read-only Enterprise CLI, update authenticity review, and pilot verification across Windows versions. Keep Check / Repair / Advanced layout and local-first data handling. Do not add an automatic destructive operation, upload or security policy bypass.
+Read-only Enterprise CLI, update authenticity review, and pilot verification across Windows versions. Keep Check / Repair / Advanced layout and local-first data handling. Do not add an automatic destructive operation, upload or security policy bypass.
 
 CI checks pure classification, stale-query rejection, redirect scenario and existing regression tests. Live login, repair mutations and actual tenant/device configuration require pilot validation.

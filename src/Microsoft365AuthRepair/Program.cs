@@ -119,6 +119,7 @@ internal static class Program
                     ("Local repair history schema, bounds and timeline validation", LocalRepairHistory.SelfTest),
                     ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
+                    ("Enterprise registry evidence, wrong-user exclusion and classification", EnterprisePolicyProbe.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),
                     ("Native AppX evidence, fixed families and strict worker protocol", NativeAppxProbe.SelfTest),
                     ("WAM services viewer", WamServiceForm.SelfTest),

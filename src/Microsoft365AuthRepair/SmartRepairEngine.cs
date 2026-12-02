@@ -154,6 +154,16 @@ internal static class SmartRepairEngine
                     "Откройте WAM services в Diagnostics & reports и проверьте с IT требуемую конфигурацию. Не очищайте кеши до проверки службы.",
                     "פתח שירותי WAM באבחון ודוחות ובדוק את התצורה עם IT לפני ניקוי מטמונים."), false, true);
 
+        if (preflight?.NeedsPolicyReview == true)
+            return new(SmartRepairAction.ReviewPolicy,
+                T("Review enterprise sign-in settings", "Проверьте корпоративные настройки входа", "בדוק הגדרות כניסה ארגוניות"),
+                T("An AppX restriction, Office sign-in block or legacy WAM override was found. This is configuration evidence, not proof of the root cause.",
+                    "Найдено ограничение AppX, запрет входа Office или устаревшая настройка WAM. Это признак конфигурации, а не доказательство причины.",
+                    "נמצאה מגבלת AppX, חסימת כניסה ל-Office או הגדרת WAM ישנה. אין זו הוכחה לסיבת הכשל."),
+                T("Review Enterprise settings in the technical details and ask IT to verify the intended policy and relevant events. Do not change policy or disable security automatically.",
+                    "Проверьте корпоративные настройки в технических подробностях и уточните в IT действующие политики и события. Не меняйте политики и защиту автоматически.",
+                    "בדוק את הגדרות הארגון בפרטים הטכניים ופנה ל-IT. אין לשנות מדיניות או הגנה באופן אוטומטי."), false, true);
+
         if (SignalIs(wam, "BrokerPlugin", WamSignalState.Attention))
         {
             var blocked = preflight?.OfficeAppsRunning == true;
@@ -175,17 +185,6 @@ internal static class SmartRepairEngine
                         "אשר רישום WAM מחדש ללא מחיקת מטמון."),
                 true, false);
         }
-
-        if (preflight?.AppxDeploymentRestricted == true &&
-            !SignalIs(wam, "BrokerPlugin", WamSignalState.Good))
-            return new(SmartRepairAction.ReviewPolicy,
-                T("AppX deployment policy may interfere", "Политика AppX может мешать", "מדיניות AppX עשויה להפריע"),
-                T("A deployment restriction was found, but this alone does not prove WAM registration is blocked.",
-                  "Найдена политика установки приложений, но это ещё не доказательство блокировки WAM.",
-                  "נמצאה מדיניות AppX אך אין הוכחה לחסימה."),
-                T("Ask IT to inspect AppX deployment events and enterprise policy.",
-                  "Проверьте с IT события AppX и корпоративные политики.",
-                  "בדוק מדיניות ואירועי AppX."), false, true);
 
         if (office is { Installed: true } &&
             office.ProductFamily.Contains("volume", StringComparison.OrdinalIgnoreCase))
@@ -240,15 +239,6 @@ internal static class SmartRepairEngine
         var basic = Evaluate(wam, office, preflight, ownDesktopAccount, deviceProtection);
         if (!completeScan || !ownDesktopAccount || preflight?.CurrentUserContext == false)
             return basic with { SafeToOfferRepair = false };
-        if (preflight?.AppxDeploymentRestricted == true)
-            return new(SmartRepairAction.ReviewPolicy,
-                T("Review AppX deployment policy", "Проверьте политику AppX", "בדוק מדיניות AppX"),
-                T("An explicit local restriction was detected; it is not proof of the root cause.",
-                    "Найдено ограничение установки приложений; оно не доказывает причину ошибки.",
-                    "זוהתה מגבלת התקנה מקומית; אין זו הוכחה לסיבת הכשל."),
-                T("Review Windows event logs and enterprise policy before WAM repair.",
-                    "Проверьте журналы Windows и корпоративную политику перед восстановлением WAM.",
-                    "בדוק יומני Windows ומדיניות הארגון לפני תיקון WAM."), false, true);
         if (basic.Action is SmartRepairAction.ReviewDeviceTrust or SmartRepairAction.ReviewTpmState
             or SmartRepairAction.ReviewTpmAttestation or SmartRepairAction.ReviewWritableDc
             or SmartRepairAction.ReviewBitLocker or SmartRepairAction.ReviewNetwork
@@ -322,7 +312,7 @@ internal static class SmartRepairEngine
         {
             bool safe = preflight is { CurrentUserContext: true, MicrosoftLoginReachable: true,
                 ClockAcceptable: true, OfficeAppsRunning: false } &&
-                preflight.AppxDeploymentRestricted != true &&
+                !preflight.NeedsPolicyReview &&
                 preflight.Services?.CoreReadyForReview == true &&
                 SignalIs(wam, "BrokerPlugin", WamSignalState.Good) &&
                 (SignalIs(wam, "AzureAdPrt", WamSignalState.Good) ||
@@ -344,7 +334,7 @@ internal static class SmartRepairEngine
                     : T("Close Office, Outlook and Teams; verify the broker, clock, connectivity, account context and AppX policy using Check & Diagnose before cleanup.",
                         "Закройте Office, Outlook и Teams. Проверьте BrokerPlugin, часы, сеть, контекст пользователя и политики AppX перед очисткой.",
                         "סגור Office, Outlook ו-Teams ובדוק Broker, שעון, רשת, משתמש ומדיניות AppX לפני ניקוי."),
-                safe, preflight?.AppxDeploymentRestricted == true);
+                safe, preflight?.NeedsPolicyReview == true);
         }
 
         if (issue is not null && basic.Action != SmartRepairAction.ReRegisterWam)
@@ -388,6 +378,12 @@ internal static class SmartRepairEngine
             Check(e with { ErrorCode = "AADSTS53003" }).Action == SmartRepairAction.ReviewSignInError &&
             !Check(e, pre with { OfficeAppsRunning = true }).SafeToOfferRepair &&
             !Check(e, pre with { AppxDeploymentRestricted = true }).SafeToOfferRepair &&
+            Check(e, pre with { EnterprisePolicy = EnterprisePolicySnapshot.Unknown with
+                { OfficeSignInPolicy = PolicyValue.Three } }).Action == SmartRepairAction.ReviewPolicy &&
+            !Check(e, pre with { EnterprisePolicy = EnterprisePolicySnapshot.Unknown with
+                { DisableAadWamLocal = PolicyValue.One } }).SafeToOfferRepair &&
+            Check(e, pre with { EnterprisePolicy = EnterprisePolicySnapshot.Unknown with
+                { OfficeSignInPolicy = PolicyValue.Two, WorkplaceJoinBlock = PolicyValue.One } }).SafeToOfferRepair &&
             !Check(e, pre with { MicrosoftLoginReachable = false }).SafeToOfferRepair &&
             !Check(e, pre with { ClockAcceptable = null }).SafeToOfferRepair &&
             !Check(e, pre with { Services = null }).SafeToOfferRepair &&
@@ -417,6 +413,8 @@ internal static class SmartRepairEngine
             null, null, true, null, null, null, false);
         return Evaluate(baseResult, null, basePreflight, true).Action == SmartRepairAction.VerifyAppSignIn &&
             Evaluate(missingBroker, null, basePreflight, true).Action == SmartRepairAction.ReRegisterWam &&
+            Evaluate(missingBroker, null, basePreflight with { AppxDeploymentRestricted = true }, true)
+                .Action == SmartRepairAction.ReviewPolicy &&
             Evaluate(deviceFailed, null, basePreflight, true).Action == SmartRepairAction.ReviewDeviceTrust &&
             !Evaluate(deviceFailed, null, basePreflight, true).SafeToOfferRepair &&
             Evaluate(brokenKeyAndBroker, null, basePreflight, true).Action ==
