@@ -611,7 +611,7 @@ internal static class UpdateHandoff
 
     private static bool RegexVersion(string v) =>
         System.Text.RegularExpressions.Regex.IsMatch(v,
-            @"\A\d+\.\d+\.\d+(?:-preview\.\d+)?\z",
+            @"\A[0-9]+\.[0-9]+\.[0-9]+(?:-(?:preview|rc)\.[0-9]+)?\z",
             System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static async Task<bool> HealthProbe(string installedExe, CancellationToken ct)
@@ -1151,8 +1151,15 @@ internal static class UpdateHandoff
     internal static bool SelfTest()
     {
         return TransactionFixtureSelfTest() && SuccessfulCleanupSelfTest() && RecoveryFileSelfTest() && RecoveryGuardSelfTest() && TransactionOutcomeSelfTest() && TargetLeaseSelfTest() && AllowsAutomaticInstall(false) && !AllowsAutomaticInstall(true) && ArchiveBindingSelfTest() &&
-            RegexVersion("1.0.2-preview.3")
+            RegexVersion(Repair.Version)
+            && RegexVersion("1.0.2-preview.3")
+            && RegexVersion("1.0.11-rc.1")
             && RegexVersion("1.2.3")
+            && !RegexVersion("1.0.11-rc")
+            && !RegexVersion("1.0.11-rc.1-extra")
+            && !RegexVersion("1.0.11-rc.1/other")
+            && !RegexVersion("1.0.11-beta.1")
+            && !RegexVersion("1.0.11-rc.١")
             && !RegexVersion("0.0.3 && whoami")
             && !RegexVersion("../evil")
             && Sha(new string('a', 64)) &&
