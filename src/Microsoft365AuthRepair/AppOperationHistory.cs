@@ -57,6 +57,48 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
     DateTimeOffset? FinishedUtc, AppOperationOutcome Outcome, AppOperationEvidence Before,
     DateTimeOffset? ObservedUtc, AppOperationEvidence? After)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public SignInTrial AppSignIn { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ReportedUtc { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? FirstFailureReportedUtc { get; init; }
+
+    internal SignInApplication SignInTarget => Kind switch
+    {
+        AppOperationKind.TeamsSettings => SignInApplication.Teams,
+        AppOperationKind.OutlookClassic => SignInApplication.ClassicOutlook,
+        AppOperationKind.OutlookSettings or AppOperationKind.OutlookNew or AppOperationKind.OutlookResetNew => SignInApplication.NewOutlook,
+        _ => SignInApplication.Unspecified
+    };
+
+    // Changing migration preferences is not a sign-in operation.
+    internal bool CanReportSignIn => FinishedUtc is not null &&
+        AppSignInAttribution.IsSpecific(SignInTarget) && Valid();
+
+    internal AppOperationEntry? ReportSignIn(SignInTrial trial, DateTimeOffset now)
+    {
+        if (!CanReportSignIn || trial is not (SignInTrial.Works or SignInTrial.Fails) ||
+            now < FinishedUtc!.Value || (ReportedUtc is { } previous && now < previous))
+            return null;
+        return this with
+        {
+            AppSignIn = trial, ReportedUtc = now,
+            FirstFailureReportedUtc = FirstFailureReportedUtc ??
+                (trial == SignInTrial.Fails ? now : (DateTimeOffset?)null)
+        };
+    }
+
+    private bool ValidSignIn() =>
+        AppSignIn == SignInTrial.Unknown
+            ? ReportedUtc is null && FirstFailureReportedUtc is null
+            : AppSignIn is (SignInTrial.Works or SignInTrial.Fails) &&
+              AppSignInAttribution.IsSpecific(SignInTarget) &&
+              FinishedUtc is { } finished && ReportedUtc is { } reported && reported >= finished &&
+              (FirstFailureReportedUtc is { } failure
+                  ? failure >= finished && failure <= reported
+                  : AppSignIn == SignInTrial.Works);
+
     internal bool IsTeams => Kind == AppOperationKind.TeamsSettings;
     internal bool IsSettings => Kind is AppOperationKind.TeamsSettings or AppOperationKind.OutlookSettings;
     internal string Label => Kind switch
@@ -82,7 +124,7 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
     internal bool Valid() =>
         Guid.TryParseExact(RunId, "N", out var id) && id != Guid.Empty && id.ToString("N") == RunId &&
         Enum.IsDefined(Kind) && Enum.IsDefined(Outcome) && StartedUtc != default &&
-        Before is not null && Before.Valid(IsTeams) &&
+        Before is not null && Before.Valid(IsTeams) && ValidSignIn() &&
         (Outcome != AppOperationOutcome.SettingsRequested || IsSettings) &&
         (Outcome != AppOperationOutcome.LocalCommandVerified || !IsSettings) &&
         (Outcome == AppOperationOutcome.Started
@@ -100,7 +142,13 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
         "Before: " + Before.Format() + Environment.NewLine +
         "After: " + (After is null ? "NOT CHECKED" : After.Format()) + Environment.NewLine +
         "Observed UTC: " + (ObservedUtc?.ToUniversalTime().ToString("u") ?? "NOT CHECKED") + Environment.NewLine +
-        "Actual app sign-in: NOT VERIFIED" + Environment.NewLine +
+        (AppSignIn == SignInTrial.Unknown ? "Actual app sign-in: NOT VERIFIED" :
+            "Actual app sign-in (user reported): " + SignInTarget + " / " + AppSignIn +
+            Environment.NewLine + "Reported UTC: " + ReportedUtc!.Value.ToUniversalTime().ToString("u") +
+            (FirstFailureReportedUtc is { } failure
+                ? Environment.NewLine + "First failure reported UTC: " + failure.ToUniversalTime().ToString("u") +
+                  (AppSignIn == SignInTrial.Works ? " | Later sign-in reported working; exact recovery time unknown." : "")
+                : "")) + Environment.NewLine +
         "SettingsRequested means only that Windows Settings was requested, not that Repair or Reset was performed. Local evidence is not proof of recovery or causation.";
 }
 
@@ -189,13 +237,33 @@ internal static class AppOperationHistory
         catch (Exception ex) when (ex is not OutOfMemoryException) { return new([], "UNAVAILABLE", 0); }
     }
 
-    // Only the exact newly created run is updated. Never import or execute
-    // old records. Registry failure is reported; it is not a repair result.
+    // Serialize updates for the same account across application instances
+    // and sessions. Compare the complete previous record while holding the
+    // lease, so a late report cannot overwrite a newer post-check or report.
+    // This is coordination, not a security boundary for user-writable HKCU.
     private static bool TrySave(string sid, AppOperationEntry entry, AppOperationEntry? previous)
     {
         try
         {
             if (!OwnLimitedUser(sid) || !entry.Valid()) return false;
+            string suffix = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(sid.ToUpperInvariant())));
+            using var lease = new Mutex(false, @"Global\Microsoft365AuthRepair.AppHistory." + suffix);
+            bool held = false;
+            try
+            {
+                try { held = lease.WaitOne(TimeSpan.FromSeconds(2)); }
+                catch (AbandonedMutexException) { held = true; }
+                if (!held || !OwnLimitedUser(sid)) return false;
+                return SaveUnderLease(entry, previous);
+            }
+            finally { if (held) lease.ReleaseMutex(); }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
+    }
+
+    private static bool SaveUnderLease(AppOperationEntry entry, AppOperationEntry? previous)
+    {
             using var key = Registry.CurrentUser.CreateSubKey(KeyPath, writable: true);
             if (key is null || key.ValueCount > MaxValues) return false;
             var existing = ReadEntry(key, entry.RunId);
@@ -214,8 +282,6 @@ internal static class AppOperationHistory
                             key.DeleteValue(old.RunId, throwOnMissingValue: false);
             }
             return true;
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
     }
 
     internal static AppOperationEntry? TryStart(string sid, AppOperationKind kind, AppOperationEvidence evidence)
@@ -239,6 +305,12 @@ internal static class AppOperationHistory
         return entry != previous && TrySave(sid, entry, previous) ? entry : null;
     }
 
+    internal static AppOperationEntry? TryReportSignIn(string sid, AppOperationEntry previous, SignInTrial trial)
+    {
+        var updated = previous.ReportSignIn(trial, DateTimeOffset.UtcNow);
+        return updated is not null && TrySave(sid, updated, previous) ? updated : null;
+    }
+
     internal static bool SelfTest()
     {
         var now = DateTimeOffset.UtcNow;
@@ -249,8 +321,31 @@ internal static class AppOperationHistory
         var bad = complete with { Before = evidence with { Package = "private@example.test" } };
         var outlook = AppOperationEntry.Start(OutlookKind(OutlookAction.ResetNew), evidence, now)
             .Finish(AppOperationOutcome.LocalCommandVerified, now.AddSeconds(1));
+        var failed = after.ReportSignIn(SignInTrial.Fails, now.AddHours(1));
+        var recovered = failed?.ReportSignIn(SignInTrial.Works, now.AddHours(3));
+        var migration = AppOperationEntry.Start(OutlookKind(OutlookAction.StopLocalMigration), evidence, now)
+            .Finish(AppOperationOutcome.LocalCommandVerified, now.AddSeconds(1));
         string encoded = Encode(after);
-        return started.Valid() && complete.Valid() && after.Valid() && outlook.Valid() &&
+        return failed is not null && recovered is not null && recovered.Valid() &&
+            Decode(recovered.RunId, Encode(recovered)) == recovered &&
+            recovered.FirstFailureReportedUtc == now.AddHours(1) &&
+            recovered.ReportedUtc == now.AddHours(3) &&
+            recovered.Outcome == AppOperationOutcome.SettingsRequested &&
+            recovered.After == after.After &&
+            recovered.Format().Contains("exact recovery time unknown", StringComparison.Ordinal) &&
+            after.SignInTarget == SignInApplication.Teams && outlook.SignInTarget == SignInApplication.NewOutlook &&
+            !started.CanReportSignIn && !migration.CanReportSignIn &&
+            started.ReportSignIn(SignInTrial.Works, now.AddHours(1)) is null &&
+            migration.ReportSignIn(SignInTrial.Works, now.AddHours(1)) is null &&
+            after.ReportSignIn(SignInTrial.NotAvailable, now.AddHours(1)) is null &&
+            after.ReportSignIn(SignInTrial.Works, now) is null &&
+            recovered.ReportSignIn(SignInTrial.Fails, now.AddHours(2)) is null &&
+            !(after with { AppSignIn = SignInTrial.Works }).Valid() &&
+            !(failed with { FirstFailureReportedUtc = null }).Valid() &&
+            !(after with { ReportedUtc = now }).Valid() &&
+            !encoded.Contains("\"AppSignIn\"", StringComparison.Ordinal) &&
+            Decode(after.RunId, encoded)?.AppSignIn == SignInTrial.Unknown &&
+            started.Valid() && complete.Valid() && after.Valid() && outlook.Valid() &&
             Decode(after.RunId, encoded) == after &&
             Decode(started.RunId, Encode(started)) == started &&
             Decode(Guid.NewGuid().ToString("N"), encoded) is null &&

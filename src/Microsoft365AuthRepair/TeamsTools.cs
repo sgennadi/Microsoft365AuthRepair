@@ -116,6 +116,7 @@ internal sealed class TeamsToolsForm : Form
     };
     private readonly Button check = AppToolsLayout.CheckButton();
     private readonly Button settings = UiTheme.CreateActionButton(T("Windows app settings", "Настройки приложений Windows", "הגדרות יישומים ב-Windows"));
+    private readonly Button reportSignIn = AppOperationSignInUi.CreateButton();
     private readonly Button copy = AppToolsLayout.CopyButton();
     private readonly Button close = AppToolsLayout.CloseButton();
 
@@ -138,13 +139,15 @@ internal sealed class TeamsToolsForm : Form
                 "Проверка Teams и WebView2 без изменений. Для перехода к Repair выполните Check & Diagnose в Advanced, выберите Teams в разделе симптомов и укажите, работает ли этот аккаунт в браузере. Откройте Teams Tools из рекомендации.",
                 "בדיקת Teams ו-WebView2 לקריאה בלבד. לתיקון, בצע Check & Diagnose במתקדם, בחר Teams בתסמיני הכניסה וציין אם אותו חשבון עובד בדפדפן. פתח כלי Teams מתוך ההמלצה.");
         AppToolsLayout.Mount(this, "Teams", description, output, status,
-            AppToolsLayout.Actions(settings), check, copy, close);
+            AppToolsLayout.Actions(settings, reportSignIn), check, copy, close);
+        UiIcons.Assign(reportSignIn, UiGlyph.Success);
         UiIcons.Assign(settings, UiGlyph.Repair);
         UiIcons.TrackDpi(this);
         RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
         RightToLeftLayout = UiStrings.Language == "he";
         check.Click += async (_, _) => await RefreshAsync(false);
         settings.Click += async (_, _) => await RefreshAsync(true);
+        reportSignIn.Click += async (_, _) => await ReportSignInAsync();
         copy.Click += (_, _) =>
         {
             try
@@ -167,15 +170,34 @@ internal sealed class TeamsToolsForm : Form
     private void UpdateButtons()
     {
         check.Enabled = !working && allowed;
+        reportSignIn.Enabled = !working && allowed && pendingHistoryObservation?.CanReportSignIn == true;
         close.Enabled = !working;
         copy.Enabled = !working && allowed && output.TextLength > 0;
         settings.Enabled = !working && TeamsToolsService.CanOpenSettings(snapshot, scenario, allowed);
+    }
+
+    private async Task ReportSignInAsync()
+    {
+        if (working || !reportSignIn.Enabled || pendingHistoryObservation is not { } record) return;
+        working = true;
+        UpdateButtons();
+        try
+        {
+            var updated = await AppOperationSignInUi.ReportAsync(this, target.Sid, record);
+            if (updated is not null)
+            {
+                pendingHistoryObservation = updated;
+                status.Text = AppOperationSignInUi.SavedText(updated);
+            }
+        }
+        finally { working = false; UpdateButtons(); }
     }
 
     private async Task RefreshAsync(bool openSettings)
     {
         if (working || !allowed || (openSettings && !settings.Enabled)) return;
         working = true;
+        if (openSettings) pendingHistoryObservation = null;
         snapshot = null;
         output.Clear();
         UpdateButtons();
@@ -212,11 +234,11 @@ internal sealed class TeamsToolsForm : Form
                     : T("Review package, WebView2 and browser results before local repair. No changes made.",
                         "До ремонта проверьте пакет, WebView2 и вход в браузере. Изменений нет.",
                         "בדוק חבילה, WebView2 וכניסה בדפדפן לפני תיקון. לא בוצעו שינויים.");
-                if (pendingHistoryObservation is { } previous)
+                if (pendingHistoryObservation is { After: null } previous)
                 {
                     var evidence = AppOperationEvidence.FromTeams(snapshot);
                     var observed = await Task.Run(() => AppOperationHistory.TryObserve(target.Sid, previous, evidence));
-                    if (observed is not null) pendingHistoryObservation = null;
+                    if (observed is not null) pendingHistoryObservation = observed;
                     status.Text += Environment.NewLine + (observed is null
                         ? T("History: post-check not saved.", "История: повторная проверка не сохранена.", "היסטוריה: בדיקה חוזרת לא נשמרה.")
                         : T("History: local post-check saved; sign-in not verified.", "История: повторная проверка сохранена; вход не подтверждён.", "היסטוריה: הבדיקה נשמרה; הכניסה לא אומתה."));
@@ -239,7 +261,7 @@ internal sealed class TeamsToolsForm : Form
             true, SignInScenarioEvidence.Empty);
         form.CreateControl();
         return AppToolsLayout.Verify(form, form.check, form.copy, form.close, form.output) &&
-            !form.check.Enabled && !form.settings.Enabled && !form.copy.Enabled && form.close.Enabled &&
-            form.output.ReadOnly && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 4);
+            !form.check.Enabled && !form.settings.Enabled && !form.reportSignIn.Enabled && !form.copy.Enabled && form.close.Enabled &&
+            form.output.ReadOnly && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 5);
     }
 }

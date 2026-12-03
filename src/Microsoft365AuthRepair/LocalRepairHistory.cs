@@ -243,7 +243,8 @@ internal sealed class LocalRepairHistoryForm : Form
 {
     // Merge presentation only. Do not copy OneDrive records into the WAM
     // registry key, change its recovery guard, or acquire its write lease.
-    private sealed record ListEntry(DateTimeOffset StartedUtc, string Label, string Details)
+    private sealed record ListEntry(DateTimeOffset StartedUtc, string Label, string Details,
+        AppOperationEntry? Operation = null)
     {
         public override string ToString() =>
             StartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + " | " + Label;
@@ -254,7 +255,8 @@ internal sealed class LocalRepairHistoryForm : Form
                 " sign-in: " + value.AppSignIn, value.Format());
 
         internal static ListEntry FromAppOperation(AppOperationEntry value) =>
-            new(value.StartedUtc, value.Label + " | " + value.Outcome, value.Format());
+            new(value.StartedUtc, value.Label + " | " + value.Outcome + " | Sign-in: " +
+                value.AppSignIn, value.Format(), value);
 
         internal static ListEntry FromOneDrive(OneDriveRecoveryEntry value)
         {
@@ -288,6 +290,7 @@ internal sealed class LocalRepairHistoryForm : Form
         ScrollBars = ScrollBars.Both, BackColor = SystemColors.Window
     };
     private readonly Button refresh = UiTheme.CreateActionButton(T("Refresh", "Обновить", "רענן"), primary: true);
+    private readonly Button reportSignIn = AppOperationSignInUi.CreateButton();
     private readonly Button copy = UiTheme.CreateActionButton(T("Copy selected", "Копировать выбранное", "העתק נבחר"));
     private readonly Button close = UiTheme.CreateActionButton(T("Close", "Закрыть", "סגור"));
     private bool reading;
@@ -307,7 +310,7 @@ internal sealed class LocalRepairHistoryForm : Form
             "Локальная история: до 100 ремонтов WAM/Office, до 100 операций Outlook/Teams и последняя операция OneDrive текущего пользователя. Выберите запись. Это не журнал аудита; задания смотрите в Task status & user logs.",
             "היסטוריה מקומית: עד 100 תיקוני WAM/Office, עד 100 פעולות Outlook/Teams ופעולת OneDrive האחרונה של המשתמש. בחר רשומה לעיון. לא יומן ביקורת; משימות מתוזמנות מוצגות ביומני המשימות.");
         entries.AccessibleName = T("Previous repairs", "Предыдущие восстановления", "תיקונים קודמים");
-        copy.Enabled = false;
+        copy.Enabled = reportSignIn.Enabled = false;
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14),
             ColumnCount = 1, RowCount = 5 };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -321,7 +324,8 @@ internal sealed class LocalRepairHistoryForm : Form
         root.Controls.Add(output, 0, 2);
         root.Controls.Add(status, 0, 3);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        actions.Controls.AddRange([refresh, copy, close]);
+        actions.Controls.AddRange([refresh, reportSignIn, copy, close]);
+        UiIcons.Assign(reportSignIn, UiGlyph.Success);
         root.Controls.Add(actions, 0, 4);
         root.SizeChanged += (_, _) => description.MaximumSize = status.MaximumSize =
             new Size(Math.Max(180, root.ClientSize.Width - root.Padding.Horizontal - 14), 0);
@@ -332,6 +336,7 @@ internal sealed class LocalRepairHistoryForm : Form
         UiIcons.TrackDpi(this);
         entries.SelectedIndexChanged += (_, _) => ShowSelected();
         refresh.Click += async (_, _) => await ReloadAsync();
+        reportSignIn.Click += async (_, _) => await ReportSelectedAsync();
         Shown += async (_, _) => await ReloadAsync();
         close.Click += (_, _) => Close();
         CancelButton = close;
@@ -351,6 +356,32 @@ internal sealed class LocalRepairHistoryForm : Form
     {
         output.Text = entries.SelectedItem is ListEntry entry ? entry.Details : "";
         copy.Enabled = !reading && entries.SelectedItem is ListEntry;
+        reportSignIn.Enabled = !reading && entries.SelectedItem is ListEntry { Operation: { CanReportSignIn: true } };
+    }
+
+    private async Task ReportSelectedAsync()
+    {
+        if (reading || !reportSignIn.Enabled ||
+            entries.SelectedItem is not ListEntry { Operation: { } record }) return;
+        int index = entries.SelectedIndex;
+        reading = true;
+        refresh.Enabled = close.Enabled = copy.Enabled = reportSignIn.Enabled = entries.Enabled = false;
+        try
+        {
+            var updated = await AppOperationSignInUi.ReportAsync(this, Identity.CurrentSid(), record);
+            if (updated is not null)
+            {
+                entries.Items[index] = ListEntry.FromAppOperation(updated);
+                entries.SelectedIndex = index;
+                status.Text = AppOperationSignInUi.SavedText(updated);
+            }
+        }
+        finally
+        {
+            reading = false;
+            refresh.Enabled = close.Enabled = entries.Enabled = true;
+            ShowSelected();
+        }
     }
 
     private void ShowRows(LocalRepairHistoryResult result, OneDriveRecoveryRead? oneDrive = null,
@@ -386,7 +417,7 @@ internal sealed class LocalRepairHistoryForm : Form
     {
         if (reading) return;
         reading = true;
-        refresh.Enabled = close.Enabled = copy.Enabled = false;
+        refresh.Enabled = close.Enabled = copy.Enabled = reportSignIn.Enabled = false;
         status.Text = T("Reading history...", "Чтение истории...", "קורא היסטוריה...");
         try
         {
@@ -428,11 +459,11 @@ internal sealed class LocalRepairHistoryForm : Form
             .Finish(AppOperationOutcome.SettingsRequested, now.AddHours(2).AddSeconds(1));
         var apps = new AppOperationHistoryRead([teams], "OK", 0);
         form.ShowRows(new([RepairComparison.Sample()], "OK", 0), new("PRESENT", oneDrive), apps);
-        bool appCombined = form.entries.Items.Count == 3 &&
+        bool appCombined = form.entries.Items.Count == 3 && form.reportSignIn.Enabled &&
             form.output.Text.Contains("SettingsRequested", StringComparison.Ordinal) &&
             form.output.Text.Contains("Actual app sign-in: NOT VERIFIED", StringComparison.Ordinal);
         form.ShowRows(new([], "LIMITED_USER_REQUIRED", 0), new("PRESENT", oneDrive), apps);
         return selected && combined && appCombined && form.entries.Items.Count == 0 && !form.copy.Enabled &&
-            form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 3);
+            !form.reportSignIn.Enabled && form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 4);
     }
 }

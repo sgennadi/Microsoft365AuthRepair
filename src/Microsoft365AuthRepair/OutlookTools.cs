@@ -300,6 +300,7 @@ internal sealed class OutlookToolsForm : Form
         Margin = new Padding(0, 9, 10, 5),
         Text = T("PowerShell reset (optional)", "Сброс через PowerShell (опция)", "איפוס PowerShell (אופציונלי)")
     };
+    private readonly Button reportSignIn = AppOperationSignInUi.CreateButton();
     private readonly Button copy = AppToolsLayout.CopyButton();
     private readonly Button close = AppToolsLayout.CloseButton();
 
@@ -316,7 +317,8 @@ internal sealed class OutlookToolsForm : Form
             : T("Open this tool normally as the affected desktop user. It will not read or modify the unrelated administrator's Outlook profile.",
                 "Откройте программу без повышения прав от имени проблемного пользователя. Профиль Outlook другого администратора не будет прочитан или изменён.",
                 "פתח את הכלי כמשתמש שולחן העבודה המושפע. לא ייקרא ולא ישונה פרופיל Outlook של מנהל אחר.");
-        var actions = AppToolsLayout.Actions(repair, classic, modern, migration, reset);
+        var actions = AppToolsLayout.Actions(repair, classic, modern, migration, reportSignIn, reset);
+        UiIcons.Assign(reportSignIn, UiGlyph.Success);
         AppToolsLayout.Mount(this, "Outlook", description, output, status, actions,
             check, copy, close);
         UiIcons.Assign(repair, UiGlyph.Repair);
@@ -333,6 +335,7 @@ internal sealed class OutlookToolsForm : Form
         migration.Click += async (_, _) => await RunAsync(OutlookAction.StopLocalMigration);
         reset.LinkClicked += async (_, _) => await RunAsync(OutlookAction.ResetNew);
         repair.Click += async (_, _) => await OpenRepairSettingsAsync();
+        reportSignIn.Click += async (_, _) => await ReportSignInAsync();
         copy.Click += (_, _) =>
         {
             try { if (output.Text.Length != 0) Clipboard.SetText(output.Text); }
@@ -356,8 +359,26 @@ internal sealed class OutlookToolsForm : Form
         migration.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.StopLocalMigration);
         repair.Enabled = ready && snapshot is not null && OutlookToolsService.CanOpenRepairSettings(snapshot);
         reset.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.ResetNew);
+        reportSignIn.Enabled = !working && allowedContext && pendingHistoryObservation?.CanReportSignIn == true;
         close.Enabled = !working;
         copy.Enabled = !working && output.Text.Length > 0;
+    }
+
+    private async Task ReportSignInAsync()
+    {
+        if (working || !reportSignIn.Enabled || pendingHistoryObservation is not { } record) return;
+        working = true;
+        UpdateButtons();
+        try
+        {
+            var updated = await AppOperationSignInUi.ReportAsync(this, target.Sid, record);
+            if (updated is not null)
+            {
+                pendingHistoryObservation = updated;
+                status.Text = AppOperationSignInUi.SavedText(updated);
+            }
+        }
+        finally { working = false; UpdateButtons(); }
     }
 
     private async Task RefreshAsync(string? operation = null)
@@ -371,11 +392,11 @@ internal sealed class OutlookToolsForm : Form
         {
             snapshot = await Task.Run(() => OutlookToolsService.Capture(target.Sid));
             string historyNote = "";
-            if (pendingHistoryObservation is { } previous)
+            if (pendingHistoryObservation is { After: null } previous)
             {
                 var evidence = AppOperationEvidence.FromOutlook(snapshot);
                 var observed = await Task.Run(() => AppOperationHistory.TryObserve(target.Sid, previous, evidence));
-                if (observed is not null) pendingHistoryObservation = null;
+                if (observed is not null) pendingHistoryObservation = observed;
                 historyNote = Environment.NewLine + Environment.NewLine + (observed is null
                     ? T("History: post-check not saved.", "История: повторная проверка не сохранена.", "היסטוריה: בדיקה חוזרת לא נשמרה.")
                     : T("History: local post-check saved; sign-in not verified.", "История: повторная проверка сохранена; вход не подтверждён.", "היסטוריה: הבדיקה נשמרה; הכניסה לא אומתה."));
@@ -403,6 +424,7 @@ internal sealed class OutlookToolsForm : Form
     {
         if (working || !repair.Enabled) return;
         working = true;
+        pendingHistoryObservation = null;
         UpdateButtons();
         status.Text = T("Verifying New Outlook before opening Windows Settings...",
             "Проверяю New Outlook перед открытием параметров Windows...", "בודק New Outlook לפני פתיחת הגדרות Windows...");
@@ -464,9 +486,9 @@ internal sealed class OutlookToolsForm : Form
 
     internal bool SelfTest() => rootControlsPresent() && !allowedContext &&
         !check.Enabled && !classic.Enabled && !modern.Enabled && !migration.Enabled &&
-        !repair.Enabled && !reset.Enabled && reset is LinkLabel &&
+        !repair.Enabled && !reportSignIn.Enabled && !reset.Enabled && reset is LinkLabel &&
         !string.IsNullOrWhiteSpace(reset.AccessibleDescription) &&
-        UiIcons.Verify(this) && UiTheme.VerifyButtons(this, 7);
+        UiIcons.Verify(this) && UiTheme.VerifyButtons(this, 8);
 
     private bool rootControlsPresent() =>
         AppToolsLayout.Verify(this, check, copy, close, output) &&
