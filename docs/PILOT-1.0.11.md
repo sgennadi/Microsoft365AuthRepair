@@ -14,3 +14,5 @@ Prepared checklist, not evidence of passed field tests. Record exact commit, arc
 - [ ] Windows 10 LTSC where supported, Windows 11 and physical ARM64 pilot. Review anonymous receiver with approved sanitized test data only.
 
 Earlier [v1.0.9 pilot cases](PILOT-1.0.9.md) remain applicable. Review blocked and untested cases before final Stable publication. Public v1.0.10 remains unchanged.
+
+- [ ] Outlook Tools > Autodiscover network: no request until Check and explicit consent; reject email addresses, IP literals, URLs, ports and malformed domains; blank uses the fixed Microsoft sample. Review approved-domain root/subdomain DNS and HTTPS, redirects not followed, HTTP 401/403/404/405/407/5xx, standard TLS errors, proxy behavior and timeout. No raw hostname, resolved addresses, response headers/body, account data or credentials in copied results; no history/upload. Check on approved Exchange Online/On-Premises/Hybrid test domains only. Not an SCP/SRV or mailbox authentication test.

@@ -113,8 +113,15 @@ internal static class AppToolsLayout
         if (progress is not null) root.Controls.Add(progress, 0, 2);
         root.Controls.Add(evidenceTitle, 0, 3);
         root.Controls.Add(evidence, 0, 4);
-        root.Controls.Add(actionsTitle, 0, 5);
-        root.Controls.Add(operations, 0, 6);
+        if (operations.Controls.Count > 0)
+        {
+            root.Controls.Add(actionsTitle, 0, 5);
+            root.Controls.Add(operations, 0, 6);
+        }
+        else
+        {
+            form.Disposed += (_, _) => { actionsTitle.Dispose(); operations.Dispose(); };
+        }
         if (links is not null) root.Controls.Add(links, 0, 7);
         root.Controls.Add(status, 0, 8);
 

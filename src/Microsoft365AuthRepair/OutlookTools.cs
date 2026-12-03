@@ -308,6 +308,8 @@ internal sealed class OutlookToolsForm : Form
         Margin = new Padding(0, 9, 10, 5),
         Text = T("PowerShell reset (optional)", "Сброс через PowerShell (опция)", "איפוס PowerShell (אופציונלי)")
     };
+    private readonly Button autodiscover = UiTheme.CreateActionButton(
+        T("Autodiscover network", "Сеть Autodiscover", "רשת Autodiscover"));
     private readonly Button reportSignIn = AppOperationSignInUi.CreateButton();
     private readonly Button copy = AppToolsLayout.CopyButton();
     private readonly Button close = AppToolsLayout.CloseButton();
@@ -325,7 +327,8 @@ internal sealed class OutlookToolsForm : Form
             : T("Open this tool normally as the affected desktop user. It will not read or modify the unrelated administrator's Outlook profile.",
                 "Откройте программу без повышения прав от имени проблемного пользователя. Профиль Outlook другого администратора не будет прочитан или изменён.",
                 "פתח את הכלי כמשתמש שולחן העבודה המושפע. לא ייקרא ולא ישונה פרופיל Outlook של מנהל אחר.");
-        var actions = AppToolsLayout.Actions(repair, classic, modern, migration, reportSignIn, reset);
+        var actions = AppToolsLayout.Actions(repair, classic, modern, migration, autodiscover, reportSignIn, reset);
+        UiIcons.Assign(autodiscover, UiGlyph.Search);
         UiIcons.Assign(reportSignIn, UiGlyph.Success);
         AppToolsLayout.Mount(this, "Outlook", description, output, status, actions,
             check, copy, close);
@@ -343,6 +346,12 @@ internal sealed class OutlookToolsForm : Form
         migration.Click += async (_, _) => await RunAsync(OutlookAction.StopLocalMigration);
         reset.LinkClicked += async (_, _) => await RunAsync(OutlookAction.ResetNew);
         repair.Click += async (_, _) => await OpenRepairSettingsAsync();
+        autodiscover.Click += (_, _) =>
+        {
+            if (working || !allowedContext || !autodiscover.Enabled) return;
+            using var viewer = new OutlookAutodiscoverForm(target, Identity.IsElevated());
+            viewer.ShowDialog(this);
+        };
         reportSignIn.Click += async (_, _) => await ReportSignInAsync();
         copy.Click += (_, _) =>
         {
@@ -362,6 +371,7 @@ internal sealed class OutlookToolsForm : Form
     {
         bool ready = !working && allowedContext;
         check.Enabled = ready;
+        autodiscover.Enabled = ready;
         classic.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.Classic);
         modern.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.New);
         migration.Enabled = ready && snapshot is not null && OutlookToolsService.Allowed(snapshot, OutlookAction.StopLocalMigration);
@@ -495,9 +505,9 @@ internal sealed class OutlookToolsForm : Form
 
     internal bool SelfTest() => rootControlsPresent() && !allowedContext &&
         !check.Enabled && !classic.Enabled && !modern.Enabled && !migration.Enabled &&
-        !repair.Enabled && !reportSignIn.Enabled && !reset.Enabled && reset is LinkLabel &&
+        !repair.Enabled && !autodiscover.Enabled && !reportSignIn.Enabled && !reset.Enabled && reset is LinkLabel &&
         !string.IsNullOrWhiteSpace(reset.AccessibleDescription) &&
-        UiIcons.Verify(this) && UiTheme.VerifyButtons(this, 8);
+        UiIcons.Verify(this) && UiTheme.VerifyButtons(this, 9);
 
     private bool rootControlsPresent() =>
         AppToolsLayout.Verify(this, check, copy, close, output) &&
