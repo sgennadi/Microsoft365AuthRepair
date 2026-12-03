@@ -124,6 +124,7 @@ internal static class Program
                     ("Smart repair evidence priority", SmartRepairEngine.SelfTest),
                     ("Smart Repair 2.0 scenario routing and guarded escalation", SmartRepairEngine.ScenarioSelfTest),
                     ("Sign-in symptoms input and local-only evidence", SignInSymptomsDialog.SelfTest),
+                    ("Explicit application sign-in attribution and unresolved case guards", AppSignInAttribution.SelfTest),
                     ("Native Windows event log fixed query, scope filtering and protocol", WindowsEventLogProbe.SelfTest),
                     ("WAM event 1098 account mismatch, scoping and sample comparison", WamTokenSample.SelfTest),
                     ("Windows event log viewer and controls", WindowsEventLogForm.SelfTest),

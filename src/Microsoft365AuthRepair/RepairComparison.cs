@@ -114,6 +114,22 @@ internal sealed record RepairComparison(GuidedRepairKind Kind, string RunId,
     DateTimeOffset StartedUtc, DateTimeOffset? FinishedUtc, RepairComparisonResult Result,
     RepairComparisonSnapshot? Before, RepairComparisonSnapshot? After, SignInTrial AppSignIn)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public SignInApplication TargetApplication { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public SignInApplication ReportedApplication { get; init; }
+
+    internal RepairComparison? TryReportApplication(SignInApplication app, SignInTrial trial)
+    {
+        if (FinishedUtc is null || Result == RepairComparisonResult.Running ||
+            trial is not (SignInTrial.Works or SignInTrial.Fails) ||
+            !AppSignInAttribution.IsSpecific(app) ||
+            (TargetApplication != SignInApplication.Unspecified && TargetApplication != app) ||
+            (ReportedApplication != SignInApplication.Unspecified && ReportedApplication != app))
+            return null;
+        return this with { AppSignIn = trial, ReportedApplication = app };
+    }
+
     internal static RepairComparison Start(GuidedRepairKind kind, string runId,
         RepairComparisonSnapshot? before, DateTimeOffset started)
     {
@@ -160,7 +176,9 @@ internal sealed record RepairComparison(GuidedRepairKind Kind, string RunId,
             Before.CapturedUtc.ToUniversalTime().ToString("u")));
         sb.AppendLine("After: " + (After is null ? "NOT CHECKED (run Check & Diagnose)" :
             After.CapturedUtc.ToUniversalTime().ToString("u") + (After.Complete ? " | scan completed" : " | partial scan")));
-        sb.AppendLine("App sign-in (user reported): " + (AppSignIn == SignInTrial.Unknown ? "NOT CHECKED" : AppSignIn.ToString()));
+        sb.AppendLine("Affected application at repair start: " + TargetApplication);
+        sb.AppendLine("App sign-in (user reported): " + (AppSignIn == SignInTrial.Unknown ? "NOT CHECKED" : AppSignIn.ToString()) +
+            " | Application: " + (ReportedApplication == SignInApplication.Unspecified ? "UNSPECIFIED" : ReportedApplication.ToString()));
         sb.AppendLine();
         sb.AppendLine("Field                         Before -> After | Comparison");
         foreach (var field in RepairComparisonSnapshot.Fields)

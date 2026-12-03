@@ -47,6 +47,8 @@ internal sealed partial class MainForm : Form
     private bool awaitingAppSignInCheck;
     private bool appSignInReportedWorking;
     private bool appSignInReportedFailed;
+    private SignInApplication lastReportedApplication;
+    private SignInTrial lastReportedTrial;
     private readonly TableLayoutPanel smartPanel = new()
     {
         AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 1,
@@ -498,6 +500,8 @@ internal sealed partial class MainForm : Form
             signInScenario = SignInScenarioEvidence.Empty;
             lastDirectRepair = null;
             appSignInReportedWorking = appSignInReportedFailed = awaitingAppSignInCheck = false;
+            lastReportedApplication = SignInApplication.Unspecified;
+            lastReportedTrial = SignInTrial.Unknown;
             if (scope.SelectedIndex == 1 && !allUsersWizardOpen)
             {
                 bool confirmed = await ShowAllUsersWizardAsync();
@@ -610,39 +614,8 @@ internal sealed partial class MainForm : Form
                     "הגדרות BitLocker של Windows אינן זמינות."), UiGlyph.Info);
             }
         };
-        signInWorks.Click += (_, _) =>
-        {
-            if (busy || lastRawDiagnostic is null || scope.SelectedIndex != 0 ||
-                (elevated && !desktopUser.SameAsProcess)) return;
-            appSignInReportedWorking = true;
-            appSignInReportedFailed = false;
-            if (lastComparison is not null)
-            {
-                lastComparison = lastComparison with { AppSignIn = SignInTrial.Works };
-                PersistComparison();
-            }
-            signInScenario = SignInScenarioEvidence.Empty;
-            lastDirectRepair = null;
-            DisplayDiagnosis(lastRawDiagnostic);
-        };
-        signInFailed.Click += (_, _) =>
-        {
-            if (busy || lastRawDiagnostic is null || scope.SelectedIndex != 0 ||
-                (elevated && !desktopUser.SameAsProcess)) return;
-            appSignInReportedFailed = true;
-            appSignInReportedWorking = false;
-            if (lastComparison is not null)
-            {
-                lastComparison = lastComparison with { AppSignIn = SignInTrial.Fails };
-                PersistComparison();
-            }
-            if (scope.SelectedIndex == 0 && lastDirectRepair is GuidedRepairKind kind &&
-                signInScenario.Outcome(kind) == RepairAttempt.AwaitingSignIn)
-                signInScenario = signInScenario.WithOutcome(kind, RepairAttempt.StillFails);
-            lastDirectRepair = null;
-            DisplayDiagnosis(lastRawDiagnostic);
-            EditSignInSymptoms();
-        };
+        signInWorks.Click += (_, _) => ReportAppSignIn(SignInTrial.Works);
+        signInFailed.Click += (_, _) => ReportAppSignIn(SignInTrial.Fails);
         signInErrors.LinkClicked += async (_, _) =>
         {
             if (busy) return;
@@ -932,10 +905,68 @@ internal sealed partial class MainForm : Form
         using var dialog = new SignInSymptomsDialog(signInScenario);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         signInScenario = dialog.Evidence;
+        lastReportedApplication = SignInApplication.Unspecified;
+        lastReportedTrial = SignInTrial.Unknown;
         appSignInReportedWorking = false;
         appSignInReportedFailed = signInScenario.HasOneDriveScenario || signInScenario.HasTeamsScenario ||
             signInScenario.NewOutlook == SignInTrial.Fails ||
             signInScenario.ClassicOutlook == SignInTrial.Fails || appSignInReportedFailed;
+        DisplayDiagnosis(lastRawDiagnostic);
+    }
+
+    private void ReportAppSignIn(SignInTrial trial)
+    {
+        if (busy || lastRawDiagnostic is null || scope.SelectedIndex != 0 ||
+            (elevated && !desktopUser.SameAsProcess)) return;
+        var pendingTarget = lastDirectRepair is not null
+            ? lastComparison?.TargetApplication ?? SignInApplication.Unspecified
+            : SignInApplication.Unspecified;
+        var suggested = AppSignInAttribution.Target(signInScenario);
+        if (suggested == SignInApplication.Unspecified) suggested = pendingTarget;
+        using var dialog = new AppSignInResultForm(trial, suggested);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var app = dialog.Application;
+        if (!AppSignInAttribution.CanReport(signInScenario, app, pendingTarget))
+        {
+            MessageBox.Show(this, UpdateUiText.T(
+                "This application does not match the current case or pending repair. Review the affected application in Sign-in symptoms & attempts. No previous result was changed.",
+                "Приложение не соответствует текущему случаю или ожидающему ремонту. Проверьте симптомы входа. Предыдущий результат не изменён.",
+                "היישום אינו תואם למקרה הנוכחי או לתיקון הממתין. בדוק את תסמיני הכניסה. תוצאה קודמת לא שונתה."),
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        lastReportedApplication = app;
+        lastReportedTrial = trial;
+        if (lastComparison is { } comparison &&
+            comparison.TryReportApplication(app, trial) is { } recorded)
+        {
+            lastComparison = recorded;
+            PersistComparison();
+        }
+
+        // Success of one app is not proof of another app, a browser trial,
+        // or OneDrive sync. Keep unresolved evidence and pending operations.
+        bool resolves = AppSignInAttribution.CanResolveCase(signInScenario, app, pendingTarget);
+        appSignInReportedWorking = trial == SignInTrial.Works && resolves;
+        if (appSignInReportedWorking)
+        {
+            appSignInReportedFailed = false;
+            awaitingAppSignInCheck = false;
+            signInScenario = SignInScenarioEvidence.Empty;
+            lastDirectRepair = null;
+        }
+        else if (trial == SignInTrial.Fails)
+        {
+            appSignInReportedFailed = true;
+            signInScenario = AppSignInAttribution.RecordFailure(signInScenario, app);
+            if (resolves && lastDirectRepair is GuidedRepairKind kind &&
+                signInScenario.Outcome(kind) == RepairAttempt.AwaitingSignIn)
+            {
+                signInScenario = signInScenario.WithOutcome(kind, RepairAttempt.StillFails);
+                lastDirectRepair = null;
+            }
+        }
         DisplayDiagnosis(lastRawDiagnostic);
     }
 
@@ -965,6 +996,19 @@ internal sealed partial class MainForm : Form
                         "Office app sign-in has NOT been tested. Try a real sign-in before resetting caches.",
                         "Вход в приложения Office НЕ проверен. Попробуйте войти до сброса кешей.",
                         "כניסה ל-Office טרם אומתה.");
+        if (AppSignInAttribution.IsSpecific(lastReportedApplication) &&
+            lastReportedTrial is SignInTrial.Works or SignInTrial.Fails)
+        {
+            verificationSummary.Text = AppSignInAttribution.Label(lastReportedApplication) + ": " +
+                (lastReportedTrial == SignInTrial.Works
+                    ? UpdateUiText.T("sign-in works (user reported)", "вход работает (со слов пользователя)", "הכניסה פועלת לפי דיווח המשתמש")
+                    : UpdateUiText.T("sign-in fails (user reported)", "вход не работает (со слов пользователя)", "הכניסה נכשלת לפי דיווח המשתמש"));
+            if (lastReportedTrial == SignInTrial.Works && !appSignInReportedWorking)
+                verificationSummary.Text += Environment.NewLine + UpdateUiText.T(
+                    "Other symptoms or pending verification remain unresolved.",
+                    "Другие симптомы или ожидающие проверки ещё не закрыты.",
+                    "תסמינים נוספים או אימות ממתין עדיין לא נפתרו.");
+        }
         bool ownAccount = scope.SelectedIndex == 0 && (!elevated || desktopUser.SameAsProcess);
         signInWorks.Enabled = signInFailed.Enabled = !busy && ownAccount;
         verificationPanel.Visible = !diagnosticsCollapsed && ownAccount;
@@ -1014,6 +1058,10 @@ internal sealed partial class MainForm : Form
             lastPreflight, ownSession, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
             lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking);
+        if (appSignInReportedWorking && lastSmartDecision.Action == SmartRepairAction.None &&
+            AppSignInAttribution.IsSpecific(lastReportedApplication))
+            lastSmartDecision = lastSmartDecision with
+            { Heading = AppSignInAttribution.Label(lastReportedApplication) + " — " + lastSmartDecision.Heading };
         smartHeading.Text = UpdateUiText.T(
             "SMART RECOMMENDATION: ", "РЕКОМЕНДАЦИЯ: ", "המלצה חכמה: ") +
             lastSmartDecision.Heading;
@@ -1698,7 +1746,8 @@ internal sealed partial class MainForm : Form
         reportCodeBeforeDirectRepair = directRunId is not null
             ? DiagnosticCaseMetadata.SafeCode(signInScenario.ErrorCode) : "";
         lastComparison = directRunId is not null
-            ? RepairComparison.Start(attemptKind, directRunId, lastComparisonSnapshot, DateTimeOffset.UtcNow)
+            ? RepairComparison.Start(attemptKind, directRunId, lastComparisonSnapshot, DateTimeOffset.UtcNow) with
+                { TargetApplication = AppSignInAttribution.Target(signInScenario) }
             : null;
         comparisonHistorySaved = true;
         lastComparisonSnapshot = null;
@@ -1718,6 +1767,8 @@ internal sealed partial class MainForm : Form
         lastSmartDecision = null;
         awaitingAppSignInCheck = false;
         appSignInReportedWorking = appSignInReportedFailed = false;
+        lastReportedApplication = SignInApplication.Unspecified;
+        lastReportedTrial = SignInTrial.Unknown;
         smartPanel.Visible = activationDetail.Visible = verificationPanel.Visible = false;
         recommendedHelpKey = null;
         officeLicenseSummary.Visible = false;

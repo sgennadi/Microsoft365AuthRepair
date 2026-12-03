@@ -63,6 +63,12 @@ internal static class LocalRepairHistory
     {
         if (entry is null || !ValidId(entry.RunId) ||
             !Enum.IsDefined(entry.Kind) || !Enum.IsDefined(entry.Result) ||
+            !Enum.IsDefined(entry.TargetApplication) || !Enum.IsDefined(entry.ReportedApplication) ||
+            (entry.ReportedApplication != SignInApplication.Unspecified &&
+                (!AppSignInAttribution.IsSpecific(entry.ReportedApplication) ||
+                 entry.AppSignIn == SignInTrial.Unknown ||
+                 (entry.TargetApplication != SignInApplication.Unspecified &&
+                  entry.TargetApplication != entry.ReportedApplication))) ||
             entry.AppSignIn is not (SignInTrial.Unknown or SignInTrial.Works or SignInTrial.Fails) ||
             entry.StartedUtc == default || !ValidSnapshot(entry.Before) || !ValidSnapshot(entry.After))
             return false;
@@ -200,7 +206,19 @@ internal static class LocalRepairHistory
         var invalidTeams = entry.Before!.States.ToDictionary(pair => pair.Key, pair => pair.Value);
         invalidTeams["NewTeams"] = "NOT_REGISTERED";
         invalidTeams["NewTeamsPackageStatus"] = "OK";
-        return legacyRoundTrip?.Before?.Value("NewTeams") == "UNKNOWN" &&
+        var targeted = entry with { TargetApplication = SignInApplication.Teams };
+        var observed = targeted.TryReportApplication(SignInApplication.Teams, SignInTrial.Works);
+        var attributed = observed is null ? null : Decode(entry.RunId, Encode(observed));
+        return observed is not null && attributed?.ReportedApplication == SignInApplication.Teams &&
+            attributed.AppSignIn == SignInTrial.Works &&
+            observed.TryReportApplication(SignInApplication.NewOutlook, SignInTrial.Fails) is null &&
+            targeted.TryReportApplication(SignInApplication.OneDrive, SignInTrial.Works) is null &&
+            started.TryReportApplication(SignInApplication.Teams, SignInTrial.Works) is null &&
+            !Valid(targeted with { ReportedApplication = SignInApplication.NewOutlook, AppSignIn = SignInTrial.Works }) &&
+            !Valid(targeted with { ReportedApplication = SignInApplication.Teams }) &&
+            !Valid(targeted with { TargetApplication = (SignInApplication)999 }) &&
+            legacyRoundTrip?.ReportedApplication == SignInApplication.Unspecified &&
+            legacyRoundTrip?.Before?.Value("NewTeams") == "UNKNOWN" &&
             legacyRoundTrip.After?.Value("BrokerPlugin") == "PRESENT" &&
             !Valid(entry with { Before = entry.Before with { States = invalidTeams } }) &&
             decoded is not null && decoded.RunId == entry.RunId &&
@@ -232,7 +250,8 @@ internal sealed class LocalRepairHistoryForm : Form
 
         internal static ListEntry FromRepair(RepairComparison value) =>
             new(value.StartedUtc, LocalRepairHistory.ActionLabel(value.Kind) + " | " +
-                LocalRepairHistory.CommandLabel(value) + " | Sign-in: " + value.AppSignIn, value.Format());
+                LocalRepairHistory.CommandLabel(value) + " | " + value.ReportedApplication +
+                " sign-in: " + value.AppSignIn, value.Format());
 
         internal static ListEntry FromOneDrive(OneDriveRecoveryEntry value)
         {
