@@ -10,7 +10,12 @@ internal enum OutlookAction { Classic, New, StopLocalMigration, ResetNew }
 internal sealed record OutlookLocalSnapshot(
     bool ClassicDetected, string NewOutlook, string AppEvidence,
     string Redirection, string Migration, string ManagedEvidence,
-    bool CanSwitchNew, bool CanStopLocalMigration);
+    bool CanSwitchNew, bool CanStopLocalMigration)
+{
+    // Local-only fixed categories. Never used to authorize a mutation,
+    // included in the anonymous report or copied into operation history.
+    internal string ClassicProfileReport { get; init; } = "";
+}
 
 internal static class OutlookToolsService
 {
@@ -105,7 +110,10 @@ internal static class OutlookToolsService
     internal static OutlookLocalSnapshot Capture(string expectedSid)
     {
         RequireTarget(expectedSid);
-        return CaptureCore();
+        var snapshot = CaptureCore();
+        var profile = ClassicOutlookProfileProbe.Capture();
+        RequireTarget(expectedSid);
+        return snapshot with { ClassicProfileReport = profile };
     }
 
     private static OutlookLocalSnapshot CaptureCore()
@@ -407,6 +415,7 @@ internal sealed class OutlookToolsForm : Form
                 Environment.NewLine + "Local DoNewOutlookAutoMigration: " + snapshot.Migration +
                 Environment.NewLine + Environment.NewLine + "Managed settings (local evidence):" +
                 Environment.NewLine + snapshot.ManagedEvidence.Replace("\n", Environment.NewLine) +
+                Environment.NewLine + Environment.NewLine + snapshot.ClassicProfileReport +
                 (operation is null ? "" : Environment.NewLine + Environment.NewLine + operation) + historyNote;
             status.Text = T("Read-only check finished. Actual Outlook sign-in is not verified.",
                 "Проверка завершена. Вход в Outlook не проверен.", "הבדיקה הסתיימה. הכניסה ל-Outlook לא אומתה.");

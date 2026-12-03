@@ -163,6 +163,7 @@ internal static class Program
                     ("Windows join classification, PRT applicability and sanitized dsreg fields", WindowsJoinEvidence.SelfTest),
                     ("Current-user profile health, fixed cache paths and cleanup guards", UserProfileHealth.SelfTest),
                     ("Outlook tools user context and safe plans", OutlookToolsService.SelfTest),
+                    ("Classic Outlook profile and Autodiscover categorical read-only evidence", ClassicOutlookProfileProbe.SelfTest),
                     ("Outlook tools responsive controls and disabled wrong-user actions", outlookTools.SelfTest),
                     ("Teams local evidence and repair settings guards", TeamsToolsService.SelfTest),
                     ("Teams tools wrong-user controls", TeamsToolsForm.SelfTest),
