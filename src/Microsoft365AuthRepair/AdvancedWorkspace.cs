@@ -191,6 +191,14 @@ internal sealed partial class MainForm
                     if (control is Label label && label.MaximumSize.Width != textWidth)
                         label.MaximumSize = new Size(textWidth, 0);
             }
+            // All three application entry points use identical widths,
+            // even when translated captions have different lengths.
+            if (outlookTools.Parent is FlowLayoutPanel appButtons)
+            {
+                int available = Math.Max(100, cellWidth - apps.Margin.Horizontal -
+                    apps.Padding.Horizontal - (int)Math.Ceiling(8d * Math.Max(96, DeviceDpi) / 96d));
+                AppToolsLayout.FitButtons(appButtons, available, uniform: true);
+            }
             if (advancedScopeCard is { } scopeCard)
             {
                 int textWidth = Math.Max(100, width - scopeCard.Padding.Horizontal - 16);
@@ -256,7 +264,10 @@ internal sealed partial class MainForm
             Contains(targetCard, scope) && Contains(targetCard, privilege) &&
             Contains(check, diagnose) && Contains(check, repair) && Contains(check, signInErrors) &&
             Contains(apps, outlookTools) && Contains(apps, oneDriveTools) && Contains(apps, teamsTools) &&
-            !string.IsNullOrWhiteSpace(teamsTools.Text) &&
+            outlookTools.Parent == oneDriveTools.Parent && outlookTools.Parent == teamsTools.Parent &&
+            outlookTools.Text == AppToolsLayout.Title("Outlook") &&
+            oneDriveTools.Text == AppToolsLayout.Title("OneDrive") &&
+            teamsTools.Text == AppToolsLayout.Title("Teams") &&
             Contains(resetCard, reset) && Contains(resetCard, reinstallTokenBroker) &&
             Contains(support, diagnostics) && Contains(support, updates) &&
             reset is ModernButton { Role: ModernButton.Kind.Destructive } &&

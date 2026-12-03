@@ -88,6 +88,7 @@ internal static class Program
                         form.MinimumSize.Height >= 300),
                     ("Responsive Setup and Language header", form.HeaderLayoutSelfTest),
                     ("Advanced workspace grouping and adaptive geometry", form.AdvancedWorkspaceSelfTest),
+                    ("Shared application tools footer and adaptive button widths", AppToolsLayout.SelfTest),
                     ("Compact default mode, update access and shared repair guards", form.SimpleModeSelfTest),
                     ("Direct current-user / wizard-only all-users mode", form.ScopeWorkflowSelfTest),
                     ("Main icon", () => UiIcons.Verify(form)),
