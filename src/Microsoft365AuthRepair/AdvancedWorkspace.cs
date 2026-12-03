@@ -97,7 +97,7 @@ internal sealed partial class MainForm
         advancedCheckCard = SectionCard(advancedCheckTitle, repairExplanation,
             SectionActions(diagnose, repair, signInErrors));
         advancedAppsCard = SectionCard(advancedAppsTitle, advancedAppsNote,
-            SectionActions(outlookTools, oneDriveTools));
+            SectionActions(outlookTools, oneDriveTools, teamsTools));
         advancedResetCard = SectionCard(advancedResetTitle, resetExplanation,
             SectionActions(reset, reinstallTokenBroker), warning: true);
         advancedSupportCard = SectionCard(advancedSupportTitle, advancedSupportNote,
@@ -238,20 +238,31 @@ internal sealed partial class MainForm
                 if (ReferenceEquals(parent, group)) return true;
             return false;
         }
-        return AdvancedColumnCount(999, 96) == 1 &&
+        var now = DateTimeOffset.UtcNow;
+        var scenario = SignInScenarioEvidence.Empty with
+        { Teams = TeamsSymptom.SignInFails, TeamsWeb = SignInTrial.Works };
+        var decision = new SmartRepairDecision(SmartRepairAction.ReviewTeams, "", "", "", false, false);
+        return CanUseTeamsScenario(decision, scenario, true, false, now.AddMinutes(-1), now) &&
+            !CanUseTeamsScenario(decision, scenario, true, false, now.AddMinutes(-16), now) &&
+            !CanUseTeamsScenario(decision, scenario, false, false, now, now) &&
+            !CanUseTeamsScenario(decision, scenario, true, true, now, now) &&
+            !CanUseTeamsScenario(decision with { Action = SmartRepairAction.ReviewNetwork }, scenario, true, false, now, now) &&
+            !CanUseTeamsScenario(decision, SignInScenarioEvidence.Empty, true, false, now, now) &&
+            AdvancedColumnCount(999, 96) == 1 &&
             AdvancedColumnCount(1000, 96) == 2 &&
             AdvancedColumnCount(1920, 192) == 1 &&
             AdvancedColumnCount(2400, 192) == 2 &&
             grid.Controls.Count == 4 &&
             Contains(targetCard, scope) && Contains(targetCard, privilege) &&
             Contains(check, diagnose) && Contains(check, repair) && Contains(check, signInErrors) &&
-            Contains(apps, outlookTools) && Contains(apps, oneDriveTools) &&
+            Contains(apps, outlookTools) && Contains(apps, oneDriveTools) && Contains(apps, teamsTools) &&
+            !string.IsNullOrWhiteSpace(teamsTools.Text) &&
             Contains(resetCard, reset) && Contains(resetCard, reinstallTokenBroker) &&
             Contains(support, diagnostics) && Contains(support, updates) &&
             reset is ModernButton { Role: ModernButton.Kind.Destructive } &&
             reinstallTokenBroker is ModernButton { Role: ModernButton.Kind.Destructive } &&
             !string.IsNullOrWhiteSpace(advancedResetTitle.Text) &&
             grid.AutoSize && !grid.AutoScroll &&
-            UiTheme.VerifyButtons(grid, 8);
+            UiTheme.VerifyButtons(grid, 9);
     }
 }

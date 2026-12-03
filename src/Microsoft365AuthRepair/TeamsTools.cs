@@ -132,6 +132,11 @@ internal sealed class TeamsToolsForm : Form
             : T("Open this tool as the affected desktop user without administrator elevation.",
                 "Откройте инструмент от имени проблемного пользователя без повышения прав.",
                 "פתח את הכלי כמשתמש המושפע ללא הרשאת מנהל.");
+        if (allowed && !scenario.HasTeamsScenario)
+            description.Text = T(
+                "Read-only Teams and WebView2 check. To review app Repair, run Check & Diagnose in Advanced, select Teams under Sign-in symptoms & attempts, and record whether the same account works in Teams on the web. Reopen Teams tools from the recommendation.",
+                "Проверка Teams и WebView2 без изменений. Для перехода к Repair выполните Check & Diagnose в Advanced, выберите Teams в разделе симптомов и укажите, работает ли этот аккаунт в браузере. Откройте Teams Tools из рекомендации.",
+                "בדיקת Teams ו-WebView2 לקריאה בלבד. לתיקון, בצע Check & Diagnose במתקדם, בחר Teams בתסמיני הכניסה וציין אם אותו חשבון עובד בדפדפן. פתח כלי Teams מתוך ההמלצה.");
         root.Controls.Add(description, 0, 0);
         root.Controls.Add(output, 0, 1);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };

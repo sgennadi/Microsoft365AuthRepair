@@ -143,6 +143,7 @@ internal sealed partial class MainForm : Form
     private readonly Button diagnostics = UiTheme.CreateActionButton(string.Empty);
     private readonly Button outlookTools = UiTheme.CreateActionButton(string.Empty);
     private readonly Button oneDriveTools = UiTheme.CreateActionButton(string.Empty);
+    private readonly Button teamsTools = UiTheme.CreateActionButton(string.Empty);
     // Scope-specific Setup is for All users only; Current user has direct actions.
     private readonly LinkLabel settings = new()
     {
@@ -432,6 +433,7 @@ internal sealed partial class MainForm : Form
         UiIcons.Assign(signInFailed, UiGlyph.Search);
         UiIcons.Assign(outlookTools, UiGlyph.Repair);
         UiIcons.Assign(oneDriveTools, UiGlyph.Repair);
+        UiIcons.Assign(teamsTools, UiGlyph.Repair);
         UiIcons.Assign(diagnostics, UiGlyph.Reports);
         diagnostics.UseMnemonic = false; // show literal & instead of treating it as accelerator
         UiIcons.Assign(updates, UiGlyph.Updates);
@@ -662,6 +664,7 @@ internal sealed partial class MainForm : Form
             using var viewer = new OneDriveRepairForm();
             viewer.ShowDialog(this);
         };
+        teamsTools.Click += (_, _) => OpenTeamsTools();
         diagnostics.Click += (_, _) =>
         {
             if (busy) return;
@@ -866,6 +869,11 @@ internal sealed partial class MainForm : Form
             "Office / Visio / Project — רישוי KMS / MAK");
         officeVolumeLink.AccessibleName = officeVolumeLink.Text;
         oneDriveTools.Text = UpdateUiText.T("OneDrive Repair", "Восстановление OneDrive", "תיקון OneDrive");
+        teamsTools.Text = UpdateUiText.T("Teams tools", "Инструменты Teams", "כלי Teams");
+        teamsTools.AccessibleDescription = UpdateUiText.T(
+            "Check the current-user Teams package and WebView2. Repair settings require a fresh eligible Teams scenario.",
+            "Проверка пакета Teams и WebView2 текущего пользователя. Для перехода к ремонту нужен свежий подходящий сценарий Teams.",
+            "בדיקת חבילת Teams ו-WebView2 למשתמש הנוכחי. תיקון מחייב תרחיש Teams עדכני ומתאים.");
         outlookTools.Text = UpdateUiText.T("Outlook tools", "Инструменты Outlook", "כלי Outlook");
         outlookTools.AccessibleDescription = UpdateUiText.T(
             "Inspect, repair or switch Outlook for the current desktop user.",
@@ -874,7 +882,7 @@ internal sealed partial class MainForm : Form
         diagnostics.Text = UiStrings.T("debug");
         UpdateUpdateLabels();
         RefreshSimpleText();
-        foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, outlookTools, oneDriveTools, diagnostics, updates, settings,
+        foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, outlookTools, oneDriveTools, teamsTools, diagnostics, updates, settings,
             applyRecommendation, signInWorks, signInFailed })
             button.AccessibleName = button.Text;
         UpdateScopeExplanation();
@@ -896,15 +904,24 @@ internal sealed partial class MainForm : Form
         viewer.ShowDialog(this);
     }
 
-    private void OpenGuidedTeams()
+    private static bool CanUseTeamsScenario(SmartRepairDecision? decision, SignInScenarioEvidence scenario,
+        bool complete, bool reportedWorking, DateTimeOffset started, DateTimeOffset now) =>
+        complete && !reportedWorking && decision?.Action == SmartRepairAction.ReviewTeams &&
+        scenario.HasTeamsScenario && !scenario.HasOneDriveScenario &&
+        started != default && started <= now && now - started <= TimeSpan.FromMinutes(15);
+
+    private void OpenGuidedTeams() => OpenTeamsTools(requireGuided: true);
+
+    private void OpenTeamsTools(bool requireGuided = false)
     {
-        var now = DateTimeOffset.UtcNow;
-        if (busy || elevated || scope.SelectedIndex != 0 || !lastDiagnosticComplete ||
-            appSignInReportedWorking || lastSmartDecision?.Action != SmartRepairAction.ReviewTeams ||
-            !signInScenario.HasTeamsScenario || diagnosticStartedUtc == default ||
-            diagnosticStartedUtc > now || now - diagnosticStartedUtc > TimeSpan.FromMinutes(15))
-            return;
-        using var viewer = new TeamsToolsForm(desktopUser, elevated, signInScenario);
+        if (busy || elevated || scope.SelectedIndex != 0 || !desktopUser.SameAsProcess) return;
+        bool eligible = CanUseTeamsScenario(lastSmartDecision, signInScenario,
+            lastDiagnosticComplete, appSignInReportedWorking, diagnosticStartedUtc, DateTimeOffset.UtcNow);
+        if (requireGuided && !eligible) return;
+        // Direct Advanced access must not bypass Smart Repair or reuse an
+        // expired scenario. Always permit a fresh read-only app check.
+        using var viewer = new TeamsToolsForm(desktopUser, elevated,
+            eligible ? signInScenario : SignInScenarioEvidence.Empty);
         viewer.ShowDialog(this);
     }
 
@@ -1377,6 +1394,7 @@ internal sealed partial class MainForm : Form
         // Read-only device details remain accessible while checking.
         scope.Enabled = !isBusy;
         oneDriveTools.Enabled = !isBusy && !elevated;
+        teamsTools.Enabled = !isBusy && !elevated && desktopUser.SameAsProcess && scope.SelectedIndex == 0;
         activityJournal.SetCancellationAvailable(isBusy &&
             diagnosticCancellation is not null &&
             !diagnosticCancellation.IsCancellationRequested);
@@ -1409,6 +1427,8 @@ internal sealed partial class MainForm : Form
             "רק החשבון שמפעיל את התוכנה נבדק.");
         repair.Visible = outlookTools.Visible = !everyone;
         oneDriveTools.Visible = !everyone && !elevated;
+        teamsTools.Visible = !everyone && !elevated;
+        teamsTools.Enabled = !busy && !everyone && !elevated && desktopUser.SameAsProcess;
         reset.Visible = reinstallTokenBroker.Visible = !everyone;
         if (reset.Parent is not null) reset.Parent.Visible = !everyone;
         UpdateAdvancedScopeSections(everyone);
