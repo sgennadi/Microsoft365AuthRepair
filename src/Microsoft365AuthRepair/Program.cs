@@ -87,6 +87,7 @@ internal static class Program
                     ("Compact main minimum size", () => form.MinimumSize.Width >= 480 &&
                         form.MinimumSize.Height >= 300),
                     ("Responsive Setup and Language header", form.HeaderLayoutSelfTest),
+                    ("Advanced workspace grouping and adaptive geometry", form.AdvancedWorkspaceSelfTest),
                     ("Compact default mode, update access and shared repair guards", form.SimpleModeSelfTest),
                     ("Direct current-user / wizard-only all-users mode", form.ScopeWorkflowSelfTest),
                     ("Main icon", () => UiIcons.Verify(form)),

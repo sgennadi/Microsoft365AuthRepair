@@ -297,47 +297,13 @@ internal sealed partial class MainForm : Form
         root.Controls.Add(subline, 0, 1);
         root.Controls.Add(account, 0, 2);
 
-        var target = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        target.Controls.Add(scopeLabel);
-        target.Controls.Add(scope);
         // Standard users may SELECT All users. Only executing that scope
         // requires a consented UAC restart; current-user operations never do.
         scope.Items.AddRange([CurrentUserOption(), UiStrings.T("all")]);
         scope.SelectedIndex = preferAllUsers && elevated ? 1 : 0;
         scope.Enabled = true;
-        target.Controls.Add(privilege);
-        root.Controls.Add(target, 0, 3);
-
-        // Distinct, explained choices. The destructive reset is no longer hidden
-        // behind Advanced, and is visually separated from safe WAM registration.
-        var actions = new TableLayoutPanel
-        {
-            AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
-            Margin = new Padding(0, 6, 0, 6)
-        };
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (int i = 0; i < 5; i++)
-            actions.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        repairExplanation.MaximumSize = new Size(850, 0);
-        resetExplanation.MaximumSize = new Size(850, 0);
-        actions.Controls.Add(repairExplanation, 0, 0);
-        var safeActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        safeActions.Controls.Add(diagnose);
-        safeActions.Controls.Add(repair);
-        safeActions.Controls.Add(signInErrors);
-        actions.Controls.Add(safeActions, 0, 1);
-        actions.Controls.Add(resetExplanation, 0, 2);
-        var resetActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        resetActions.Controls.Add(reset);
-        resetActions.Controls.Add(reinstallTokenBroker);
-        actions.Controls.Add(resetActions, 0, 3);
-        var tools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        tools.Controls.Add(outlookTools);
-        tools.Controls.Add(oneDriveTools);
-        tools.Controls.Add(diagnostics);
-        tools.Controls.Add(updates);
-        actions.Controls.Add(tools, 0, 4);
-        root.Controls.Add(actions, 0, 4);
+        root.Controls.Add(BuildAdvancedScope(), 0, 3);
+        root.Controls.Add(BuildAdvancedActions(), 0, 4);
 
         // All-users task choices are summarized here; all controls now live
         // in the scope-specific Setup wizard.
@@ -347,6 +313,7 @@ internal sealed partial class MainForm : Form
             Dock = DockStyle.Fill, AutoSize = true,
             ColumnCount = 1, RowCount = 2, Margin = Padding.Empty
         };
+        advancedTaskOverview = allUsersOverview;
         allUsersOverview.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         allUsersOverview.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         allUsersOverview.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -411,6 +378,7 @@ internal sealed partial class MainForm : Form
         SetWamResultsVisible(false);
         root.SizeChanged += (_, _) =>
         {
+            ReflowAdvancedActions();
             int available = Math.Max(190, root.ClientSize.Width - root.Padding.Horizontal - 45);
             smartHeading.MaximumSize = new Size(available, 0);
             smartExplanation.MaximumSize = new Size(available, 0);
@@ -882,6 +850,7 @@ internal sealed partial class MainForm : Form
             "יומן כניסה ל-Entra (אופציונלי)");
         entraReview.AccessibleName = entraReview.Text;
         deviceSecurityCard.UpdateLanguage();
+        RefreshAdvancedSectionText();
         UpdateActivityLink();
         UpdateComparisonLink();
         signInWorks.Text = UpdateUiText.T(
@@ -1442,6 +1411,7 @@ internal sealed partial class MainForm : Form
         oneDriveTools.Visible = !everyone && !elevated;
         reset.Visible = reinstallTokenBroker.Visible = !everyone;
         if (reset.Parent is not null) reset.Parent.Visible = !everyone;
+        UpdateAdvancedScopeSections(everyone);
         repairExplanation.Visible = !everyone;
         resetExplanation.Visible = !everyone;
         repair.Text = UiStrings.T("repair");
@@ -1478,6 +1448,7 @@ internal sealed partial class MainForm : Form
                     "תיקון למשתמש הנוכחי לרוב אינו דורש העלאה. מגבלות AppX או גישה עשויות לדרוש בדיקת IT. רק חשבון זה מושפע.");
 
         privilege.Text = admin;
+        ReflowAdvancedActions();
         var target = everyone
             ? UpdateUiText.T("All existing profiles on this PC",
                 "Все существующие профили на этом ПК",
