@@ -1,6 +1,6 @@
 # v1.0.11 hardening and Smart Repair 5.0 roadmap
 
-Stable v1.0.10 is published; this branch is development only. Keep the existing Check / Repair main screen, with optional actions in Advanced. Do not change the immutable v1.0.10 release or publish another Stable before the final reviewed CI gate.
+Stable v1.0.10 is published; this branch is development only. Candidate builds are identified as v1.0.11-rc.1; the Stable publication gate is disabled in this branch. Keep the existing Check / Repair main screen, with optional actions in Advanced. Do not change the immutable v1.0.10 release or publish another Stable before the final reviewed CI gate.
 
 ## v1.0.11 release gates
 
@@ -10,7 +10,7 @@ Stable v1.0.10 is published; this branch is development only. Keep the existing 
 - Verify the release source and package hashes; distinguish GitHub-provided integrity from independent publisher trust. Do not enable automatic elevated updates without independently configured trust and an end-to-end protected transaction.
 - Add a focused pilot checklist for OneDrive Loading, WAM/Conditional Access, New/Classic Outlook, x64 and physical ARM64, Windows 10 LTSC and Windows 11, and high DPI/RTL.
 - Review the anonymous diagnostics receiver and open historical reports; do not collect tokens, raw identity data or silently deploy the receiver.
-- Keep version metadata consistent; update the release version only when the candidate is ready for final validation.
+- Candidate version metadata is aligned. See [candidate notes](releases/v1.0.11-rc.1.md) and the [pilot checklist](PILOT-1.0.11.md). Final Stable metadata and publication require a separate reviewed decision.
 
 ## Smart Repair 5.0 (next major feature cycle)
 

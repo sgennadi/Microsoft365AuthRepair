@@ -33,9 +33,13 @@ internal static class TeamsToolsService
         return new(package, runtime.State, runtime.Version);
     }
 
+    internal static bool ScenarioFresh(DateTimeOffset? checkedUtc, DateTimeOffset now) =>
+        checkedUtc is { } stamp && stamp != default && stamp <= now &&
+        now - stamp <= TimeSpan.FromMinutes(15);
+
     internal static bool CanOpenSettings(TeamsLocalSnapshot? snapshot, SignInScenarioEvidence scenario,
-        bool contextAllowed) =>
-        contextAllowed && scenario.HasTeamsScenario && !scenario.HasOneDriveScenario &&
+        bool contextAllowed, DateTimeOffset? checkedUtc, DateTimeOffset now) =>
+        contextAllowed && ScenarioFresh(checkedUtc, now) && scenario.HasTeamsScenario && !scenario.HasOneDriveScenario &&
         scenario.TeamsWeb == SignInTrial.Works && !scenario.HasPendingOrFailedCommand &&
         (scenario.ErrorCode.Length == 0 ||
             SignInIssueAdvisor.Explain(scenario.ErrorCode).Scope is not
@@ -43,24 +47,30 @@ internal static class TeamsToolsService
         snapshot is { Package: { State: "PRESENT", Status: "OK" or "ATTENTION", HResult: 0 },
             RuntimeState: "PRESENT" };
 
-    internal static TeamsLocalSnapshot RecheckForSettings(string expectedSid, SignInScenarioEvidence scenario)
+    internal static TeamsLocalSnapshot RecheckForSettings(string expectedSid, SignInScenarioEvidence scenario,
+        DateTimeOffset? checkedUtc)
     {
+        if (!ScenarioFresh(checkedUtc, DateTimeOffset.UtcNow))
+            throw new InvalidOperationException("Teams scenario expired; run Check & Diagnose again.");
         var snapshot = Capture(expectedSid);
-        if (!CanOpenSettings(snapshot, scenario, true))
+        if (!CanOpenSettings(snapshot, scenario, true, checkedUtc, DateTimeOffset.UtcNow))
             throw new InvalidOperationException("Teams repair settings prerequisites are not verified.");
         return snapshot;
     }
 
-    internal static AppOperationEntry? OpenSettings(string expectedSid, SignInScenarioEvidence scenario, TeamsLocalSnapshot snapshot)
+    internal static AppOperationEntry? OpenSettings(string expectedSid, SignInScenarioEvidence scenario,
+        TeamsLocalSnapshot snapshot, DateTimeOffset? checkedUtc)
     {
         RequireTarget(expectedSid);
-        if (!CanOpenSettings(snapshot, scenario, true))
+        if (!CanOpenSettings(snapshot, scenario, true, checkedUtc, DateTimeOffset.UtcNow))
             throw new InvalidOperationException("Teams repair settings prerequisites are not verified.");
         var history = AppOperationHistory.TryStart(expectedSid, AppOperationKind.TeamsSettings,
             AppOperationEvidence.FromTeams(snapshot));
         try
         {
             RequireTarget(expectedSid);
+            if (!CanOpenSettings(snapshot, scenario, true, checkedUtc, DateTimeOffset.UtcNow))
+                throw new InvalidOperationException("Teams scenario expired; run Check & Diagnose again.");
             using var launched = Process.Start(new ProcessStartInfo(SettingsUri) { UseShellExecute = true });
             // Windows owns the settings UI. Opening it is not a repair receipt.
             return AppOperationHistory.TryFinish(expectedSid, history, AppOperationOutcome.SettingsRequested);
@@ -78,23 +88,32 @@ internal static class TeamsToolsService
         var good = new TeamsLocalSnapshot(app, "PRESENT", "142.0.3595.1");
         var scenario = SignInScenarioEvidence.Empty with
         { Teams = TeamsSymptom.SignInFails, TeamsWeb = SignInTrial.Works };
-        return ContextAllowed(false, true) && !ContextAllowed(true, true) &&
+        var now = DateTimeOffset.UtcNow;
+        bool CanOpen(TeamsLocalSnapshot? snapshot, SignInScenarioEvidence symptoms, bool own) =>
+            CanOpenSettings(snapshot, symptoms, own, now.AddMinutes(-1), now);
+        return ScenarioFresh(now.AddMinutes(-15), now) &&
+            !ScenarioFresh(now.AddMinutes(-15).AddTicks(-1), now) &&
+            !ScenarioFresh(null, now) && !ScenarioFresh(default(DateTimeOffset), now) &&
+            !ScenarioFresh(now.AddTicks(1), now) &&
+            !CanOpenSettings(good, scenario, true, now.AddMinutes(-16), now) &&
+            !CanOpenSettings(good, scenario, true, null, now) &&
+            ContextAllowed(false, true) && !ContextAllowed(true, true) &&
             !ContextAllowed(false, false) &&
-            CanOpenSettings(good, scenario, true) &&
-            CanOpenSettings(good with { Package = app with { Status = "ATTENTION" } }, scenario, true) &&
-            !CanOpenSettings(null, scenario, true) &&
-            !CanOpenSettings(good, scenario, false) &&
-            !CanOpenSettings(good with { Package = app with { State = "UNKNOWN" } }, scenario, true) &&
-            !CanOpenSettings(good with { Package = app with { State = "NOT_REGISTERED" } }, scenario, true) &&
-            !CanOpenSettings(good with { Package = app with { Status = "UNKNOWN" } }, scenario, true) &&
-            !CanOpenSettings(good with { RuntimeState = "NOT_DETECTED" }, scenario, true) &&
-            !CanOpenSettings(good with { RuntimeState = "UNKNOWN" }, scenario, true) &&
-            !CanOpenSettings(good, scenario with { TeamsWeb = SignInTrial.Fails }, true) &&
-            !CanOpenSettings(good, scenario with { TeamsWeb = SignInTrial.Unknown }, true) &&
-            !CanOpenSettings(good, scenario with { ErrorCode = "AADSTS53003" }, true) &&
-            !CanOpenSettings(good, scenario with { Reset = RepairAttempt.Queued }, true) &&
-            !CanOpenSettings(good, scenario with { OneDrive = OneDriveSymptom.Loading }, true) &&
-            !CanOpenSettings(good, SignInScenarioEvidence.Empty, true);
+            CanOpen(good, scenario, true) &&
+            CanOpen(good with { Package = app with { Status = "ATTENTION" } }, scenario, true) &&
+            !CanOpen(null, scenario, true) &&
+            !CanOpen(good, scenario, false) &&
+            !CanOpen(good with { Package = app with { State = "UNKNOWN" } }, scenario, true) &&
+            !CanOpen(good with { Package = app with { State = "NOT_REGISTERED" } }, scenario, true) &&
+            !CanOpen(good with { Package = app with { Status = "UNKNOWN" } }, scenario, true) &&
+            !CanOpen(good with { RuntimeState = "NOT_DETECTED" }, scenario, true) &&
+            !CanOpen(good with { RuntimeState = "UNKNOWN" }, scenario, true) &&
+            !CanOpen(good, scenario with { TeamsWeb = SignInTrial.Fails }, true) &&
+            !CanOpen(good, scenario with { TeamsWeb = SignInTrial.Unknown }, true) &&
+            !CanOpen(good, scenario with { ErrorCode = "AADSTS53003" }, true) &&
+            !CanOpen(good, scenario with { Reset = RepairAttempt.Queued }, true) &&
+            !CanOpen(good, scenario with { OneDrive = OneDriveSymptom.Loading }, true) &&
+            !CanOpen(good, SignInScenarioEvidence.Empty, true);
     }
 }
 
@@ -102,6 +121,7 @@ internal sealed class TeamsToolsForm : Form
 {
     private readonly DesktopUser target;
     private readonly SignInScenarioEvidence scenario;
+    private readonly DateTimeOffset? scenarioCheckedUtc;
     private readonly bool allowed;
     private TeamsLocalSnapshot? snapshot;
     private AppOperationEntry? pendingHistoryObservation;
@@ -120,10 +140,12 @@ internal sealed class TeamsToolsForm : Form
     private readonly Button copy = AppToolsLayout.CopyButton();
     private readonly Button close = AppToolsLayout.CloseButton();
 
-    internal TeamsToolsForm(DesktopUser target, bool elevated, SignInScenarioEvidence scenario)
+    internal TeamsToolsForm(DesktopUser target, bool elevated, SignInScenarioEvidence scenario,
+        DateTimeOffset? scenarioCheckedUtc = null)
     {
         this.target = target;
         this.scenario = scenario;
+        this.scenarioCheckedUtc = scenarioCheckedUtc;
         allowed = TeamsToolsService.ContextAllowed(elevated, target.SameAsProcess);
         AppToolsLayout.Configure(this, "Teams");
         description.Text = allowed
@@ -164,8 +186,32 @@ internal sealed class TeamsToolsForm : Form
         CancelButton = close;
         FormClosing += (_, e) => { if (working) e.Cancel = true; };
         Shown += async (_, _) => await RefreshAsync(false);
+        // A dialog can stay open for hours; the original scan is never
+        // renewed just by refreshing local package state.
+        var freshnessTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+        freshnessTimer.Tick += (_, _) =>
+        {
+            if (!working && settings.Enabled && !ScenarioIsFresh())
+            {
+                settings.Enabled = false;
+                status.Text = ExpiredText();
+            }
+        };
+        Shown += (_, _) => { if (ScenarioIsFresh()) freshnessTimer.Start(); };
+        Disposed += (_, _) => freshnessTimer.Dispose();
+        Activated += (_, _) => UpdateButtons();
         UpdateButtons();
     }
+
+    private bool ScenarioIsFresh() => TeamsToolsService.ScenarioFresh(scenarioCheckedUtc, DateTimeOffset.UtcNow);
+
+    private static string ExpiredText() => T(
+        "Teams scenario expired. Reopen Check & Diagnose to review repair again. Local checks and reporting an existing operation remain available.",
+        "Срок диагностики Teams истёк. Повторите Check & Diagnose для ремонта. Проверка и запись результата прежней операции доступны.",
+        "תוקף תרחיש Teams פג. בצע Check & Diagnose מחדש לתיקון. בדיקה ודיווח על פעולה קיימת עדיין זמינים.");
+
+    private bool CanRequestSettings() => pendingHistoryObservation?.AppSignIn != SignInTrial.Works &&
+        TeamsToolsService.CanOpenSettings(snapshot, scenario, allowed, scenarioCheckedUtc, DateTimeOffset.UtcNow);
 
     private void UpdateButtons()
     {
@@ -173,7 +219,7 @@ internal sealed class TeamsToolsForm : Form
         reportSignIn.Enabled = !working && allowed && pendingHistoryObservation?.CanReportSignIn == true;
         close.Enabled = !working;
         copy.Enabled = !working && allowed && output.TextLength > 0;
-        settings.Enabled = !working && TeamsToolsService.CanOpenSettings(snapshot, scenario, allowed);
+        settings.Enabled = !working && CanRequestSettings();
     }
 
     private async Task ReportSignInAsync()
@@ -195,7 +241,13 @@ internal sealed class TeamsToolsForm : Form
 
     private async Task RefreshAsync(bool openSettings)
     {
-        if (working || !allowed || (openSettings && !settings.Enabled)) return;
+        if (working || !allowed) return;
+        if (openSettings && !CanRequestSettings())
+        {
+            if (!ScenarioIsFresh()) status.Text = ExpiredText();
+            UpdateButtons();
+            return;
+        }
         working = true;
         if (openSettings) pendingHistoryObservation = null;
         snapshot = null;
@@ -205,7 +257,7 @@ internal sealed class TeamsToolsForm : Form
         try
         {
             snapshot = await Task.Run(() => openSettings
-                ? TeamsToolsService.RecheckForSettings(target.Sid, scenario)
+                ? TeamsToolsService.RecheckForSettings(target.Sid, scenario, scenarioCheckedUtc)
                 : TeamsToolsService.Capture(target.Sid));
             output.Text = string.Join(Environment.NewLine, new[]
             {
@@ -218,7 +270,8 @@ internal sealed class TeamsToolsForm : Form
             });
             if (openSettings)
             {
-                pendingHistoryObservation = TeamsToolsService.OpenSettings(target.Sid, scenario, snapshot);
+                pendingHistoryObservation = await Task.Run(() =>
+                    TeamsToolsService.OpenSettings(target.Sid, scenario, snapshot, scenarioCheckedUtc));
                 status.Text = T("Settings requested. No repair or sign-in has been verified.",
                     "Запрошены настройки. Ремонт и вход не подтверждены.",
                     "נשלחה בקשה לפתיחת הגדרות. לא אומתו תיקון או כניסה.");
@@ -227,7 +280,9 @@ internal sealed class TeamsToolsForm : Form
             }
             else
             {
-                status.Text = TeamsToolsService.CanOpenSettings(snapshot, scenario, allowed)
+                status.Text = scenario.HasTeamsScenario && !ScenarioIsFresh()
+                    ? ExpiredText()
+                    : CanRequestSettings()
                     ? T("Local checks complete. Review Windows app Repair if needed.",
                         "Локальная проверка завершена. При необходимости рассмотрите Repair Windows.",
                         "הבדיקה המקומית הסתיימה. בדוק תיקון Windows לפי הצורך.")
@@ -248,7 +303,8 @@ internal sealed class TeamsToolsForm : Form
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             snapshot = null;
-            status.Text = T("Checks or settings unavailable. No repair performed.",
+            status.Text = openSettings && !ScenarioIsFresh() ? ExpiredText() :
+                T("Checks or settings unavailable. No repair performed.",
                 "Проверка или настройки недоступны. Ремонт не выполнен.",
                 "בדיקה או הגדרות אינן זמינות. לא בוצע תיקון.");
         }

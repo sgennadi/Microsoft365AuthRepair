@@ -881,7 +881,7 @@ internal sealed partial class MainForm : Form
         bool complete, bool reportedWorking, DateTimeOffset started, DateTimeOffset now) =>
         complete && !reportedWorking && decision?.Action == SmartRepairAction.ReviewTeams &&
         scenario.HasTeamsScenario && !scenario.HasOneDriveScenario &&
-        started != default && started <= now && now - started <= TimeSpan.FromMinutes(15);
+        TeamsToolsService.ScenarioFresh(started, now);
 
     private void OpenGuidedTeams() => OpenTeamsTools(requireGuided: true);
 
@@ -894,7 +894,8 @@ internal sealed partial class MainForm : Form
         // Direct Advanced access must not bypass Smart Repair or reuse an
         // expired scenario. Always permit a fresh read-only app check.
         using var viewer = new TeamsToolsForm(desktopUser, elevated,
-            eligible ? signInScenario : SignInScenarioEvidence.Empty);
+            eligible ? signInScenario : SignInScenarioEvidence.Empty,
+            eligible ? diagnosticStartedUtc : null);
         viewer.ShowDialog(this);
     }
 
