@@ -1,0 +1,222 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace Microsoft365AuthRepair;
+
+internal sealed record TeamsLocalSnapshot(NativeAppxEvidence Package, string RuntimeState, string RuntimeVersion);
+
+internal static class TeamsToolsService
+{
+    // Open a fixed OS settings page, not an arbitrary URI from local evidence.
+    internal const string SettingsUri = "ms-settings:appsfeatures";
+
+    internal static bool ContextAllowed(bool elevated, bool sameAccount) => !elevated && sameAccount;
+
+    private static void RequireTarget(string expectedSid)
+    {
+        Identity.RequireInteractiveUser();
+        var desktop = UserScopeSupport.Resolve();
+        if (string.IsNullOrEmpty(expectedSid) ||
+            !string.Equals(expectedSid, Identity.CurrentSid(), StringComparison.OrdinalIgnoreCase) ||
+            !ContextAllowed(Identity.IsElevated(), desktop.SameAsProcess &&
+                string.Equals(desktop.Sid, expectedSid, StringComparison.OrdinalIgnoreCase)))
+            throw new UnauthorizedAccessException("Run Teams tools as the affected desktop user without elevation.");
+    }
+
+    internal static TeamsLocalSnapshot Capture(string expectedSid)
+    {
+        RequireTarget(expectedSid);
+        var package = NativeAppxProbe.Capture("teams", 12);
+        var runtime = NewOutlookProbe.ReadRuntime();
+        RequireTarget(expectedSid);
+        return new(package, runtime.State, runtime.Version);
+    }
+
+    internal static bool CanOpenSettings(TeamsLocalSnapshot? snapshot, SignInScenarioEvidence scenario,
+        bool contextAllowed) =>
+        contextAllowed && scenario.HasTeamsScenario && !scenario.HasOneDriveScenario &&
+        scenario.TeamsWeb == SignInTrial.Works && !scenario.HasPendingOrFailedCommand &&
+        (scenario.ErrorCode.Length == 0 ||
+            SignInIssueAdvisor.Explain(scenario.ErrorCode).Scope is not
+                (SignInIssueScope.Administrator or SignInIssueScope.UserAction)) &&
+        snapshot is { Package: { State: "PRESENT", Status: "OK" or "ATTENTION", HResult: 0 },
+            RuntimeState: "PRESENT" };
+
+    internal static TeamsLocalSnapshot RecheckForSettings(string expectedSid, SignInScenarioEvidence scenario)
+    {
+        var snapshot = Capture(expectedSid);
+        if (!CanOpenSettings(snapshot, scenario, true))
+            throw new InvalidOperationException("Teams repair settings prerequisites are not verified.");
+        return snapshot;
+    }
+
+    internal static void OpenSettings(string expectedSid, SignInScenarioEvidence scenario, TeamsLocalSnapshot snapshot)
+    {
+        RequireTarget(expectedSid);
+        if (!CanOpenSettings(snapshot, scenario, true))
+            throw new InvalidOperationException("Teams repair settings prerequisites are not verified.");
+        using var launched = Process.Start(new ProcessStartInfo(SettingsUri) { UseShellExecute = true });
+        // Windows owns the settings UI. Opening it is not a repair receipt.
+    }
+
+    internal static bool SelfTest()
+    {
+        var app = new NativeAppxEvidence("PRESENT", "26001.1.2.3", "OK", 0);
+        var good = new TeamsLocalSnapshot(app, "PRESENT", "142.0.3595.1");
+        var scenario = SignInScenarioEvidence.Empty with
+        { Teams = TeamsSymptom.SignInFails, TeamsWeb = SignInTrial.Works };
+        return ContextAllowed(false, true) && !ContextAllowed(true, true) &&
+            !ContextAllowed(false, false) &&
+            CanOpenSettings(good, scenario, true) &&
+            CanOpenSettings(good with { Package = app with { Status = "ATTENTION" } }, scenario, true) &&
+            !CanOpenSettings(null, scenario, true) &&
+            !CanOpenSettings(good, scenario, false) &&
+            !CanOpenSettings(good with { Package = app with { State = "UNKNOWN" } }, scenario, true) &&
+            !CanOpenSettings(good with { Package = app with { State = "NOT_REGISTERED" } }, scenario, true) &&
+            !CanOpenSettings(good with { Package = app with { Status = "UNKNOWN" } }, scenario, true) &&
+            !CanOpenSettings(good with { RuntimeState = "NOT_DETECTED" }, scenario, true) &&
+            !CanOpenSettings(good with { RuntimeState = "UNKNOWN" }, scenario, true) &&
+            !CanOpenSettings(good, scenario with { TeamsWeb = SignInTrial.Fails }, true) &&
+            !CanOpenSettings(good, scenario with { TeamsWeb = SignInTrial.Unknown }, true) &&
+            !CanOpenSettings(good, scenario with { ErrorCode = "AADSTS53003" }, true) &&
+            !CanOpenSettings(good, scenario with { Reset = RepairAttempt.Queued }, true) &&
+            !CanOpenSettings(good, scenario with { OneDrive = OneDriveSymptom.Loading }, true) &&
+            !CanOpenSettings(good, SignInScenarioEvidence.Empty, true);
+    }
+}
+
+internal sealed class TeamsToolsForm : Form
+{
+    private readonly DesktopUser target;
+    private readonly SignInScenarioEvidence scenario;
+    private readonly bool allowed;
+    private TeamsLocalSnapshot? snapshot;
+    private bool working;
+    private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
+    private readonly Label description = UiTheme.Caption(string.Empty);
+    private readonly Label status = UiTheme.Caption(string.Empty);
+    private readonly TextBox output = new()
+    {
+        Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = true,
+        ScrollBars = ScrollBars.Vertical, BackColor = SystemColors.Window
+    };
+    private readonly Button check = UiTheme.CreateActionButton(T("Check", "Проверить", "בדוק"), primary: true);
+    private readonly Button settings = UiTheme.CreateActionButton(T("Windows app settings", "Настройки приложений Windows", "הגדרות יישומים ב-Windows"));
+    private readonly Button close = UiTheme.CreateActionButton(T("Close", "Закрыть", "סגור"));
+
+    internal TeamsToolsForm(DesktopUser target, bool elevated, SignInScenarioEvidence scenario)
+    {
+        this.target = target;
+        this.scenario = scenario;
+        allowed = TeamsToolsService.ContextAllowed(elevated, target.SameAsProcess);
+        Text = "Microsoft 365 Auth Repair - Teams";
+        Font = UiTheme.BodyFont();
+        AutoScaleMode = AutoScaleMode.Dpi;
+        BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
+        StartPosition = FormStartPosition.CenterParent;
+        MinimumSize = new Size(460, 360);
+        ResponsiveLayout.FitInitialWindow(this, new Size(740, 500), new Size(1000, 760),
+            widthFraction: 0.82, heightFraction: 0.8);
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16),
+            ColumnCount = 1, RowCount = 4 };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        description.Text = allowed
+            ? T("Read-only Teams and WebView2 evidence. If the same account works on the web and local prerequisites are verified, you can open Windows app settings. Select Microsoft Teams > Advanced options > Repair if offered. Do not select Reset. Verify actual sign-in separately.",
+                "Проверка Teams и WebView2 без изменений. Если тот же аккаунт работает в браузере и локальные условия подтверждены, можно открыть настройки Windows. Выберите Microsoft Teams > Advanced options > Repair, если доступно. Не выбирайте Reset. Вход проверьте отдельно.",
+                "בדיקת Teams ו-WebView2 לקריאה בלבד. אם אותו חשבון עובד בדפדפן והתנאים אומתו, ניתן לפתוח הגדרות Windows. בחר Microsoft Teams > Advanced options > Repair אם קיים. אין לבחור Reset. בדוק כניסה בנפרד.")
+            : T("Open this tool as the affected desktop user without administrator elevation.",
+                "Откройте инструмент от имени проблемного пользователя без повышения прав.",
+                "פתח את הכלי כמשתמש המושפע ללא הרשאת מנהל.");
+        root.Controls.Add(description, 0, 0);
+        root.Controls.Add(output, 0, 1);
+        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        actions.Controls.AddRange([check, settings, close]);
+        root.Controls.Add(actions, 0, 2);
+        root.Controls.Add(status, 0, 3);
+        root.SizeChanged += (_, _) => description.MaximumSize = status.MaximumSize =
+            new Size(Math.Max(180, root.ClientSize.Width - root.Padding.Horizontal - 16), 0);
+        Controls.Add(ResponsiveLayout.Center(this, root, 1000));
+        UiIcons.SetWindowIcon(this);
+        UiIcons.Assign(check, UiGlyph.Search, primary: true);
+        UiIcons.Assign(settings, UiGlyph.Repair);
+        UiIcons.TrackDpi(this);
+        RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
+        RightToLeftLayout = UiStrings.Language == "he";
+        check.Click += async (_, _) => await RefreshAsync(false);
+        settings.Click += async (_, _) => await RefreshAsync(true);
+        close.Click += (_, _) => Close();
+        CancelButton = close;
+        FormClosing += (_, e) => { if (working) e.Cancel = true; };
+        Shown += async (_, _) => await RefreshAsync(false);
+        UpdateButtons();
+    }
+
+    private void UpdateButtons()
+    {
+        check.Enabled = !working && allowed;
+        close.Enabled = !working;
+        settings.Enabled = !working && TeamsToolsService.CanOpenSettings(snapshot, scenario, allowed);
+    }
+
+    private async Task RefreshAsync(bool openSettings)
+    {
+        if (working || !allowed || (openSettings && !settings.Enabled)) return;
+        working = true;
+        snapshot = null;
+        output.Clear();
+        UpdateButtons();
+        status.Text = T("Checking local state...", "Проверка локального состояния...", "בודק מצב מקומי...");
+        try
+        {
+            snapshot = await Task.Run(() => openSettings
+                ? TeamsToolsService.RecheckForSettings(target.Sid, scenario)
+                : TeamsToolsService.Capture(target.Sid));
+            output.Text = string.Join(Environment.NewLine, new[]
+            {
+                "New Teams: " + snapshot.Package.State,
+                "Version: " + snapshot.Package.Version,
+                "Package status: " + snapshot.Package.Status,
+                "WebView2: " + snapshot.RuntimeState,
+                "WebView2 version: " + snapshot.RuntimeVersion,
+                T("Web sign-in (user-reported): ", "Вход в браузере (со слов пользователя): ", "כניסה בדפדפן (דיווח משתמש): ") + scenario.TeamsWeb
+            });
+            if (openSettings)
+            {
+                TeamsToolsService.OpenSettings(target.Sid, scenario, snapshot);
+                status.Text = T("Settings requested. No repair or sign-in has been verified.",
+                    "Запрошены настройки. Ремонт и вход не подтверждены.",
+                    "נשלחה בקשה לפתיחת הגדרות. לא אומתו תיקון או כניסה.");
+            }
+            else
+                status.Text = TeamsToolsService.CanOpenSettings(snapshot, scenario, allowed)
+                    ? T("Local checks complete. Review Windows app Repair if needed.",
+                        "Локальная проверка завершена. При необходимости рассмотрите Repair Windows.",
+                        "הבדיקה המקומית הסתיימה. בדוק תיקון Windows לפי הצורך.")
+                    : T("Review package, WebView2 and browser results before local repair. No changes made.",
+                        "До ремонта проверьте пакет, WebView2 и вход в браузере. Изменений нет.",
+                        "בדוק חבילה, WebView2 וכניסה בדפדפן לפני תיקון. לא בוצעו שינויים.");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            snapshot = null;
+            status.Text = T("Checks or settings unavailable. No repair performed.",
+                "Проверка или настройки недоступны. Ремонт не выполнен.",
+                "בדיקה או הגדרות אינן זמינות. לא בוצע תיקון.");
+        }
+        finally { working = false; UpdateButtons(); }
+    }
+
+    internal static bool SelfTest()
+    {
+        using var form = new TeamsToolsForm(new DesktopUser("UI self-test", "", false),
+            true, SignInScenarioEvidence.Empty);
+        form.CreateControl();
+        return !form.check.Enabled && !form.settings.Enabled && form.close.Enabled &&
+            form.output.ReadOnly && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 3);
+    }
+}

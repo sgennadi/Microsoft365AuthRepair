@@ -587,6 +587,11 @@ internal sealed partial class MainForm : Form
                 OpenGuidedOneDrive();
                 return;
             }
+            if (lastSmartDecision.Action == SmartRepairAction.ReviewTeams)
+            {
+                OpenGuidedTeams();
+                return;
+            }
             if (lastSmartDecision.Action == SmartRepairAction.ReviewOutlook)
             {
                 using var toolsWindow = new OutlookToolsForm(desktopUser, elevated);
@@ -922,6 +927,18 @@ internal sealed partial class MainForm : Form
         viewer.ShowDialog(this);
     }
 
+    private void OpenGuidedTeams()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (busy || elevated || scope.SelectedIndex != 0 || !lastDiagnosticComplete ||
+            appSignInReportedWorking || lastSmartDecision?.Action != SmartRepairAction.ReviewTeams ||
+            !signInScenario.HasTeamsScenario || diagnosticStartedUtc == default ||
+            diagnosticStartedUtc > now || now - diagnosticStartedUtc > TimeSpan.FromMinutes(15))
+            return;
+        using var viewer = new TeamsToolsForm(desktopUser, elevated, signInScenario);
+        viewer.ShowDialog(this);
+    }
+
     private void EditSignInSymptoms()
     {
         if (busy || scope.SelectedIndex != 0 || lastRawDiagnostic is null ||
@@ -1033,6 +1050,8 @@ internal sealed partial class MainForm : Form
                 "Review Deep WAM Repair", "Рассмотреть Deep WAM Repair", "בדוק תיקון WAM מעמיק"),
             SmartRepairAction.ReviewOneDrive => UpdateUiText.T(
                 "Open OneDrive Repair", "Открыть OneDrive Repair", "פתח OneDrive Repair"),
+            SmartRepairAction.ReviewTeams => UpdateUiText.T(
+                "Open Teams tools", "Открыть Teams Tools", "פתח כלי Teams"),
             SmartRepairAction.ReviewOutlook => UpdateUiText.T(
                 "Open Outlook tools", "Открыть Outlook Tools", "פתח כלי Outlook"),
             _ => UpdateUiText.T("Re-register WAM (confirm first)",
@@ -1043,7 +1062,8 @@ internal sealed partial class MainForm : Form
             !appSignInReportedWorking && scope.SelectedIndex == 0 && ownSession &&
             (lastSmartDecision.SafeToOfferRepair ||
              lastSmartDecision.Action == SmartRepairAction.ReviewOutlook ||
-             (!elevated && lastSmartDecision.Action == SmartRepairAction.ReviewOneDrive));
+             (!elevated && lastSmartDecision.Action is
+                (SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewTeams)));
         signInSymptoms.Visible = scope.SelectedIndex == 0 && ownSession;
         smartPanel.Visible = !diagnosticsCollapsed;
         activationDetail.Text = lastOfficeActivation is null ? string.Empty :

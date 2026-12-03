@@ -349,6 +349,11 @@ internal sealed partial class MainForm
             OpenGuidedOneDrive();
             return;
         }
+        if (lastSmartDecision?.Action == SmartRepairAction.ReviewTeams && !appSignInReportedWorking)
+        {
+            OpenGuidedTeams();
+            return;
+        }
         if (CanSimpleRepair(lastSmartDecision, lastDiagnosticComplete,
             !elevated && scope.SelectedIndex == 0, appSignInReportedWorking,
             diagnosticStartedUtc, DateTimeOffset.UtcNow))

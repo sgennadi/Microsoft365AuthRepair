@@ -405,7 +405,7 @@ internal static class NewOutlookProbe
         return Version.TryParse(value, out version) && version > Zero;
     }
 
-    private static (string State, string Version) ReadRuntime()
+    internal static (string State, string Version) ReadRuntime()
     {
         Version? best = null;
         bool incomplete = false;

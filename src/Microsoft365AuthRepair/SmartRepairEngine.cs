@@ -297,9 +297,9 @@ internal static class SmartRepairEngine
                         "Проверьте аккаунт, ошибку и доступ к сервису. Не сбрасывайте локальное приложение из-за этого симптома.",
                         "בדוק חשבון, שגיאה וגישה לשירות. אין לאפס את היישום המקומי בשל תסמין זה.")
                     : evidence.TeamsWeb == SignInTrial.Works
-                        ? T("Review Advanced details. If Teams is installed, consider Windows Settings > Apps > Microsoft Teams > Advanced options > Repair, then test actual sign-in.",
-                            "Проверьте подробности Advanced. Если Teams установлен, рассмотрите Settings > Apps > Microsoft Teams > Advanced options > Repair, затем проверьте вход.",
-                            "עיין בפרטים במתקדם. אם Teams מותקן, שקול Repair בהגדרות היישום, ואז בדוק כניסה בפועל.")
+                        ? T("Open Teams tools for a fresh local check and, if eligible, review Windows app Repair. Verify actual sign-in separately.",
+                            "Откройте Teams Tools для свежей проверки и, если доступно, штатного Repair Windows. Вход проверьте отдельно.",
+                            "פתח כלי Teams לבדיקה מקומית חדשה ואם ניתן, בדוק תיקון יישום ב-Windows. אמת כניסה בנפרד.")
                         : T("Test Teams on the web with the same account before any local repair.",
                             "До локального ремонта проверьте Teams в браузере с тем же аккаунтом.",
                             "בדוק Teams בדפדפן עם אותו חשבון לפני תיקון מקומי."), false, false);

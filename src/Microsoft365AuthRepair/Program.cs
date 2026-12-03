@@ -160,6 +160,8 @@ internal static class Program
                     ("Current-user profile health, fixed cache paths and cleanup guards", UserProfileHealth.SelfTest),
                     ("Outlook tools user context and safe plans", OutlookToolsService.SelfTest),
                     ("Outlook tools responsive controls and disabled wrong-user actions", outlookTools.SelfTest),
+                    ("Teams local evidence and repair settings guards", TeamsToolsService.SelfTest),
+                    ("Teams tools wrong-user controls", TeamsToolsForm.SelfTest),
                     ("Deep WAM Repair plan and safety guards", Repair.TokenBrokerReinstallSelfTest),
                     ("Local repair log correlation and bounded HRESULT details", RepairLog.SelfTest),
                     ("Bounded read-only scan", ReadOnlyDiagnosticScan.SelfTest),
