@@ -253,6 +253,9 @@ internal sealed class LocalRepairHistoryForm : Form
                 LocalRepairHistory.CommandLabel(value) + " | " + value.ReportedApplication +
                 " sign-in: " + value.AppSignIn, value.Format());
 
+        internal static ListEntry FromAppOperation(AppOperationEntry value) =>
+            new(value.StartedUtc, value.Label + " | " + value.Outcome, value.Format());
+
         internal static ListEntry FromOneDrive(OneDriveRecoveryEntry value)
         {
             // This view does not sample the current event log. Preserve the
@@ -300,9 +303,9 @@ internal sealed class LocalRepairHistoryForm : Form
         ResponsiveLayout.FitInitialWindow(this, new Size(1000, 760), new Size(1280, 880),
             widthFraction: 0.86, heightFraction: 0.80);
         description.Text = T(
-            "Up to 100 direct WAM/Office repairs and the latest recorded OneDrive operation for this Windows user. Select a record for local evidence. User-writable records are not an audit log. Scheduled jobs remain in Task status & user logs.",
-            "До 100 ремонтов WAM/Office и последняя записанная операция OneDrive текущего пользователя. Выберите запись для просмотра. История не является аудитом. Назначенные задания смотрите в Task status & user logs.",
-            "עד 100 תיקוני WAM/Office והפעולה האחרונה של OneDrive למשתמש זה. בחר רשומה לצפייה. ההיסטוריה אינה יומן ביקורת. משימות מתוזמנות נמצאות במצב משימות ויומני משתמשים.");
+            "Local history: up to 100 WAM/Office repairs, up to 100 Outlook/Teams operations and the latest OneDrive operation for this Windows user. Select a record to review evidence. Not an audit log; scheduled jobs remain in Task status & user logs.",
+            "Локальная история: до 100 ремонтов WAM/Office, до 100 операций Outlook/Teams и последняя операция OneDrive текущего пользователя. Выберите запись. Это не журнал аудита; задания смотрите в Task status & user logs.",
+            "היסטוריה מקומית: עד 100 תיקוני WAM/Office, עד 100 פעולות Outlook/Teams ופעולת OneDrive האחרונה של המשתמש. בחר רשומה לעיון. לא יומן ביקורת; משימות מתוזמנות מוצגות ביומני המשימות.");
         entries.AccessibleName = T("Previous repairs", "Предыдущие восстановления", "תיקונים קודמים");
         copy.Enabled = false;
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14),
@@ -350,10 +353,14 @@ internal sealed class LocalRepairHistoryForm : Form
         copy.Enabled = !reading && entries.SelectedItem is ListEntry;
     }
 
-    private void ShowRows(LocalRepairHistoryResult result, OneDriveRecoveryRead? oneDrive = null)
+    private void ShowRows(LocalRepairHistoryResult result, OneDriveRecoveryRead? oneDrive = null,
+        AppOperationHistoryRead? apps = null)
     {
         entries.Items.Clear();
-        var rows = result.Entries.Select(ListEntry.FromRepair).ToList();
+        var rows = result.State == "LIMITED_USER_REQUIRED"
+            ? new List<ListEntry>() : result.Entries.Select(ListEntry.FromRepair).ToList();
+        if (result.State != "LIMITED_USER_REQUIRED" && apps is { State: "OK" })
+            rows.AddRange(apps.Entries.Select(ListEntry.FromAppOperation));
         if (result.State != "LIMITED_USER_REQUIRED" && oneDrive is { State: "PRESENT", Entry: { } operation })
             rows.Add(ListEntry.FromOneDrive(operation));
         foreach (var row in rows.OrderByDescending(row => row.StartedUtc))
@@ -371,6 +378,8 @@ internal sealed class LocalRepairHistoryForm : Form
         };
         if (result.State != "LIMITED_USER_REQUIRED" && oneDrive is not null)
             status.Text += " | OneDrive: " + oneDrive.State;
+        if (result.State != "LIMITED_USER_REQUIRED" && apps is not null)
+            status.Text += " | Outlook/Teams: " + apps.State + " (" + apps.Entries.Length + "; skipped " + apps.Skipped + ")";
     }
 
     private async Task ReloadAsync()
@@ -385,9 +394,10 @@ internal sealed class LocalRepairHistoryForm : Form
             {
                 var history = LocalRepairHistory.ReadCurrent();
                 return (History: history, OneDrive: history.State == "LIMITED_USER_REQUIRED"
-                    ? null : OneDriveRecoveryHistory.Read());
+                    ? null : OneDriveRecoveryHistory.Read(),
+                    Apps: history.State == "LIMITED_USER_REQUIRED" ? null : AppOperationHistory.ReadCurrent());
             });
-            ShowRows(data.History, data.OneDrive);
+            ShowRows(data.History, data.OneDrive, data.Apps);
         }
         finally
         {
@@ -413,8 +423,16 @@ internal sealed class LocalRepairHistoryForm : Form
         bool combined = form.entries.Items.Count == 2 &&
             form.output.Text.Contains("DelayedRecovery", StringComparison.Ordinal) &&
             form.output.Text.Contains("Current token sample: NOT CHECKED", StringComparison.Ordinal);
-        form.ShowRows(new([], "LIMITED_USER_REQUIRED", 0), new("PRESENT", oneDrive));
-        return selected && combined && form.entries.Items.Count == 0 && !form.copy.Enabled &&
+        var appEvidence = AppOperationEvidence.FromPackage(new("PRESENT", "1.2.3.4", "OK", 0), "PRESENT");
+        var teams = AppOperationEntry.Start(AppOperationKind.TeamsSettings, appEvidence, now.AddHours(2))
+            .Finish(AppOperationOutcome.SettingsRequested, now.AddHours(2).AddSeconds(1));
+        var apps = new AppOperationHistoryRead([teams], "OK", 0);
+        form.ShowRows(new([RepairComparison.Sample()], "OK", 0), new("PRESENT", oneDrive), apps);
+        bool appCombined = form.entries.Items.Count == 3 &&
+            form.output.Text.Contains("SettingsRequested", StringComparison.Ordinal) &&
+            form.output.Text.Contains("Actual app sign-in: NOT VERIFIED", StringComparison.Ordinal);
+        form.ShowRows(new([], "LIMITED_USER_REQUIRED", 0), new("PRESENT", oneDrive), apps);
+        return selected && combined && appCombined && form.entries.Items.Count == 0 && !form.copy.Enabled &&
             form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 3);
     }
 }

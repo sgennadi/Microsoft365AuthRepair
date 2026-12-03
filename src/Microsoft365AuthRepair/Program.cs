@@ -132,6 +132,7 @@ internal static class Program
                     ("Before/after comparison viewer", RepairComparisonForm.SelfTest),
                     ("Local repair history schema, bounds and timeline validation", LocalRepairHistory.SelfTest),
                     ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
+                    ("Outlook and Teams operation history schema and outcome validation", AppOperationHistory.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("OneDrive fixed paths, policy and action guards", OneDriveRepairService.SelfTest),
                     ("OneDrive UI action eligibility without mutation", OneDriveRepairForm.SelfTest),

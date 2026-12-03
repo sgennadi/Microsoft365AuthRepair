@@ -162,16 +162,27 @@ internal static class OutlookToolsService
     internal static bool CanOpenRepairSettings(OutlookLocalSnapshot evidence) =>
         evidence.NewOutlook == "PRESENT";
 
-    internal static void OpenWindowsRepairSettings(string expectedSid)
+    internal static AppOperationEntry? OpenWindowsRepairSettings(string expectedSid)
     {
         RequireTarget(expectedSid);
         var package = NativeAppxProbe.Capture("outlook", 12);
         if (package.State != "PRESENT")
             throw new InvalidOperationException("New Outlook registration is not verified. Refresh the package check before opening its settings.");
         RequireTarget(expectedSid);
-        using var process = Process.Start(new ProcessStartInfo(SettingsUri) { UseShellExecute = true });
-        // Shell launch is not a receipt for Repair or Reset. Only the user
-        // can complete either operation inside the Windows Settings page.
+        var before = AppOperationEvidence.FromPackage(package, NewOutlookProbe.ReadRuntime().State);
+        var history = AppOperationHistory.TryStart(expectedSid, AppOperationKind.OutlookSettings, before);
+        try
+        {
+            RequireTarget(expectedSid);
+            using var process = Process.Start(new ProcessStartInfo(SettingsUri) { UseShellExecute = true });
+            // Shell launch is not a receipt for Repair or Reset.
+            return AppOperationHistory.TryFinish(expectedSid, history, AppOperationOutcome.SettingsRequested);
+        }
+        catch
+        {
+            AppOperationHistory.TryFinish(expectedSid, history, AppOperationOutcome.NotVerified);
+            throw;
+        }
     }
 
     internal static string ResetScript() =>
@@ -184,11 +195,12 @@ internal static class OutlookToolsService
         "if($q.Count -ne 1 -or $q[0].PackageFamilyName -cne '" + Family + "' -or [string]$q[0].Status -ne 'Ok'){throw 'Post-reset registration/status could not be verified.'};" +
         "'OUTLOOK_RESET_VERIFIED'}catch{[Console]::Error.WriteLine(('{0} (0x{1:X8}): {2}; ErrorId={3}' -f $_.Exception.GetType().Name,$_.Exception.HResult,$_.Exception.Message,$_.FullyQualifiedErrorId));exit 2}";
 
-    internal static string Execute(string expectedSid, OutlookAction action)
+    internal static (string Message, AppOperationEntry? History) Execute(string expectedSid, OutlookAction action)
     {
         RequireTarget(expectedSid);
         using var log = new RepairLog(quiet: true, runId: Guid.NewGuid().ToString("N"));
         log.Info("Outlook tools: " + action + "; this account only.");
+        AppOperationEntry? history = null;
         try
         {
             var evidence = CaptureCore();
@@ -196,6 +208,9 @@ internal static class OutlookToolsService
                 throw new InvalidOperationException("Required Outlook installation was not detected, or a managed setting requires review.");
             RequireTarget(expectedSid);
             RequireOutlookClosed();
+            history = AppOperationHistory.TryStart(expectedSid, AppOperationHistory.OutlookKind(action),
+                AppOperationEvidence.FromOutlook(evidence));
+            RequireTarget(expectedSid);
             if (action == OutlookAction.ResetNew)
             {
                 log.Warn("Explicit PowerShell fallback: reset New Outlook. Local app data, preferences and sign-in state can be lost.");
@@ -218,14 +233,16 @@ internal static class OutlookToolsService
                     throw new IOException("Outlook preference write could not be verified.");
                 log.Ok("Local preference verified. Start Outlook normally to verify behavior; managed or cloud policy can override local settings.");
             }
-            return "SUCCESS (local operation only; Outlook sign-in not verified)." +
-                Environment.NewLine + "Local log: " + log.PathName;
+            return ("SUCCESS (local operation only; Outlook sign-in not verified)." +
+                Environment.NewLine + "Local log: " + log.PathName,
+                AppOperationHistory.TryFinish(expectedSid, history, AppOperationOutcome.LocalCommandVerified));
         }
         catch (Exception ex)
         {
             var detail = RepairLog.ExceptionDetail(ex);
             log.Error(detail);
-            return "NOT VERIFIED / FAILED: " + detail + Environment.NewLine + "Local log: " + log.PathName;
+            return ("NOT VERIFIED / FAILED: " + detail + Environment.NewLine + "Local log: " + log.PathName,
+                AppOperationHistory.TryFinish(expectedSid, history, AppOperationOutcome.NotVerified));
         }
     }
 
@@ -263,6 +280,7 @@ internal sealed class OutlookToolsForm : Form
     private readonly bool allowedContext;
     private bool working;
     private OutlookLocalSnapshot? snapshot;
+    private AppOperationEntry? pendingHistoryObservation;
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
     private readonly Label description = UiTheme.Caption(string.Empty);
     private readonly TextBox output = new()
@@ -352,13 +370,23 @@ internal sealed class OutlookToolsForm : Form
         try
         {
             snapshot = await Task.Run(() => OutlookToolsService.Capture(target.Sid));
+            string historyNote = "";
+            if (pendingHistoryObservation is { } previous)
+            {
+                var evidence = AppOperationEvidence.FromOutlook(snapshot);
+                var observed = await Task.Run(() => AppOperationHistory.TryObserve(target.Sid, previous, evidence));
+                if (observed is not null) pendingHistoryObservation = null;
+                historyNote = Environment.NewLine + Environment.NewLine + (observed is null
+                    ? T("History: post-check not saved.", "История: повторная проверка не сохранена.", "היסטוריה: בדיקה חוזרת לא נשמרה.")
+                    : T("History: local post-check saved; sign-in not verified.", "История: повторная проверка сохранена; вход не подтверждён.", "היסטוריה: הבדיקה נשמרה; הכניסה לא אומתה."));
+            }
             output.Text = "Classic Outlook: " + (snapshot.ClassicDetected ? "DETECTED" : "NOT_DETECTED") +
                 Environment.NewLine + snapshot.AppEvidence.Replace("\n", Environment.NewLine) +
                 Environment.NewLine + "UseNewOutlook: " + snapshot.Redirection +
                 Environment.NewLine + "Local DoNewOutlookAutoMigration: " + snapshot.Migration +
                 Environment.NewLine + Environment.NewLine + "Managed settings (local evidence):" +
                 Environment.NewLine + snapshot.ManagedEvidence.Replace("\n", Environment.NewLine) +
-                (operation is null ? "" : Environment.NewLine + Environment.NewLine + operation);
+                (operation is null ? "" : Environment.NewLine + Environment.NewLine + operation) + historyNote;
             status.Text = T("Read-only check finished. Actual Outlook sign-in is not verified.",
                 "Проверка завершена. Вход в Outlook не проверен.", "הבדיקה הסתיימה. הכניסה ל-Outlook לא אומתה.");
         }
@@ -380,11 +408,13 @@ internal sealed class OutlookToolsForm : Form
             "Проверяю New Outlook перед открытием параметров Windows...", "בודק New Outlook לפני פתיחת הגדרות Windows...");
         try
         {
-            await Task.Run(() => OutlookToolsService.OpenWindowsRepairSettings(target.Sid));
+            pendingHistoryObservation = await Task.Run(() => OutlookToolsService.OpenWindowsRepairSettings(target.Sid));
             status.Text = T(
                 "In Windows choose Repair first. Reset deletes local data and requires fresh sign-in. Close Outlook before either action. Return here and Refresh afterward; opening Settings does not verify repair completion.",
                 "В Windows сначала выберите Repair. Reset удаляет локальные данные и требует повторного входа. Закройте Outlook перед действием. Затем вернитесь и нажмите Refresh; открытие настроек не подтверждает восстановление.",
                 "ב-Windows בחר תחילה תיקון. איפוס מוחק נתונים מקומיים ודורש כניסה מחדש. סגור Outlook לפני הפעולה. לאחר מכן חזור ורענן; פתיחת ההגדרות אינה אישור לתיקון.");
+            if (pendingHistoryObservation is null)
+                status.Text += Environment.NewLine + T("History not recorded.", "История не записана.", "ההיסטוריה לא נשמרה.");
         }
         catch (Exception ex)
         {
@@ -418,7 +448,15 @@ internal sealed class OutlookToolsForm : Form
         UpdateButtons();
         status.Text = T("Applying confirmed action...", "Выполнение подтверждённого действия...", "מבצע פעולה שאושרה...");
         string result;
-        try { result = await Task.Run(() => OutlookToolsService.Execute(target.Sid, action)); }
+        pendingHistoryObservation = null;
+        try
+        {
+            var operation = await Task.Run(() => OutlookToolsService.Execute(target.Sid, action));
+            result = operation.Message;
+            pendingHistoryObservation = operation.History;
+            if (operation.History is null)
+                result += Environment.NewLine + T("No new history record available.", "Новая запись истории недоступна.", "אין רשומת היסטוריה חדשה.");
+        }
         catch (Exception ex) { result = RepairLog.ExceptionDetail(ex); }
         finally { working = false; }
         await RefreshAsync(result);

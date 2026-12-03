@@ -51,13 +51,25 @@ internal static class TeamsToolsService
         return snapshot;
     }
 
-    internal static void OpenSettings(string expectedSid, SignInScenarioEvidence scenario, TeamsLocalSnapshot snapshot)
+    internal static AppOperationEntry? OpenSettings(string expectedSid, SignInScenarioEvidence scenario, TeamsLocalSnapshot snapshot)
     {
         RequireTarget(expectedSid);
         if (!CanOpenSettings(snapshot, scenario, true))
             throw new InvalidOperationException("Teams repair settings prerequisites are not verified.");
-        using var launched = Process.Start(new ProcessStartInfo(SettingsUri) { UseShellExecute = true });
-        // Windows owns the settings UI. Opening it is not a repair receipt.
+        var history = AppOperationHistory.TryStart(expectedSid, AppOperationKind.TeamsSettings,
+            AppOperationEvidence.FromTeams(snapshot));
+        try
+        {
+            RequireTarget(expectedSid);
+            using var launched = Process.Start(new ProcessStartInfo(SettingsUri) { UseShellExecute = true });
+            // Windows owns the settings UI. Opening it is not a repair receipt.
+            return AppOperationHistory.TryFinish(expectedSid, history, AppOperationOutcome.SettingsRequested);
+        }
+        catch
+        {
+            AppOperationHistory.TryFinish(expectedSid, history, AppOperationOutcome.NotVerified);
+            throw;
+        }
     }
 
     internal static bool SelfTest()
@@ -92,6 +104,7 @@ internal sealed class TeamsToolsForm : Form
     private readonly SignInScenarioEvidence scenario;
     private readonly bool allowed;
     private TeamsLocalSnapshot? snapshot;
+    private AppOperationEntry? pendingHistoryObservation;
     private bool working;
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
     private readonly Label description = UiTheme.Caption(string.Empty);
@@ -183,12 +196,15 @@ internal sealed class TeamsToolsForm : Form
             });
             if (openSettings)
             {
-                TeamsToolsService.OpenSettings(target.Sid, scenario, snapshot);
+                pendingHistoryObservation = TeamsToolsService.OpenSettings(target.Sid, scenario, snapshot);
                 status.Text = T("Settings requested. No repair or sign-in has been verified.",
                     "Запрошены настройки. Ремонт и вход не подтверждены.",
                     "נשלחה בקשה לפתיחת הגדרות. לא אומתו תיקון או כניסה.");
+                if (pendingHistoryObservation is null)
+                    status.Text += Environment.NewLine + T("History not recorded.", "История не записана.", "ההיסטוריה לא נשמרה.");
             }
             else
+            {
                 status.Text = TeamsToolsService.CanOpenSettings(snapshot, scenario, allowed)
                     ? T("Local checks complete. Review Windows app Repair if needed.",
                         "Локальная проверка завершена. При необходимости рассмотрите Repair Windows.",
@@ -196,6 +212,16 @@ internal sealed class TeamsToolsForm : Form
                     : T("Review package, WebView2 and browser results before local repair. No changes made.",
                         "До ремонта проверьте пакет, WebView2 и вход в браузере. Изменений нет.",
                         "בדוק חבילה, WebView2 וכניסה בדפדפן לפני תיקון. לא בוצעו שינויים.");
+                if (pendingHistoryObservation is { } previous)
+                {
+                    var evidence = AppOperationEvidence.FromTeams(snapshot);
+                    var observed = await Task.Run(() => AppOperationHistory.TryObserve(target.Sid, previous, evidence));
+                    if (observed is not null) pendingHistoryObservation = null;
+                    status.Text += Environment.NewLine + (observed is null
+                        ? T("History: post-check not saved.", "История: повторная проверка не сохранена.", "היסטוריה: בדיקה חוזרת לא נשמרה.")
+                        : T("History: local post-check saved; sign-in not verified.", "История: повторная проверка сохранена; вход не подтверждён.", "היסטוריה: הבדיקה נשמרה; הכניסה לא אומתה."));
+                }
+            }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
