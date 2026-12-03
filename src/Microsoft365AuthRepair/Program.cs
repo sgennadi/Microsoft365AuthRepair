@@ -89,6 +89,7 @@ internal static class Program
                     ("Responsive Setup and Language header", form.HeaderLayoutSelfTest),
                     ("Advanced workspace grouping and adaptive geometry", form.AdvancedWorkspaceSelfTest),
                     ("Shared application tools footer and adaptive button widths", AppToolsLayout.SelfTest),
+                    ("Modern button nonoverlapping LTR/RTL content at 100/125/150/200 percent DPI", ModernButton.ContentBoundsSelfTest),
                     ("Compact default mode, update access and shared repair guards", form.SimpleModeSelfTest),
                     ("Direct current-user / wizard-only all-users mode", form.ScopeWorkflowSelfTest),
                     ("Main icon", () => UiIcons.Verify(form)),

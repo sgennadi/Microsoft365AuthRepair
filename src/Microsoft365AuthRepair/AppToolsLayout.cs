@@ -143,8 +143,19 @@ internal static class AppToolsLayout
         var tips = new ToolTip { InitialDelay = 400, AutoPopDelay = 8000, ShowAlways = true };
         foreach (var button in operations.Controls.OfType<Button>().Concat(footer.Controls.OfType<Button>()))
         {
+            // Preserve full captions for keyboard/screen-reader access even
+            // when a narrow viewport requires visual ellipsis.
+            if (string.IsNullOrWhiteSpace(button.AccessibleName))
+                button.AccessibleName = button.Text;
             tips.SetToolTip(button, button.Text);
-            button.TextChanged += (_, _) => tips.SetToolTip(button, button.Text);
+            string previousCaption = button.Text;
+            button.TextChanged += (_, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(button.AccessibleName) || button.AccessibleName == previousCaption)
+                    button.AccessibleName = button.Text;
+                previousCaption = button.Text;
+                tips.SetToolTip(button, button.Text);
+            };
         }
         form.Disposed += (_, _) => tips.Dispose();
         bool fitting = false;
