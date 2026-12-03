@@ -868,13 +868,13 @@ internal sealed partial class MainForm : Form
             "Office / Visio / Project — лицензирование KMS / MAK",
             "Office / Visio / Project — רישוי KMS / MAK");
         officeVolumeLink.AccessibleName = officeVolumeLink.Text;
-        oneDriveTools.Text = UpdateUiText.T("OneDrive Repair", "Восстановление OneDrive", "תיקון OneDrive");
-        teamsTools.Text = UpdateUiText.T("Teams tools", "Инструменты Teams", "כלי Teams");
+        oneDriveTools.Text = AppToolsLayout.Title("OneDrive");
+        teamsTools.Text = AppToolsLayout.Title("Teams");
         teamsTools.AccessibleDescription = UpdateUiText.T(
             "Check the current-user Teams package and WebView2. Repair settings require a fresh eligible Teams scenario.",
             "Проверка пакета Teams и WebView2 текущего пользователя. Для перехода к ремонту нужен свежий подходящий сценарий Teams.",
             "בדיקת חבילת Teams ו-WebView2 למשתמש הנוכחי. תיקון מחייב תרחיש Teams עדכני ומתאים.");
-        outlookTools.Text = UpdateUiText.T("Outlook tools", "Инструменты Outlook", "כלי Outlook");
+        outlookTools.Text = AppToolsLayout.Title("Outlook");
         outlookTools.AccessibleDescription = UpdateUiText.T(
             "Inspect, repair or switch Outlook for the current desktop user.",
             "Проверка, восстановление и переключение Outlook для текущего пользователя.",
@@ -1035,11 +1035,11 @@ internal sealed partial class MainForm : Form
             SmartRepairAction.ConsiderDeepWamRepair => UpdateUiText.T(
                 "Review Deep WAM Repair", "Рассмотреть Deep WAM Repair", "בדוק תיקון WAM מעמיק"),
             SmartRepairAction.ReviewOneDrive => UpdateUiText.T(
-                "Open OneDrive Repair", "Открыть OneDrive Repair", "פתח OneDrive Repair"),
+                "Open OneDrive Tools", "Открыть инструменты OneDrive", "פתח כלי OneDrive"),
             SmartRepairAction.ReviewTeams => UpdateUiText.T(
-                "Open Teams tools", "Открыть Teams Tools", "פתח כלי Teams"),
+                "Open Teams Tools", "Открыть инструменты Teams", "פתח כלי Teams"),
             SmartRepairAction.ReviewOutlook => UpdateUiText.T(
-                "Open Outlook tools", "Открыть Outlook Tools", "פתח כלי Outlook"),
+                "Open Outlook Tools", "Открыть инструменты Outlook", "פתח כלי Outlook"),
             _ => UpdateUiText.T("Re-register WAM (confirm first)",
                 "Восстановить WAM (с подтверждением)", "תיקון WAM באישור")
         };

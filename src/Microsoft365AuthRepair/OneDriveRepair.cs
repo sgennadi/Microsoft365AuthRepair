@@ -733,15 +733,14 @@ internal static partial class OneDriveRepairService
 internal sealed class OneDriveRepairForm : Form
 {
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
-    private readonly Label heading = UiTheme.Caption(T("OneDrive: sign-in and sync", "OneDrive: вход и синхронизация", "OneDrive: כניסה וסנכרון"), heading: true);
-    private readonly TextBox output = new() { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
+     private readonly TextBox output = new() { Multiline = true, ReadOnly = true, Dock = DockStyle.Fill,
         WordWrap = true, ScrollBars = ScrollBars.Vertical, BackColor = SystemColors.Window };
     private readonly Label status = new() { AutoSize = true, ForeColor = SystemColors.WindowText,
         Font = UiTheme.BodyFont(), Margin = new Padding(0, 5, 0, 5) };
     private readonly Label summary = UiTheme.Caption("", heading: true);
     private readonly ProgressBar progressBar = new() { Dock = DockStyle.Fill, Height = 12,
         Style = ProgressBarStyle.Marquee, MarqueeAnimationSpeed = 35, Visible = false };
-    private readonly Button copy = UiTheme.CreateActionButton(T("Copy diagnostics", "Копировать диагностику", "העתק אבחון"));
+    private readonly Button copy = AppToolsLayout.CopyButton();
     private readonly Button manageAccounts = UiTheme.CreateActionButton(T("Manage Windows Accounts", "Учётные записи Windows", "ניהול חשבונות Windows"));
     private WamTokenSample? beforeAccountReview;
     private DateTimeOffset? accountReviewStarted;
@@ -756,11 +755,11 @@ internal sealed class OneDriveRepairForm : Form
     private bool setupUncertain => guardState == "SETUP_PENDING";
     private Guid? pendingSetupId;
     private bool GuardReady => guardState == "READY";
-    private readonly Button check = UiTheme.CreateActionButton(T("Check", "Проверить", "בדוק"), primary: true);
+    private readonly Button check = AppToolsLayout.CheckButton();
     private readonly Button restart = UiTheme.CreateActionButton(T("Restart", "Перезапустить", "הפעל מחדש"));
-    private readonly Button reset = UiTheme.CreateActionButton(T("Reset OneDrive", "Сбросить OneDrive", "אפס OneDrive"));
+    private readonly Button reset = UiTheme.CreateActionButton(T("Reset OneDrive", "Сбросить OneDrive", "אפס OneDrive"), destructive: true);
     private readonly Button refresh = UiTheme.CreateActionButton(T("Refresh sign-in", "Обновить данные входа", "רענן נתוני כניסה"));
-    private readonly Button close = UiTheme.CreateActionButton(T("Close", "Закрыть", "סגור"));
+    private readonly Button close = AppToolsLayout.CloseButton();
     private bool busy;
     private OneDriveSnapshot? snapshot;
 
@@ -770,31 +769,9 @@ internal sealed class OneDriveRepairForm : Form
     internal OneDriveRepairForm(SignInScenarioEvidence? initial = null)
     {
         scenario = initial is { HasOneDriveScenario: true } ? initial : SignInScenarioEvidence.Empty;
-        Text = "Microsoft 365 Auth Repair v" + Repair.Version + " - OneDrive Repair";
-        Font = UiTheme.BodyFont();
-        AutoScaleMode = AutoScaleMode.Dpi;
-        StartPosition = FormStartPosition.CenterParent;
-        MinimumSize = new Size(520, 420);
-        Size = new Size(850, 600);
-        ResponsiveLayout.FitInitialWindow(this, new Size(850, 600), new Size(1100, 780),
-            widthFraction: 0.8, heightFraction: 0.78);
-        BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16),
-            ColumnCount = 1, RowCount = 7 };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        for (int i = 0; i < 3; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.Controls.Add(heading, 0, 0);
-        root.Controls.Add(summary, 0, 1);
-        root.Controls.Add(progressBar, 0, 2);
-        root.Controls.Add(output, 0, 3);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        actions.Controls.AddRange([check, restart, reset, refresh, manageAccounts, copy, acknowledge, close]);
-        root.Controls.Add(actions, 0, 4);
-        var links = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
+        AppToolsLayout.Configure(this, "OneDrive");
+        var actions = AppToolsLayout.Actions(restart, refresh, manageAccounts, reset, acknowledge);
+        var links = AppToolsLayout.Actions();
         void Link(string title, string url)
         {
             var link = new LinkLabel { Text = title, AutoSize = true, Margin = new Padding(3, 6, 10, 3) };
@@ -823,18 +800,13 @@ internal sealed class OneDriveRepairForm : Form
         repairInstallation.AccessibleName = repairInstallation.Text;
         links.Controls.Add(repairInstallation);
         repairInstallation.LinkClicked += async (_, _) => await RepairInstallationAsync();
-        root.Controls.Add(links, 0, 5);
-        root.Controls.Add(status, 0, 6);
-        Controls.Add(ResponsiveLayout.Center(this, root, 1050));
-        void FitLabels()
-        {
-            var width = Math.Max(180, root.ClientSize.Width - root.Padding.Horizontal - 8);
-            status.MaximumSize = summary.MaximumSize = new Size(width, 0);
-        }
-        root.SizeChanged += (_, _) => FitLabels();
-        DpiChanged += (_, _) => FitLabels();
-        FitLabels();
-        UiIcons.SetWindowIcon(this);
+        AppToolsLayout.Mount(this, "OneDrive", summary, output, status, actions,
+            check, copy, close, links, progressBar);
+        UiIcons.Assign(restart, UiGlyph.Repair);
+        UiIcons.Assign(refresh, UiGlyph.Repair);
+        UiIcons.Assign(manageAccounts, UiGlyph.Settings);
+        UiIcons.Assign(reset, UiGlyph.Reset, destructive: true);
+        UiIcons.Assign(acknowledge, UiGlyph.Success);
         UiIcons.TrackDpi(this);
         RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
         RightToLeftLayout = UiStrings.Language == "he";
@@ -1214,7 +1186,10 @@ internal sealed class OneDriveRepairForm : Form
     internal static bool SelfTest()
     {
         using var form = new OneDriveRepairForm();
-        if (!form.check.Enabled || form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled)
+        if (!AppToolsLayout.Verify(form, form.check, form.copy, form.close, form.output) ||
+            !UiIcons.Verify(form) || !UiTheme.VerifyButtons(form, 8) ||
+            form.reset is not ModernButton { Role: ModernButton.Kind.Destructive } ||
+            !form.check.Enabled || form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled)
             return false;
         form.snapshot = new("DETECTED", "1.0.0.0", "STOPPED", "0", "0",
             "NOT_CONFIGURED", "NOT_CONFIGURED", "0", "NOT_BLOCKED", "PRESENT", "OK", "OK", "HTTPS_RESPONSE");

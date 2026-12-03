@@ -101,30 +101,17 @@ internal sealed class TeamsToolsForm : Form
         Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = true,
         ScrollBars = ScrollBars.Vertical, BackColor = SystemColors.Window
     };
-    private readonly Button check = UiTheme.CreateActionButton(T("Check", "Проверить", "בדוק"), primary: true);
+    private readonly Button check = AppToolsLayout.CheckButton();
     private readonly Button settings = UiTheme.CreateActionButton(T("Windows app settings", "Настройки приложений Windows", "הגדרות יישומים ב-Windows"));
-    private readonly Button close = UiTheme.CreateActionButton(T("Close", "Закрыть", "סגור"));
+    private readonly Button copy = AppToolsLayout.CopyButton();
+    private readonly Button close = AppToolsLayout.CloseButton();
 
     internal TeamsToolsForm(DesktopUser target, bool elevated, SignInScenarioEvidence scenario)
     {
         this.target = target;
         this.scenario = scenario;
         allowed = TeamsToolsService.ContextAllowed(elevated, target.SameAsProcess);
-        Text = "Microsoft 365 Auth Repair - Teams";
-        Font = UiTheme.BodyFont();
-        AutoScaleMode = AutoScaleMode.Dpi;
-        BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
-        StartPosition = FormStartPosition.CenterParent;
-        MinimumSize = new Size(460, 360);
-        ResponsiveLayout.FitInitialWindow(this, new Size(740, 500), new Size(1000, 760),
-            widthFraction: 0.82, heightFraction: 0.8);
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(16),
-            ColumnCount = 1, RowCount = 4 };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        AppToolsLayout.Configure(this, "Teams");
         description.Text = allowed
             ? T("Read-only Teams and WebView2 evidence. If the same account works on the web and local prerequisites are verified, you can open Windows app settings. Select Microsoft Teams > Advanced options > Repair if offered. Do not select Reset. Verify actual sign-in separately.",
                 "Проверка Teams и WebView2 без изменений. Если тот же аккаунт работает в браузере и локальные условия подтверждены, можно открыть настройки Windows. Выберите Microsoft Teams > Advanced options > Repair, если доступно. Не выбирайте Reset. Вход проверьте отдельно.",
@@ -137,23 +124,26 @@ internal sealed class TeamsToolsForm : Form
                 "Read-only Teams and WebView2 check. To review app Repair, run Check & Diagnose in Advanced, select Teams under Sign-in symptoms & attempts, and record whether the same account works in Teams on the web. Reopen Teams tools from the recommendation.",
                 "Проверка Teams и WebView2 без изменений. Для перехода к Repair выполните Check & Diagnose в Advanced, выберите Teams в разделе симптомов и укажите, работает ли этот аккаунт в браузере. Откройте Teams Tools из рекомендации.",
                 "בדיקת Teams ו-WebView2 לקריאה בלבד. לתיקון, בצע Check & Diagnose במתקדם, בחר Teams בתסמיני הכניסה וציין אם אותו חשבון עובד בדפדפן. פתח כלי Teams מתוך ההמלצה.");
-        root.Controls.Add(description, 0, 0);
-        root.Controls.Add(output, 0, 1);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        actions.Controls.AddRange([check, settings, close]);
-        root.Controls.Add(actions, 0, 2);
-        root.Controls.Add(status, 0, 3);
-        root.SizeChanged += (_, _) => description.MaximumSize = status.MaximumSize =
-            new Size(Math.Max(180, root.ClientSize.Width - root.Padding.Horizontal - 16), 0);
-        Controls.Add(ResponsiveLayout.Center(this, root, 1000));
-        UiIcons.SetWindowIcon(this);
-        UiIcons.Assign(check, UiGlyph.Search, primary: true);
+        AppToolsLayout.Mount(this, "Teams", description, output, status,
+            AppToolsLayout.Actions(settings), check, copy, close);
         UiIcons.Assign(settings, UiGlyph.Repair);
         UiIcons.TrackDpi(this);
         RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
         RightToLeftLayout = UiStrings.Language == "he";
         check.Click += async (_, _) => await RefreshAsync(false);
         settings.Click += async (_, _) => await RefreshAsync(true);
+        copy.Click += (_, _) =>
+        {
+            try
+            {
+                if (!working && allowed && output.TextLength > 0)
+                    Clipboard.SetText(output.Text + Environment.NewLine + status.Text);
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                status.Text = T("Clipboard unavailable.", "Буфер обмена недоступен.", "הלוח אינו זמין.");
+            }
+        };
         close.Click += (_, _) => Close();
         CancelButton = close;
         FormClosing += (_, e) => { if (working) e.Cancel = true; };
@@ -165,6 +155,7 @@ internal sealed class TeamsToolsForm : Form
     {
         check.Enabled = !working && allowed;
         close.Enabled = !working;
+        copy.Enabled = !working && allowed && output.TextLength > 0;
         settings.Enabled = !working && TeamsToolsService.CanOpenSettings(snapshot, scenario, allowed);
     }
 
@@ -221,7 +212,8 @@ internal sealed class TeamsToolsForm : Form
         using var form = new TeamsToolsForm(new DesktopUser("UI self-test", "", false),
             true, SignInScenarioEvidence.Empty);
         form.CreateControl();
-        return !form.check.Enabled && !form.settings.Enabled && form.close.Enabled &&
-            form.output.ReadOnly && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 3);
+        return AppToolsLayout.Verify(form, form.check, form.copy, form.close, form.output) &&
+            !form.check.Enabled && !form.settings.Enabled && !form.copy.Enabled && form.close.Enabled &&
+            form.output.ReadOnly && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 4);
     }
 }

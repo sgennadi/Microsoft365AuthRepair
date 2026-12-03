@@ -271,7 +271,7 @@ internal sealed class OutlookToolsForm : Form
         ScrollBars = ScrollBars.Both, WordWrap = false, BackColor = SystemColors.Window
     };
     private readonly Label status = UiTheme.Caption(string.Empty);
-    private readonly Button check = UiTheme.CreateActionButton(T("Refresh", "Обновить", "רענן"), primary: true);
+    private readonly Button check = AppToolsLayout.CheckButton();
     private readonly Button classic = UiTheme.CreateActionButton(T("Switch to Classic", "Вернуть Classic Outlook", "מעבר ל-Classic"));
     private readonly Button modern = UiTheme.CreateActionButton(T("Switch to New", "Перейти на New Outlook", "מעבר ל-New"));
     private readonly Button migration = UiTheme.CreateActionButton(T("Stop local auto-migration", "Отключить локальную миграцию", "עצור מעבר מקומי"));
@@ -282,33 +282,14 @@ internal sealed class OutlookToolsForm : Form
         Margin = new Padding(0, 9, 10, 5),
         Text = T("PowerShell reset (optional)", "Сброс через PowerShell (опция)", "איפוס PowerShell (אופציונלי)")
     };
-    private readonly Button copy = UiTheme.CreateActionButton(T("Copy details", "Копировать данные", "העתק פרטים"));
-    private readonly Button close = UiTheme.CreateActionButton(T("Close", "Закрыть", "סגור"));
+    private readonly Button copy = AppToolsLayout.CopyButton();
+    private readonly Button close = AppToolsLayout.CloseButton();
 
     internal OutlookToolsForm(DesktopUser target, bool elevated)
     {
         this.target = target;
         allowedContext = OutlookToolsService.ContextAllowed(elevated, target.Verified, target.SameAsProcess);
-        Text = "Microsoft 365 Auth Repair v" + Repair.Version + " - " +
-            T("Outlook tools", "Инструменты Outlook", "כלי Outlook");
-        Font = UiTheme.BodyFont();
-        AutoScaleMode = AutoScaleMode.Dpi;
-        BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
-        StartPosition = FormStartPosition.CenterParent;
-        MinimumSize = new Size(540, 470);
-        Size = new Size(900, 650);
-        ResponsiveLayout.FitInitialWindow(this, new Size(900, 650),
-            new Size(1160, 820), widthFraction: 0.82, heightFraction: 0.76);
-        var root = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill, Padding = new Padding(16), ColumnCount = 1, RowCount = 6
-        };
-        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        for (int i = 3; i < 6; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.Controls.Add(UiTheme.Caption(T("Outlook tools", "Инструменты Outlook", "כלי Outlook"), heading: true), 0, 0);
+        AppToolsLayout.Configure(this, "Outlook");
         description.Text = allowedContext
             ? T("Target: ", "Пользователь: ", "משתמש: ") + target.Name + Environment.NewLine +
               T("Use Repair / Reset in Windows first (no PowerShell). Repair keeps app data; Reset deletes local app data. The optional PowerShell reset is a separate fallback. Local migration settings cannot override organizational policy.",
@@ -317,24 +298,13 @@ internal sealed class OutlookToolsForm : Form
             : T("Open this tool normally as the affected desktop user. It will not read or modify the unrelated administrator's Outlook profile.",
                 "Откройте программу без повышения прав от имени проблемного пользователя. Профиль Outlook другого администратора не будет прочитан или изменён.",
                 "פתח את הכלי כמשתמש שולחן העבודה המושפע. לא ייקרא ולא ישונה פרופיל Outlook של מנהל אחר.");
-        root.Controls.Add(description, 0, 1);
-        root.Controls.Add(output, 0, 2);
-        var switching = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        switching.Controls.AddRange([classic, modern, migration]);
-        root.Controls.Add(switching, 0, 3);
-        var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        actions.Controls.AddRange([check, repair, copy, close, reset]);
-        root.Controls.Add(actions, 0, 4);
-        root.Controls.Add(status, 0, 5);
-        root.SizeChanged += (_, _) =>
-        {
-            var width = Math.Max(180, root.ClientSize.Width - root.Padding.Horizontal - 16);
-            description.MaximumSize = status.MaximumSize = new Size(width, 0);
-        };
-        Controls.Add(ResponsiveLayout.Center(this, root, 1100));
-        UiIcons.SetWindowIcon(this);
-        UiIcons.Assign(check, UiGlyph.Search, primary: true);
+        var actions = AppToolsLayout.Actions(repair, classic, modern, migration, reset);
+        AppToolsLayout.Mount(this, "Outlook", description, output, status, actions,
+            check, copy, close);
         UiIcons.Assign(repair, UiGlyph.Repair);
+        UiIcons.Assign(classic, UiGlyph.Link);
+        UiIcons.Assign(modern, UiGlyph.Link);
+        UiIcons.Assign(migration, UiGlyph.Settings);
         reset.AccessibleDescription = T("Optional destructive PowerShell reset; separate confirmation required.",
             "Необязательный сброс с удалением данных через PowerShell; требуется подтверждение.",
             "איפוס PowerShell אופציונלי המוחק נתונים; נדרש אישור.");
@@ -461,6 +431,7 @@ internal sealed class OutlookToolsForm : Form
         UiIcons.Verify(this) && UiTheme.VerifyButtons(this, 7);
 
     private bool rootControlsPresent() =>
+        AppToolsLayout.Verify(this, check, copy, close, output) &&
         output.ReadOnly && output.Parent is not null && classic.Parent is not null &&
         repair.Parent is not null && reset.Parent == repair.Parent &&
         close.Parent is not null && !string.IsNullOrWhiteSpace(description.Text);
