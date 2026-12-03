@@ -13,7 +13,9 @@ internal enum RepairComparisonResult { Running, Completed, Failed }
 internal sealed record RepairComparisonSnapshot(DateTimeOffset CapturedUtc,
     bool Complete, IReadOnlyDictionary<string, string> States)
 {
-    internal static readonly string[] Fields =
+    // Existing V1 records retain their exact field set. New observations add
+    // optional app evidence; absent legacy fields are displayed as UNKNOWN.
+    internal static readonly string[] LegacyFields =
     [
         "BrokerPlugin", "AzureAdJoined", "DomainJoined", "DeviceAuthStatus",
         "AzureAdPrt", "WamDefaultSet", "EntraDeviceKey", "NgcSet",
@@ -22,6 +24,8 @@ internal sealed record RepairComparisonSnapshot(DateTimeOffset CapturedUtc,
         "MicrosoftLoginHTTPS", "ClockAlignment", "AppxDeploymentRestricted",
         "TpmPresent", "TpmReady", "BitLockerProtection", "CoreWamServices", "LoginTransportOutcome"
     ];
+
+    internal static readonly string[] Fields = [.. LegacyFields, "NewTeams", "NewTeamsPackageStatus"];
 
     private static string Known(string? value, params string[] allowed) =>
         value is not null && allowed.Contains(value, StringComparer.Ordinal) ? value : "UNKNOWN";
@@ -63,6 +67,9 @@ internal sealed record RepairComparisonSnapshot(DateTimeOffset CapturedUtc,
             states["NewOutlook"] = Field(result.WamReport, "NewOutlook", "PRESENT", "NOT_REGISTERED");
             states["NewOutlookPackageStatus"] = Field(result.WamReport, "NewOutlookPackageStatus", "OK", "ATTENTION");
             states["WebView2Runtime"] = Field(result.WamReport, "WebView2Runtime", "PRESENT", "NOT_DETECTED");
+            states["NewTeams"] = Field(result.WamReport, "NewTeams", "PRESENT", "NOT_REGISTERED");
+            if (states["NewTeams"] == "PRESENT")
+                states["NewTeamsPackageStatus"] = Field(result.WamReport, "NewTeamsPackageStatus", "OK", "ATTENTION");
         }
         if (!missing.Contains("OFFICE_LICENSE") && result.OfficeLicense is { } office)
         {
@@ -107,6 +114,22 @@ internal sealed record RepairComparison(GuidedRepairKind Kind, string RunId,
     DateTimeOffset StartedUtc, DateTimeOffset? FinishedUtc, RepairComparisonResult Result,
     RepairComparisonSnapshot? Before, RepairComparisonSnapshot? After, SignInTrial AppSignIn)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public SignInApplication TargetApplication { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public SignInApplication ReportedApplication { get; init; }
+
+    internal RepairComparison? TryReportApplication(SignInApplication app, SignInTrial trial)
+    {
+        if (FinishedUtc is null || Result == RepairComparisonResult.Running ||
+            trial is not (SignInTrial.Works or SignInTrial.Fails) ||
+            !AppSignInAttribution.IsSpecific(app) ||
+            (TargetApplication != SignInApplication.Unspecified && TargetApplication != app) ||
+            (ReportedApplication != SignInApplication.Unspecified && ReportedApplication != app))
+            return null;
+        return this with { AppSignIn = trial, ReportedApplication = app };
+    }
+
     internal static RepairComparison Start(GuidedRepairKind kind, string runId,
         RepairComparisonSnapshot? before, DateTimeOffset started)
     {
@@ -153,7 +176,9 @@ internal sealed record RepairComparison(GuidedRepairKind Kind, string RunId,
             Before.CapturedUtc.ToUniversalTime().ToString("u")));
         sb.AppendLine("After: " + (After is null ? "NOT CHECKED (run Check & Diagnose)" :
             After.CapturedUtc.ToUniversalTime().ToString("u") + (After.Complete ? " | scan completed" : " | partial scan")));
-        sb.AppendLine("App sign-in (user reported): " + (AppSignIn == SignInTrial.Unknown ? "NOT CHECKED" : AppSignIn.ToString()));
+        sb.AppendLine("Affected application at repair start: " + TargetApplication);
+        sb.AppendLine("App sign-in (user reported): " + (AppSignIn == SignInTrial.Unknown ? "NOT CHECKED" : AppSignIn.ToString()) +
+            " | Application: " + (ReportedApplication == SignInApplication.Unspecified ? "UNSPECIFIED" : ReportedApplication.ToString()));
         sb.AppendLine();
         sb.AppendLine("Field                         Before -> After | Comparison");
         foreach (var field in RepairComparisonSnapshot.Fields)
@@ -194,7 +219,17 @@ internal sealed record RepairComparison(GuidedRepairKind Kind, string RunId,
         var redacted = RepairComparisonSnapshot.Capture(new ReadOnlyDiagnosticResult(
             "NewOutlook: someone@example.test\nAccount: secret\nBrokerPlugin: PRESENT",
             null, null, null, TpmBitLockerSnapshot.Unknown, ["WAM_ENTRA"], false), sample.StartedUtc);
-        return sample.Result == RepairComparisonResult.Completed &&
+        var teamsScan = RepairComparisonSnapshot.Capture(new ReadOnlyDiagnosticResult(
+            "NewTeams: PRESENT\nNewTeamsPackageStatus: ATTENTION", null, null, null,
+            TpmBitLockerSnapshot.Unknown, [], false), sample.StartedUtc);
+        var missingTeams = RepairComparisonSnapshot.Capture(new ReadOnlyDiagnosticResult(
+            "NewTeams: NOT_REGISTERED\nNewTeamsPackageStatus: OK", null, null, null,
+            TpmBitLockerSnapshot.Unknown, [], false), sample.StartedUtc);
+        return teamsScan.Value("NewTeams") == "PRESENT" &&
+            teamsScan.Value("NewTeamsPackageStatus") == "ATTENTION" &&
+            missingTeams.Value("NewTeams") == "NOT_REGISTERED" &&
+            missingTeams.Value("NewTeamsPackageStatus") == "UNKNOWN" &&
+            sample.Result == RepairComparisonResult.Completed &&
             before.Value("BrokerPlugin") == "MISSING" && after.Value("BrokerPlugin") == "PRESENT" &&
             Difference("MISSING", "PRESENT") == "CHANGED" &&
             Difference("YES", "YES") == "UNCHANGED" && Difference("UNKNOWN", "YES") == "NOT_COMPARABLE" &&

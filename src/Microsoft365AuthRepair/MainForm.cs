@@ -47,6 +47,8 @@ internal sealed partial class MainForm : Form
     private bool awaitingAppSignInCheck;
     private bool appSignInReportedWorking;
     private bool appSignInReportedFailed;
+    private SignInApplication lastReportedApplication;
+    private SignInTrial lastReportedTrial;
     private readonly TableLayoutPanel smartPanel = new()
     {
         AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 1,
@@ -143,6 +145,7 @@ internal sealed partial class MainForm : Form
     private readonly Button diagnostics = UiTheme.CreateActionButton(string.Empty);
     private readonly Button outlookTools = UiTheme.CreateActionButton(string.Empty);
     private readonly Button oneDriveTools = UiTheme.CreateActionButton(string.Empty);
+    private readonly Button teamsTools = UiTheme.CreateActionButton(string.Empty);
     // Scope-specific Setup is for All users only; Current user has direct actions.
     private readonly LinkLabel settings = new()
     {
@@ -297,47 +300,13 @@ internal sealed partial class MainForm : Form
         root.Controls.Add(subline, 0, 1);
         root.Controls.Add(account, 0, 2);
 
-        var target = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        target.Controls.Add(scopeLabel);
-        target.Controls.Add(scope);
         // Standard users may SELECT All users. Only executing that scope
         // requires a consented UAC restart; current-user operations never do.
         scope.Items.AddRange([CurrentUserOption(), UiStrings.T("all")]);
         scope.SelectedIndex = preferAllUsers && elevated ? 1 : 0;
         scope.Enabled = true;
-        target.Controls.Add(privilege);
-        root.Controls.Add(target, 0, 3);
-
-        // Distinct, explained choices. The destructive reset is no longer hidden
-        // behind Advanced, and is visually separated from safe WAM registration.
-        var actions = new TableLayoutPanel
-        {
-            AutoSize = true, Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
-            Margin = new Padding(0, 6, 0, 6)
-        };
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (int i = 0; i < 5; i++)
-            actions.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        repairExplanation.MaximumSize = new Size(850, 0);
-        resetExplanation.MaximumSize = new Size(850, 0);
-        actions.Controls.Add(repairExplanation, 0, 0);
-        var safeActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        safeActions.Controls.Add(diagnose);
-        safeActions.Controls.Add(repair);
-        safeActions.Controls.Add(signInErrors);
-        actions.Controls.Add(safeActions, 0, 1);
-        actions.Controls.Add(resetExplanation, 0, 2);
-        var resetActions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        resetActions.Controls.Add(reset);
-        resetActions.Controls.Add(reinstallTokenBroker);
-        actions.Controls.Add(resetActions, 0, 3);
-        var tools = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        tools.Controls.Add(outlookTools);
-        tools.Controls.Add(oneDriveTools);
-        tools.Controls.Add(diagnostics);
-        tools.Controls.Add(updates);
-        actions.Controls.Add(tools, 0, 4);
-        root.Controls.Add(actions, 0, 4);
+        root.Controls.Add(BuildAdvancedScope(), 0, 3);
+        root.Controls.Add(BuildAdvancedActions(), 0, 4);
 
         // All-users task choices are summarized here; all controls now live
         // in the scope-specific Setup wizard.
@@ -347,6 +316,7 @@ internal sealed partial class MainForm : Form
             Dock = DockStyle.Fill, AutoSize = true,
             ColumnCount = 1, RowCount = 2, Margin = Padding.Empty
         };
+        advancedTaskOverview = allUsersOverview;
         allUsersOverview.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         allUsersOverview.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         allUsersOverview.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -411,6 +381,7 @@ internal sealed partial class MainForm : Form
         SetWamResultsVisible(false);
         root.SizeChanged += (_, _) =>
         {
+            ReflowAdvancedActions();
             int available = Math.Max(190, root.ClientSize.Width - root.Padding.Horizontal - 45);
             smartHeading.MaximumSize = new Size(available, 0);
             smartExplanation.MaximumSize = new Size(available, 0);
@@ -464,6 +435,7 @@ internal sealed partial class MainForm : Form
         UiIcons.Assign(signInFailed, UiGlyph.Search);
         UiIcons.Assign(outlookTools, UiGlyph.Repair);
         UiIcons.Assign(oneDriveTools, UiGlyph.Repair);
+        UiIcons.Assign(teamsTools, UiGlyph.Repair);
         UiIcons.Assign(diagnostics, UiGlyph.Reports);
         diagnostics.UseMnemonic = false; // show literal & instead of treating it as accelerator
         UiIcons.Assign(updates, UiGlyph.Updates);
@@ -528,6 +500,8 @@ internal sealed partial class MainForm : Form
             signInScenario = SignInScenarioEvidence.Empty;
             lastDirectRepair = null;
             appSignInReportedWorking = appSignInReportedFailed = awaitingAppSignInCheck = false;
+            lastReportedApplication = SignInApplication.Unspecified;
+            lastReportedTrial = SignInTrial.Unknown;
             if (scope.SelectedIndex == 1 && !allUsersWizardOpen)
             {
                 bool confirmed = await ShowAllUsersWizardAsync();
@@ -587,6 +561,11 @@ internal sealed partial class MainForm : Form
                 OpenGuidedOneDrive();
                 return;
             }
+            if (lastSmartDecision.Action == SmartRepairAction.ReviewTeams)
+            {
+                OpenGuidedTeams();
+                return;
+            }
             if (lastSmartDecision.Action == SmartRepairAction.ReviewOutlook)
             {
                 using var toolsWindow = new OutlookToolsForm(desktopUser, elevated);
@@ -635,39 +614,8 @@ internal sealed partial class MainForm : Form
                     "הגדרות BitLocker של Windows אינן זמינות."), UiGlyph.Info);
             }
         };
-        signInWorks.Click += (_, _) =>
-        {
-            if (busy || lastRawDiagnostic is null || scope.SelectedIndex != 0 ||
-                (elevated && !desktopUser.SameAsProcess)) return;
-            appSignInReportedWorking = true;
-            appSignInReportedFailed = false;
-            if (lastComparison is not null)
-            {
-                lastComparison = lastComparison with { AppSignIn = SignInTrial.Works };
-                PersistComparison();
-            }
-            signInScenario = SignInScenarioEvidence.Empty;
-            lastDirectRepair = null;
-            DisplayDiagnosis(lastRawDiagnostic);
-        };
-        signInFailed.Click += (_, _) =>
-        {
-            if (busy || lastRawDiagnostic is null || scope.SelectedIndex != 0 ||
-                (elevated && !desktopUser.SameAsProcess)) return;
-            appSignInReportedFailed = true;
-            appSignInReportedWorking = false;
-            if (lastComparison is not null)
-            {
-                lastComparison = lastComparison with { AppSignIn = SignInTrial.Fails };
-                PersistComparison();
-            }
-            if (scope.SelectedIndex == 0 && lastDirectRepair is GuidedRepairKind kind &&
-                signInScenario.Outcome(kind) == RepairAttempt.AwaitingSignIn)
-                signInScenario = signInScenario.WithOutcome(kind, RepairAttempt.StillFails);
-            lastDirectRepair = null;
-            DisplayDiagnosis(lastRawDiagnostic);
-            EditSignInSymptoms();
-        };
+        signInWorks.Click += (_, _) => ReportAppSignIn(SignInTrial.Works);
+        signInFailed.Click += (_, _) => ReportAppSignIn(SignInTrial.Fails);
         signInErrors.LinkClicked += async (_, _) =>
         {
             if (busy) return;
@@ -689,6 +637,7 @@ internal sealed partial class MainForm : Form
             using var viewer = new OneDriveRepairForm();
             viewer.ShowDialog(this);
         };
+        teamsTools.Click += (_, _) => OpenTeamsTools();
         diagnostics.Click += (_, _) =>
         {
             if (busy) return;
@@ -877,6 +826,7 @@ internal sealed partial class MainForm : Form
             "יומן כניסה ל-Entra (אופציונלי)");
         entraReview.AccessibleName = entraReview.Text;
         deviceSecurityCard.UpdateLanguage();
+        RefreshAdvancedSectionText();
         UpdateActivityLink();
         UpdateComparisonLink();
         signInWorks.Text = UpdateUiText.T(
@@ -891,8 +841,13 @@ internal sealed partial class MainForm : Form
             "Office / Visio / Project — лицензирование KMS / MAK",
             "Office / Visio / Project — רישוי KMS / MAK");
         officeVolumeLink.AccessibleName = officeVolumeLink.Text;
-        oneDriveTools.Text = UpdateUiText.T("OneDrive Repair", "Восстановление OneDrive", "תיקון OneDrive");
-        outlookTools.Text = UpdateUiText.T("Outlook tools", "Инструменты Outlook", "כלי Outlook");
+        oneDriveTools.Text = AppToolsLayout.Title("OneDrive");
+        teamsTools.Text = AppToolsLayout.Title("Teams");
+        teamsTools.AccessibleDescription = UpdateUiText.T(
+            "Check the current-user Teams package and WebView2. Repair settings require a fresh eligible Teams scenario.",
+            "Проверка пакета Teams и WebView2 текущего пользователя. Для перехода к ремонту нужен свежий подходящий сценарий Teams.",
+            "בדיקת חבילת Teams ו-WebView2 למשתמש הנוכחי. תיקון מחייב תרחיש Teams עדכני ומתאים.");
+        outlookTools.Text = AppToolsLayout.Title("Outlook");
         outlookTools.AccessibleDescription = UpdateUiText.T(
             "Inspect, repair or switch Outlook for the current desktop user.",
             "Проверка, восстановление и переключение Outlook для текущего пользователя.",
@@ -900,7 +855,7 @@ internal sealed partial class MainForm : Form
         diagnostics.Text = UiStrings.T("debug");
         UpdateUpdateLabels();
         RefreshSimpleText();
-        foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, outlookTools, oneDriveTools, diagnostics, updates, settings,
+        foreach (Control button in new Control[] { repair, reset, reinstallTokenBroker, diagnose, outlookTools, oneDriveTools, teamsTools, diagnostics, updates, settings,
             applyRecommendation, signInWorks, signInFailed })
             button.AccessibleName = button.Text;
         UpdateScopeExplanation();
@@ -922,6 +877,28 @@ internal sealed partial class MainForm : Form
         viewer.ShowDialog(this);
     }
 
+    private static bool CanUseTeamsScenario(SmartRepairDecision? decision, SignInScenarioEvidence scenario,
+        bool complete, bool reportedWorking, DateTimeOffset started, DateTimeOffset now) =>
+        complete && !reportedWorking && decision?.Action == SmartRepairAction.ReviewTeams &&
+        scenario.HasTeamsScenario && !scenario.HasOneDriveScenario &&
+        TeamsToolsService.ScenarioFresh(started, now);
+
+    private void OpenGuidedTeams() => OpenTeamsTools(requireGuided: true);
+
+    private void OpenTeamsTools(bool requireGuided = false)
+    {
+        if (busy || elevated || scope.SelectedIndex != 0 || !desktopUser.SameAsProcess) return;
+        bool eligible = CanUseTeamsScenario(lastSmartDecision, signInScenario,
+            lastDiagnosticComplete, appSignInReportedWorking, diagnosticStartedUtc, DateTimeOffset.UtcNow);
+        if (requireGuided && !eligible) return;
+        // Direct Advanced access must not bypass Smart Repair or reuse an
+        // expired scenario. Always permit a fresh read-only app check.
+        using var viewer = new TeamsToolsForm(desktopUser, elevated,
+            eligible ? signInScenario : SignInScenarioEvidence.Empty,
+            eligible ? diagnosticStartedUtc : null);
+        viewer.ShowDialog(this);
+    }
+
     private void EditSignInSymptoms()
     {
         if (busy || scope.SelectedIndex != 0 || lastRawDiagnostic is null ||
@@ -929,10 +906,68 @@ internal sealed partial class MainForm : Form
         using var dialog = new SignInSymptomsDialog(signInScenario);
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         signInScenario = dialog.Evidence;
+        lastReportedApplication = SignInApplication.Unspecified;
+        lastReportedTrial = SignInTrial.Unknown;
         appSignInReportedWorking = false;
-        appSignInReportedFailed = signInScenario.HasOneDriveScenario ||
+        appSignInReportedFailed = signInScenario.HasOneDriveScenario || signInScenario.HasTeamsScenario ||
             signInScenario.NewOutlook == SignInTrial.Fails ||
             signInScenario.ClassicOutlook == SignInTrial.Fails || appSignInReportedFailed;
+        DisplayDiagnosis(lastRawDiagnostic);
+    }
+
+    private void ReportAppSignIn(SignInTrial trial)
+    {
+        if (busy || lastRawDiagnostic is null || scope.SelectedIndex != 0 ||
+            (elevated && !desktopUser.SameAsProcess)) return;
+        var pendingTarget = lastDirectRepair is not null
+            ? lastComparison?.TargetApplication ?? SignInApplication.Unspecified
+            : SignInApplication.Unspecified;
+        var suggested = AppSignInAttribution.Target(signInScenario);
+        if (suggested == SignInApplication.Unspecified) suggested = pendingTarget;
+        using var dialog = new AppSignInResultForm(trial, suggested);
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var app = dialog.Application;
+        if (!AppSignInAttribution.CanReport(signInScenario, app, pendingTarget))
+        {
+            MessageBox.Show(this, UpdateUiText.T(
+                "This application does not match the current case or pending repair. Review the affected application in Sign-in symptoms & attempts. No previous result was changed.",
+                "Приложение не соответствует текущему случаю или ожидающему ремонту. Проверьте симптомы входа. Предыдущий результат не изменён.",
+                "היישום אינו תואם למקרה הנוכחי או לתיקון הממתין. בדוק את תסמיני הכניסה. תוצאה קודמת לא שונתה."),
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        lastReportedApplication = app;
+        lastReportedTrial = trial;
+        if (lastComparison is { } comparison &&
+            comparison.TryReportApplication(app, trial) is { } recorded)
+        {
+            lastComparison = recorded;
+            PersistComparison();
+        }
+
+        // Success of one app is not proof of another app, a browser trial,
+        // or OneDrive sync. Keep unresolved evidence and pending operations.
+        bool resolves = AppSignInAttribution.CanResolveCase(signInScenario, app, pendingTarget);
+        appSignInReportedWorking = trial == SignInTrial.Works && resolves;
+        if (appSignInReportedWorking)
+        {
+            appSignInReportedFailed = false;
+            awaitingAppSignInCheck = false;
+            signInScenario = SignInScenarioEvidence.Empty;
+            lastDirectRepair = null;
+        }
+        else if (trial == SignInTrial.Fails)
+        {
+            appSignInReportedFailed = true;
+            signInScenario = AppSignInAttribution.RecordFailure(signInScenario, app);
+            if (resolves && lastDirectRepair is GuidedRepairKind kind &&
+                signInScenario.Outcome(kind) == RepairAttempt.AwaitingSignIn)
+            {
+                signInScenario = signInScenario.WithOutcome(kind, RepairAttempt.StillFails);
+                lastDirectRepair = null;
+            }
+        }
         DisplayDiagnosis(lastRawDiagnostic);
     }
 
@@ -962,6 +997,19 @@ internal sealed partial class MainForm : Form
                         "Office app sign-in has NOT been tested. Try a real sign-in before resetting caches.",
                         "Вход в приложения Office НЕ проверен. Попробуйте войти до сброса кешей.",
                         "כניסה ל-Office טרם אומתה.");
+        if (AppSignInAttribution.IsSpecific(lastReportedApplication) &&
+            lastReportedTrial is SignInTrial.Works or SignInTrial.Fails)
+        {
+            verificationSummary.Text = AppSignInAttribution.Label(lastReportedApplication) + ": " +
+                (lastReportedTrial == SignInTrial.Works
+                    ? UpdateUiText.T("sign-in works (user reported)", "вход работает (со слов пользователя)", "הכניסה פועלת לפי דיווח המשתמש")
+                    : UpdateUiText.T("sign-in fails (user reported)", "вход не работает (со слов пользователя)", "הכניסה נכשלת לפי דיווח המשתמש"));
+            if (lastReportedTrial == SignInTrial.Works && !appSignInReportedWorking)
+                verificationSummary.Text += Environment.NewLine + UpdateUiText.T(
+                    "Other symptoms or pending verification remain unresolved.",
+                    "Другие симптомы или ожидающие проверки ещё не закрыты.",
+                    "תסמינים נוספים או אימות ממתין עדיין לא נפתרו.");
+        }
         bool ownAccount = scope.SelectedIndex == 0 && (!elevated || desktopUser.SameAsProcess);
         signInWorks.Enabled = signInFailed.Enabled = !busy && ownAccount;
         verificationPanel.Visible = !diagnosticsCollapsed && ownAccount;
@@ -1011,6 +1059,10 @@ internal sealed partial class MainForm : Form
             lastPreflight, ownSession, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
             lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking);
+        if (appSignInReportedWorking && lastSmartDecision.Action == SmartRepairAction.None &&
+            AppSignInAttribution.IsSpecific(lastReportedApplication))
+            lastSmartDecision = lastSmartDecision with
+            { Heading = AppSignInAttribution.Label(lastReportedApplication) + " — " + lastSmartDecision.Heading };
         smartHeading.Text = UpdateUiText.T(
             "SMART RECOMMENDATION: ", "РЕКОМЕНДАЦИЯ: ", "המלצה חכמה: ") +
             lastSmartDecision.Heading;
@@ -1032,9 +1084,11 @@ internal sealed partial class MainForm : Form
             SmartRepairAction.ConsiderDeepWamRepair => UpdateUiText.T(
                 "Review Deep WAM Repair", "Рассмотреть Deep WAM Repair", "בדוק תיקון WAM מעמיק"),
             SmartRepairAction.ReviewOneDrive => UpdateUiText.T(
-                "Open OneDrive Repair", "Открыть OneDrive Repair", "פתח OneDrive Repair"),
+                "Open OneDrive Tools", "Открыть инструменты OneDrive", "פתח כלי OneDrive"),
+            SmartRepairAction.ReviewTeams => UpdateUiText.T(
+                "Open Teams Tools", "Открыть инструменты Teams", "פתח כלי Teams"),
             SmartRepairAction.ReviewOutlook => UpdateUiText.T(
-                "Open Outlook tools", "Открыть Outlook Tools", "פתח כלי Outlook"),
+                "Open Outlook Tools", "Открыть инструменты Outlook", "פתח כלי Outlook"),
             _ => UpdateUiText.T("Re-register WAM (confirm first)",
                 "Восстановить WAM (с подтверждением)", "תיקון WAM באישור")
         };
@@ -1043,7 +1097,8 @@ internal sealed partial class MainForm : Form
             !appSignInReportedWorking && scope.SelectedIndex == 0 && ownSession &&
             (lastSmartDecision.SafeToOfferRepair ||
              lastSmartDecision.Action == SmartRepairAction.ReviewOutlook ||
-             (!elevated && lastSmartDecision.Action == SmartRepairAction.ReviewOneDrive));
+             (!elevated && lastSmartDecision.Action is
+                (SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewTeams)));
         signInSymptoms.Visible = scope.SelectedIndex == 0 && ownSession;
         smartPanel.Visible = !diagnosticsCollapsed;
         activationDetail.Text = lastOfficeActivation is null ? string.Empty :
@@ -1388,6 +1443,7 @@ internal sealed partial class MainForm : Form
         // Read-only device details remain accessible while checking.
         scope.Enabled = !isBusy;
         oneDriveTools.Enabled = !isBusy && !elevated;
+        teamsTools.Enabled = !isBusy && !elevated && desktopUser.SameAsProcess && scope.SelectedIndex == 0;
         activityJournal.SetCancellationAvailable(isBusy &&
             diagnosticCancellation is not null &&
             !diagnosticCancellation.IsCancellationRequested);
@@ -1420,8 +1476,11 @@ internal sealed partial class MainForm : Form
             "רק החשבון שמפעיל את התוכנה נבדק.");
         repair.Visible = outlookTools.Visible = !everyone;
         oneDriveTools.Visible = !everyone && !elevated;
+        teamsTools.Visible = !everyone && !elevated;
+        teamsTools.Enabled = !busy && !everyone && !elevated && desktopUser.SameAsProcess;
         reset.Visible = reinstallTokenBroker.Visible = !everyone;
         if (reset.Parent is not null) reset.Parent.Visible = !everyone;
+        UpdateAdvancedScopeSections(everyone);
         repairExplanation.Visible = !everyone;
         resetExplanation.Visible = !everyone;
         repair.Text = UiStrings.T("repair");
@@ -1458,6 +1517,7 @@ internal sealed partial class MainForm : Form
                     "תיקון למשתמש הנוכחי לרוב אינו דורש העלאה. מגבלות AppX או גישה עשויות לדרוש בדיקת IT. רק חשבון זה מושפע.");
 
         privilege.Text = admin;
+        ReflowAdvancedActions();
         var target = everyone
             ? UpdateUiText.T("All existing profiles on this PC",
                 "Все существующие профили на этом ПК",
@@ -1687,7 +1747,8 @@ internal sealed partial class MainForm : Form
         reportCodeBeforeDirectRepair = directRunId is not null
             ? DiagnosticCaseMetadata.SafeCode(signInScenario.ErrorCode) : "";
         lastComparison = directRunId is not null
-            ? RepairComparison.Start(attemptKind, directRunId, lastComparisonSnapshot, DateTimeOffset.UtcNow)
+            ? RepairComparison.Start(attemptKind, directRunId, lastComparisonSnapshot, DateTimeOffset.UtcNow) with
+                { TargetApplication = AppSignInAttribution.Target(signInScenario) }
             : null;
         comparisonHistorySaved = true;
         lastComparisonSnapshot = null;
@@ -1707,6 +1768,8 @@ internal sealed partial class MainForm : Form
         lastSmartDecision = null;
         awaitingAppSignInCheck = false;
         appSignInReportedWorking = appSignInReportedFailed = false;
+        lastReportedApplication = SignInApplication.Unspecified;
+        lastReportedTrial = SignInTrial.Unknown;
         smartPanel.Visible = activationDetail.Visible = verificationPanel.Visible = false;
         recommendedHelpKey = null;
         officeLicenseSummary.Visible = false;

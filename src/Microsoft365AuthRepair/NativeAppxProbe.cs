@@ -17,6 +17,7 @@ internal static class NativeAppxProbe
     internal const string BrokerFamily = "Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy";
     internal const string CloudFamily = "Microsoft.Windows.CloudExperienceHost_cw5n1h2txyewy";
     internal const string OutlookFamily = "Microsoft.OutlookForWindows_8wekyb3d8bbwe";
+    internal const string TeamsFamily = "MSTeams_8wekyb3d8bbwe";
     private const int MaxPackages = 32;
 
     private static string? Family(string kind) => kind switch
@@ -24,6 +25,7 @@ internal static class NativeAppxProbe
         "broker" => BrokerFamily,
         "cloud" => CloudFamily,
         "outlook" => OutlookFamily,
+        "teams" => TeamsFamily,
         _ => null
     };
 
@@ -133,6 +135,7 @@ internal static class NativeAppxProbe
         var notVerified = WamHealthAnalysis.Evaluate(raw + "BrokerPluginPackageStatus: UNKNOWN", true);
         return Family("broker") == BrokerFamily && Family("outlook") == OutlookFamily &&
             Family("cloud") == CloudFamily && Family(CloudFamily) is null &&
+            Family("teams") == TeamsFamily && Family(TeamsFamily) is null &&
             Family("Microsoft.AAD.BrokerPlugin") is null && RunWorker("INVALID") == 2 &&
             Parse(Encode(healthy) + "\r\n") == healthy &&
             Parse(Encode(attention)) == attention &&

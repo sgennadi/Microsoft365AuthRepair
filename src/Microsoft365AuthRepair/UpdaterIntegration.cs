@@ -38,7 +38,9 @@ internal static class UpdaterIntegration
         UpdateRelease? best = null;
         foreach (var channel in CheckOrder(withPreview, InstalledIsPreview))
         {
-            var candidate = await client.CheckAsync(Options(channel), token);
+            var options = Options(channel);
+            var candidate = await client.CheckAsync(options, token);
+            if (candidate is not null) RequireReleaseMatches(candidate, options);
             // Never offer an older Stable just because it is a final release.
             // SemVer sorts 1.0.1 above 1.0.1-preview.10 automatically.
             if (candidate is not null && (best is null || candidate.Version > best.Version))
@@ -50,12 +52,72 @@ internal static class UpdaterIntegration
     internal static UpdateChannel ChannelFor(UpdateRelease release) =>
         release.Version.IsPrerelease ? UpdateChannel.Prerelease : UpdateChannel.Stable;
 
+    // The helper independently retrieves the HTTPS metadata and binds the
+    // archive to its digest. A GitHub digest is not a publisher signature.
+    internal static void RequireReleaseMatches(UpdateRelease release, UpdateOptions options)
+    {
+        var rule = options.Assets.Single(a => a.Architecture == options.Architecture);
+        var tag = "v" + release.Version.ToString();
+        string page = $"https://github.com/{Repository}/releases/tag/{tag}";
+        string asset = $"https://github.com/{Repository}/releases/download/{tag}/{rule.AssetName}";
+        if (!string.Equals(options.Repository, Repository, StringComparison.Ordinal) ||
+            !string.Equals(release.Repository, Repository, StringComparison.Ordinal) ||
+            release.Version <= SemanticVersion.Parse(options.InstalledVersion) ||
+            release.Tag != tag || release.Rule != rule ||
+            !GitHubReleaseClient.MatchesChannel(options.Channel, release.Version.IsPrerelease, release.Version) ||
+            release.ReleaseUrl != page ||
+            !string.Equals(release.AssetUrl.OriginalString, asset, StringComparison.Ordinal) ||
+            release.SizeBytes < 1 || release.SizeBytes > options.MaxArchiveBytes ||
+            release.Sha256 is not { Length: 64 } || !release.Sha256.All(Uri.IsHexDigit))
+            throw new InvalidDataException("Release metadata does not match the configured Microsoft 365 Auth Repair update source.");
+    }
+
+    private static bool ReleaseSourceSelfTest()
+    {
+        var options = Options(UpdateChannel.Stable);
+        var rule = options.Assets.Single(a => a.Architecture == options.Architecture);
+        var version = SemanticVersion.Parse("999.0.0");
+        const string tag = "v999.0.0";
+        const string page = "https://github.com/" + Repository + "/releases/tag/" + tag;
+        string url = "https://github.com/" + Repository + "/releases/download/" + tag + "/" + rule.AssetName;
+        string hash = new string('a', 64);
+        UpdateRelease Fixture(string? repository = null, string? candidateTag = null,
+            string? candidatePage = null, string? candidateUrl = null, long size = 1024,
+            string? digest = null, UpdateAssetRule? assetRule = null, string? candidateVersion = null) =>
+            new(repository ?? Repository, candidateVersion is null ? version : SemanticVersion.Parse(candidateVersion),
+                candidateTag ?? tag, candidatePage ?? page, "", null, assetRule ?? rule,
+                new Uri(candidateUrl ?? url), size, digest ?? hash);
+
+        bool Reject(UpdateRelease candidate)
+        {
+            try { RequireReleaseMatches(candidate, options); return false; }
+            catch (InvalidDataException) { return true; }
+        }
+
+        RequireReleaseMatches(Fixture(), options);
+        return Reject(Fixture(repository: "other/repo")) &&
+            Reject(Fixture(candidateTag: "999.0.0")) &&
+            Reject(Fixture(candidatePage: page + "?redirect=1")) &&
+            Reject(Fixture(candidateUrl: url.Replace("https://", "http://"))) &&
+            Reject(Fixture(candidateUrl: url.Replace("github.com", "github.com.example.com"))) &&
+            Reject(Fixture(candidateUrl: url + "#fragment")) &&
+            Reject(Fixture(size: 0)) && Reject(Fixture(size: long.MaxValue)) &&
+            Reject(Fixture(digest: new string('z', 64))) &&
+            Reject(Fixture(digest: "")) &&
+            Reject(Fixture(assetRule: options.Assets.Single(a => a.Architecture != options.Architecture))) &&
+            Reject(Fixture(candidateVersion: Repair.Version)) &&
+            Reject(Fixture(candidateVersion: "999.0.0-preview.1",
+                candidateTag: "v999.0.0-preview.1",
+                candidatePage: page + "-preview.1",
+                candidateUrl: url.Replace(tag, tag + "-preview.1")));
+    }
+
     internal static bool SelfTest()
     {
         var previewOrder = CheckOrder(withPreview: true, previewInstalled: true);
         var stableOrder = CheckOrder(withPreview: true, previewInstalled: false);
         var stableOnly = CheckOrder(withPreview: false, previewInstalled: true);
-        return previewOrder.SequenceEqual([UpdateChannel.Prerelease, UpdateChannel.Stable]) &&
+        return ReleaseSourceSelfTest() && previewOrder.SequenceEqual([UpdateChannel.Prerelease, UpdateChannel.Stable]) &&
             stableOrder.SequenceEqual([UpdateChannel.Stable, UpdateChannel.Prerelease]) &&
             stableOnly.SequenceEqual([UpdateChannel.Stable]) &&
             SemanticVersion.Parse("1.0.1") > SemanticVersion.Parse("1.0.1-preview.10") &&
@@ -260,7 +322,10 @@ internal sealed class UpdateCenter : Form
         UiIcons.Assign(cancel, UiGlyph.Reset);
         UiIcons.TrackDpi(this);
         var tips = new ToolTip { AutoPopDelay = 12000, InitialDelay = 500, ReshowDelay = 200 };
-        tips.SetToolTip(download, "One click: download, SHA-256 and architecture verification, safe install, health check and rollback.");
+        tips.SetToolTip(download, UpdateUiText.T(
+            "Checks the GitHub release SHA-256 and architecture, then installs with rollback. Independent publisher signature is not verified.",
+            "Проверяет SHA-256 релиза GitHub и архитектуру, затем устанавливает с возможностью отката. Независимая подпись издателя не проверяется.",
+            "בודק SHA-256 של גרסת GitHub וארכיטקטורה, ואז מתקין עם אפשרות שחזור. חתימת המפרסם אינה מאומתת באופן עצמאי."));
         tips.SetToolTip(channel, "Preview installations check Preview then Stable; the highest newer version wins. Stable-only can be selected manually.");
         download.Enabled = page.Enabled = folder.Enabled = cancel.Enabled = false;
         cancel.Visible = false;
@@ -310,8 +375,9 @@ internal sealed class UpdateCenter : Form
         refresh.Enabled = channel.Enabled = !value;
         cancel.Enabled = value;
         cancel.Visible = value;
-        download.Enabled = !value && release is not null && staged is null &&
-            UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated());
+        string? blocked = !value && release is not null ? UpdateHandoff.InstallBlockReason() : null;
+        download.Enabled = !value && release is not null && staged is null && blocked is null;
+        if (blocked is not null) bytesText.Text = blocked;
         page.Enabled = !value && release is not null;
         folder.Enabled = !value && staged is not null;
     }
@@ -373,7 +439,14 @@ internal sealed class UpdateCenter : Form
 
     private async Task UpdateAsync()
     {
-        if (busy || release is null || !UpdateHandoff.AllowsAutomaticInstall(Identity.IsElevated())) return;
+        if (busy || release is null) return;
+        var blocked = UpdateHandoff.InstallBlockReason();
+        if (blocked is not null)
+        {
+            bytesText.Text = blocked;
+            download.Enabled = false;
+            return;
+        }
         var chosen = release;
         Busy(true);
         progress.Style = ProgressBarStyle.Continuous;
@@ -393,17 +466,18 @@ internal sealed class UpdateCenter : Form
             else if (p.Phase == UpdatePhase.Verified)
             {
                 progress.Value = 100;
-                bytesText.Text = "100% • SHA-256 verified";
+                bytesText.Text = UpdateUiText.T("100% • GitHub SHA-256 matched", "100% • SHA-256 GitHub совпадает", "100% • SHA-256 של GitHub תואם");
             }
         });
         try
         {
+            var options = UpdaterIntegration.Options(UpdaterIntegration.ChannelFor(chosen));
+            UpdaterIntegration.RequireReleaseMatches(chosen, options);
             using var downloader = new UpdateDownloader();
-            staged = await downloader.StageAsync(
-                UpdaterIntegration.Options(UpdaterIntegration.ChannelFor(chosen)),
-                chosen, receiver, active.Token);
+            staged = await downloader.StageAsync(options, chosen, receiver, active.Token);
             progress.Value = 100;
-            bytesText.Text = "100% - SHA-256 and architecture verified";
+            bytesText.Text = UpdateUiText.T("100% - GitHub SHA-256 and architecture matched",
+                "100% - SHA-256 GitHub и архитектура совпадают", "100% - SHA-256 של GitHub והארכיטקטורה תואמים");
             status.Text = UpdateUiText.T("Installing verified update...", "Установка проверенного обновления...", "מתקין עדכון מאומת...");
             // No UAC handoff from a user-writable portable update path.
             UpdateHandoff.Queue(staged);

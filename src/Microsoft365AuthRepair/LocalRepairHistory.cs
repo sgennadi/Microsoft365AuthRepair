@@ -35,8 +35,8 @@ internal static class LocalRepairHistory
             "AppxDeploymentRestricted" or "TpmPresent" or "TpmReady" => value is "YES" or "NO",
             "DeviceAuthStatus" => value is "SUCCESS" or "FAILED",
             "EntraDeviceKey" or "OfficeActivation" => value is "VERIFIED" or "REVIEW",
-            "NewOutlook" => value is "PRESENT" or "NOT_REGISTERED",
-            "NewOutlookPackageStatus" => value is "OK" or "ATTENTION",
+            "NewOutlook" or "NewTeams" => value is "PRESENT" or "NOT_REGISTERED",
+            "NewOutlookPackageStatus" or "NewTeamsPackageStatus" => value is "OK" or "ATTENTION",
             "WebView2Runtime" => value is "PRESENT" or "NOT_DETECTED",
             "OfficeLicenseHints" => value is "PRESENT" or "NOT_OBSERVED",
             "BitLockerProtection" => value is "ON" or "OFF",
@@ -50,17 +50,25 @@ internal static class LocalRepairHistory
     private static bool ValidSnapshot(RepairComparisonSnapshot? value)
     {
         if (value is null) return true;
-        if (value.CapturedUtc == default || value.States is null ||
-            value.States.Count != RepairComparisonSnapshot.Fields.Length) return false;
-        return RepairComparisonSnapshot.Fields.All(field =>
+        if (value.CapturedUtc == default || value.States is null) return false;
+        var fields = value.States.Count == RepairComparisonSnapshot.LegacyFields.Length
+            ? RepairComparisonSnapshot.LegacyFields : RepairComparisonSnapshot.Fields;
+        if (value.States.Count != fields.Length || !fields.All(field =>
             value.States.TryGetValue(field, out var state) && state is { Length: <= 40 } &&
-            AllowedState(field, state));
+            AllowedState(field, state))) return false;
+        return value.Value("NewTeams") == "PRESENT" || value.Value("NewTeamsPackageStatus") == "UNKNOWN";
     }
 
     internal static bool Valid(RepairComparison? entry)
     {
         if (entry is null || !ValidId(entry.RunId) ||
             !Enum.IsDefined(entry.Kind) || !Enum.IsDefined(entry.Result) ||
+            !Enum.IsDefined(entry.TargetApplication) || !Enum.IsDefined(entry.ReportedApplication) ||
+            (entry.ReportedApplication != SignInApplication.Unspecified &&
+                (!AppSignInAttribution.IsSpecific(entry.ReportedApplication) ||
+                 entry.AppSignIn == SignInTrial.Unknown ||
+                 (entry.TargetApplication != SignInApplication.Unspecified &&
+                  entry.TargetApplication != entry.ReportedApplication))) ||
             entry.AppSignIn is not (SignInTrial.Unknown or SignInTrial.Works or SignInTrial.Fails) ||
             entry.StartedUtc == default || !ValidSnapshot(entry.Before) || !ValidSnapshot(entry.After))
             return false;
@@ -187,7 +195,33 @@ internal static class LocalRepairHistory
         var states = entry.Before!.States.ToDictionary(pair => pair.Key, pair => pair.Value);
         states["BrokerPlugin"] = "private@example.test";
         var malformed = entry with { Before = entry.Before with { States = states } };
-        return decoded is not null && decoded.RunId == entry.RunId &&
+        RepairComparisonSnapshot Legacy(RepairComparisonSnapshot snapshot) => snapshot with
+        {
+            States = snapshot.States.Where(pair =>
+                RepairComparisonSnapshot.LegacyFields.Contains(pair.Key, StringComparer.Ordinal))
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
+        };
+        var legacy = entry with { Before = Legacy(entry.Before!), After = Legacy(entry.After!) };
+        var legacyRoundTrip = Decode(legacy.RunId, Encode(legacy));
+        var invalidTeams = entry.Before!.States.ToDictionary(pair => pair.Key, pair => pair.Value);
+        invalidTeams["NewTeams"] = "NOT_REGISTERED";
+        invalidTeams["NewTeamsPackageStatus"] = "OK";
+        var targeted = entry with { TargetApplication = SignInApplication.Teams };
+        var observed = targeted.TryReportApplication(SignInApplication.Teams, SignInTrial.Works);
+        var attributed = observed is null ? null : Decode(entry.RunId, Encode(observed));
+        return observed is not null && attributed?.ReportedApplication == SignInApplication.Teams &&
+            attributed.AppSignIn == SignInTrial.Works &&
+            observed.TryReportApplication(SignInApplication.NewOutlook, SignInTrial.Fails) is null &&
+            targeted.TryReportApplication(SignInApplication.OneDrive, SignInTrial.Works) is null &&
+            started.TryReportApplication(SignInApplication.Teams, SignInTrial.Works) is null &&
+            !Valid(targeted with { ReportedApplication = SignInApplication.NewOutlook, AppSignIn = SignInTrial.Works }) &&
+            !Valid(targeted with { ReportedApplication = SignInApplication.Teams }) &&
+            !Valid(targeted with { TargetApplication = (SignInApplication)999 }) &&
+            legacyRoundTrip?.ReportedApplication == SignInApplication.Unspecified &&
+            legacyRoundTrip?.Before?.Value("NewTeams") == "UNKNOWN" &&
+            legacyRoundTrip.After?.Value("BrokerPlugin") == "PRESENT" &&
+            !Valid(entry with { Before = entry.Before with { States = invalidTeams } }) &&
+            decoded is not null && decoded.RunId == entry.RunId &&
             decoded.After?.Value("BrokerPlugin") == "PRESENT" &&
             Decode(started.RunId, Encode(started))?.Result == RepairComparisonResult.Running &&
             CommandLabel(started) == "NOT VERIFIED" &&
@@ -207,12 +241,40 @@ internal static class LocalRepairHistory
 
 internal sealed class LocalRepairHistoryForm : Form
 {
-    private sealed record ListEntry(RepairComparison Value)
+    // Merge presentation only. Do not copy OneDrive records into the WAM
+    // registry key, change its recovery guard, or acquire its write lease.
+    private sealed record ListEntry(DateTimeOffset StartedUtc, string Label, string Details,
+        AppOperationEntry? Operation = null)
     {
         public override string ToString() =>
-            Value.StartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + " | " +
-            LocalRepairHistory.ActionLabel(Value.Kind) + " | " +
-            LocalRepairHistory.CommandLabel(Value) + " | Sign-in: " + Value.AppSignIn;
+            StartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + " | " + Label;
+
+        internal static ListEntry FromRepair(RepairComparison value) =>
+            new(value.StartedUtc, LocalRepairHistory.ActionLabel(value.Kind) + " | " +
+                LocalRepairHistory.CommandLabel(value) + " | " + value.ReportedApplication +
+                " sign-in: " + value.AppSignIn, value.Format());
+
+        internal static ListEntry FromAppOperation(AppOperationEntry value) =>
+            new(value.StartedUtc, value.Label + " | " + value.Outcome + " | Sign-in: " +
+                value.AppSignIn, value.Format(), value);
+
+        internal static ListEntry FromOneDrive(OneDriveRecoveryEntry value)
+        {
+            // This view does not sample the current event log. Preserve the
+            // stored before evidence and the user-reported outcome separately.
+            var detail = "OneDrive: " + value.Action +
+                Environment.NewLine + "Started UTC: " + value.StartedUtc.ToString("u") +
+                Environment.NewLine + "Finished UTC: " + (value.FinishedUtc?.ToString("u") ?? "UNVERIFIED") +
+                Environment.NewLine + "Command/process outcome: " + value.CommandOutcome +
+                Environment.NewLine + "App result (user reported): " + value.Report +
+                Environment.NewLine + "Report UTC: " + (value.ReportedUtc?.ToString("u") ?? "NOT_REPORTED") +
+                Environment.NewLine + "Before token sample: " + value.BeforeTokenState +
+                "; CAA100D8=" + value.BeforeMismatch + "; CAA5011E alone=" + value.BeforeWrapper +
+                Environment.NewLine + "Current token sample: NOT CHECKED (open OneDrive Repair)." +
+                Environment.NewLine + "User-reported recovery is not independent proof of sign-in, sync, causality or exact recovery time.";
+            return new(value.StartedUtc, "OneDrive / " + value.Action + " | " +
+                value.CommandOutcome + " | App result: " + value.Report, detail);
+        }
     }
 
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
@@ -228,6 +290,7 @@ internal sealed class LocalRepairHistoryForm : Form
         ScrollBars = ScrollBars.Both, BackColor = SystemColors.Window
     };
     private readonly Button refresh = UiTheme.CreateActionButton(T("Refresh", "Обновить", "רענן"), primary: true);
+    private readonly Button reportSignIn = AppOperationSignInUi.CreateButton();
     private readonly Button copy = UiTheme.CreateActionButton(T("Copy selected", "Копировать выбранное", "העתק נבחר"));
     private readonly Button close = UiTheme.CreateActionButton(T("Close", "Закрыть", "סגור"));
     private bool reading;
@@ -243,11 +306,11 @@ internal sealed class LocalRepairHistoryForm : Form
         ResponsiveLayout.FitInitialWindow(this, new Size(1000, 760), new Size(1280, 880),
             widthFraction: 0.86, heightFraction: 0.80);
         description.Text = T(
-            "Up to 100 latest direct repairs in this Windows user's local history. Select an entry to see the recorded before/after evidence. User-writable records are not an audit log. Administrator-scheduled jobs remain in Task status & user logs.",
-            "До 100 последних непосредственных восстановлений в истории текущего пользователя Windows. Выберите запись для просмотра сравнения до/после. История доступна пользователю для изменения и не является аудитом. Назначенные задания смотрите в Task status & user logs.",
-            "עד 100 תיקונים ישירים אחרונים בהיסטוריה המקומית של משתמש Windows זה. בחר רשומה להשוואת לפני ואחרי. הרשומות ניתנות לשינוי ואינן יומן ביקורת. משימות מתוזמנות נמצאות במצב משימות ויומני משתמשים.");
+            "Local history: up to 100 WAM/Office repairs, up to 100 Outlook/Teams operations and the latest OneDrive operation for this Windows user. Select a record to review evidence. Not an audit log; scheduled jobs remain in Task status & user logs.",
+            "Локальная история: до 100 ремонтов WAM/Office, до 100 операций Outlook/Teams и последняя операция OneDrive текущего пользователя. Выберите запись. Это не журнал аудита; задания смотрите в Task status & user logs.",
+            "היסטוריה מקומית: עד 100 תיקוני WAM/Office, עד 100 פעולות Outlook/Teams ופעולת OneDrive האחרונה של המשתמש. בחר רשומה לעיון. לא יומן ביקורת; משימות מתוזמנות מוצגות ביומני המשימות.");
         entries.AccessibleName = T("Previous repairs", "Предыдущие восстановления", "תיקונים קודמים");
-        copy.Enabled = false;
+        copy.Enabled = reportSignIn.Enabled = false;
         var root = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(14),
             ColumnCount = 1, RowCount = 5 };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -261,7 +324,8 @@ internal sealed class LocalRepairHistoryForm : Form
         root.Controls.Add(output, 0, 2);
         root.Controls.Add(status, 0, 3);
         var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true };
-        actions.Controls.AddRange([refresh, copy, close]);
+        actions.Controls.AddRange([refresh, reportSignIn, copy, close]);
+        UiIcons.Assign(reportSignIn, UiGlyph.Success);
         root.Controls.Add(actions, 0, 4);
         root.SizeChanged += (_, _) => description.MaximumSize = status.MaximumSize =
             new Size(Math.Max(180, root.ClientSize.Width - root.Padding.Horizontal - 14), 0);
@@ -272,12 +336,13 @@ internal sealed class LocalRepairHistoryForm : Form
         UiIcons.TrackDpi(this);
         entries.SelectedIndexChanged += (_, _) => ShowSelected();
         refresh.Click += async (_, _) => await ReloadAsync();
+        reportSignIn.Click += async (_, _) => await ReportSelectedAsync();
         Shown += async (_, _) => await ReloadAsync();
         close.Click += (_, _) => Close();
         CancelButton = close;
         copy.Click += (_, _) =>
         {
-            try { if (entries.SelectedItem is ListEntry selected) Clipboard.SetText(selected.Value.Format()); }
+            try { if (entries.SelectedItem is ListEntry selected) Clipboard.SetText(selected.Details); }
             catch (System.Runtime.InteropServices.ExternalException)
             { status.Text = T("Clipboard unavailable", "Буфер обмена недоступен", "הלוח אינו זמין"); }
         };
@@ -289,14 +354,48 @@ internal sealed class LocalRepairHistoryForm : Form
 
     private void ShowSelected()
     {
-        output.Text = entries.SelectedItem is ListEntry entry ? entry.Value.Format() : "";
+        output.Text = entries.SelectedItem is ListEntry entry ? entry.Details : "";
         copy.Enabled = !reading && entries.SelectedItem is ListEntry;
+        reportSignIn.Enabled = !reading && entries.SelectedItem is ListEntry { Operation: { CanReportSignIn: true } };
     }
 
-    private void ShowRows(LocalRepairHistoryResult result)
+    private async Task ReportSelectedAsync()
+    {
+        if (reading || !reportSignIn.Enabled ||
+            entries.SelectedItem is not ListEntry { Operation: { } record }) return;
+        int index = entries.SelectedIndex;
+        reading = true;
+        refresh.Enabled = close.Enabled = copy.Enabled = reportSignIn.Enabled = entries.Enabled = false;
+        try
+        {
+            var updated = await AppOperationSignInUi.ReportAsync(this, Identity.CurrentSid(), record);
+            if (updated is not null)
+            {
+                entries.Items[index] = ListEntry.FromAppOperation(updated);
+                entries.SelectedIndex = index;
+                status.Text = AppOperationSignInUi.SavedText(updated);
+            }
+        }
+        finally
+        {
+            reading = false;
+            refresh.Enabled = close.Enabled = entries.Enabled = true;
+            ShowSelected();
+        }
+    }
+
+    private void ShowRows(LocalRepairHistoryResult result, OneDriveRecoveryRead? oneDrive = null,
+        AppOperationHistoryRead? apps = null)
     {
         entries.Items.Clear();
-        foreach (var value in result.Entries) entries.Items.Add(new ListEntry(value));
+        var rows = result.State == "LIMITED_USER_REQUIRED"
+            ? new List<ListEntry>() : result.Entries.Select(ListEntry.FromRepair).ToList();
+        if (result.State != "LIMITED_USER_REQUIRED" && apps is { State: "OK" })
+            rows.AddRange(apps.Entries.Select(ListEntry.FromAppOperation));
+        if (result.State != "LIMITED_USER_REQUIRED" && oneDrive is { State: "PRESENT", Entry: { } operation })
+            rows.Add(ListEntry.FromOneDrive(operation));
+        foreach (var row in rows.OrderByDescending(row => row.StartedUtc))
+            entries.Items.Add(row);
         if (entries.Items.Count > 0) entries.SelectedIndex = 0;
         else ShowSelected();
         status.Text = result.State switch
@@ -308,15 +407,29 @@ internal sealed class LocalRepairHistoryForm : Form
                 " | " + T("Invalid/unreadable skipped: ", "Некорректных пропущено: ", "רשומות לא תקינות שדולגו: ") + result.Skipped,
             _ => T("History unavailable: ", "История недоступна: ", "היסטוריה אינה זמינה: ") + result.State
         };
+        if (result.State != "LIMITED_USER_REQUIRED" && oneDrive is not null)
+            status.Text += " | OneDrive: " + oneDrive.State;
+        if (result.State != "LIMITED_USER_REQUIRED" && apps is not null)
+            status.Text += " | Outlook/Teams: " + apps.State + " (" + apps.Entries.Length + "; skipped " + apps.Skipped + ")";
     }
 
     private async Task ReloadAsync()
     {
         if (reading) return;
         reading = true;
-        refresh.Enabled = close.Enabled = copy.Enabled = false;
+        refresh.Enabled = close.Enabled = copy.Enabled = reportSignIn.Enabled = false;
         status.Text = T("Reading history...", "Чтение истории...", "קורא היסטוריה...");
-        try { ShowRows(await Task.Run(LocalRepairHistory.ReadCurrent)); }
+        try
+        {
+            var data = await Task.Run(() =>
+            {
+                var history = LocalRepairHistory.ReadCurrent();
+                return (History: history, OneDrive: history.State == "LIMITED_USER_REQUIRED"
+                    ? null : OneDriveRecoveryHistory.Read(),
+                    Apps: history.State == "LIMITED_USER_REQUIRED" ? null : AppOperationHistory.ReadCurrent());
+            });
+            ShowRows(data.History, data.OneDrive, data.Apps);
+        }
         finally
         {
             reading = false;
@@ -332,8 +445,25 @@ internal sealed class LocalRepairHistoryForm : Form
         form.ShowRows(new([RepairComparison.Sample()], "OK", 0));
         bool selected = form.entries.Items.Count == 1 && form.copy.Enabled && form.output.ReadOnly &&
             form.output.Text.Contains("MISSING -> PRESENT", StringComparison.Ordinal);
-        form.ShowRows(new([], "LIMITED_USER_REQUIRED", 0));
-        return selected && form.entries.Items.Count == 0 && !form.copy.Enabled &&
-            form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 3);
+        var now = RepairComparison.Sample().StartedUtc.AddHours(1);
+        var sample = new WamTokenSample("EMPTY", false, now, []);
+        var oneDrive = OneDriveRecoveryEntry.Start(OneDriveAction.Reset, now, sample)
+            .Complete("RESET_CLIENT_RUNNING", now.AddMinutes(1))
+            .WithReport(OneDriveReportedResult.DelayedRecovery, now.AddHours(2));
+        form.ShowRows(new([RepairComparison.Sample()], "OK", 0), new("PRESENT", oneDrive));
+        bool combined = form.entries.Items.Count == 2 &&
+            form.output.Text.Contains("DelayedRecovery", StringComparison.Ordinal) &&
+            form.output.Text.Contains("Current token sample: NOT CHECKED", StringComparison.Ordinal);
+        var appEvidence = AppOperationEvidence.FromPackage(new("PRESENT", "1.2.3.4", "OK", 0), "PRESENT");
+        var teams = AppOperationEntry.Start(AppOperationKind.TeamsSettings, appEvidence, now.AddHours(2))
+            .Finish(AppOperationOutcome.SettingsRequested, now.AddHours(2).AddSeconds(1));
+        var apps = new AppOperationHistoryRead([teams], "OK", 0);
+        form.ShowRows(new([RepairComparison.Sample()], "OK", 0), new("PRESENT", oneDrive), apps);
+        bool appCombined = form.entries.Items.Count == 3 && form.reportSignIn.Enabled &&
+            form.output.Text.Contains("SettingsRequested", StringComparison.Ordinal) &&
+            form.output.Text.Contains("Actual app sign-in: NOT VERIFIED", StringComparison.Ordinal);
+        form.ShowRows(new([], "LIMITED_USER_REQUIRED", 0), new("PRESENT", oneDrive), apps);
+        return selected && combined && appCombined && form.entries.Items.Count == 0 && !form.copy.Enabled &&
+            !form.reportSignIn.Enabled && form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 4);
     }
 }

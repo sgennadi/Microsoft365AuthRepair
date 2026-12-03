@@ -5,7 +5,7 @@ namespace Microsoft365AuthRepair;
 
 internal static class Repair
 {
-    internal const string Version = "1.0.10";
+    internal const string Version = "1.0.11-rc.1";
     private static readonly string[] RegistryKeys =
     [
         @"Software\Microsoft\Office\16.0\Common\Identity",
@@ -243,6 +243,7 @@ internal static class Repair
     {
         // Independent, bounded app probe: do not delay other diagnostic providers.
         var newOutlook = Task.Run(NewOutlookProbe.Capture);
+        var teams = Task.Run(TeamsAppProbe.Capture);
         var tokenEvents = Task.Run(WamTokenSample.CaptureAsync);
         var output = new System.Text.StringBuilder();
         output.AppendLine("Microsoft 365 Auth Repair - read-only diagnostics");
@@ -279,6 +280,14 @@ internal static class Repair
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             output.AppendLine(NewOutlookProbe.UnknownReport);
+        }
+        try
+        {
+            output.AppendLine(teams.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult());
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            output.AppendLine(TeamsAppProbe.UnknownReport);
         }
         try
         {
@@ -362,6 +371,28 @@ internal static class Repair
 // Read-only New Outlook prerequisites for the current process user. These
 // fixed category/version lines are local evidence, not sign-in proof and
 // not part of the anonymous report's allowlisted signal contract.
+// Local current-user package evidence only; not an authentication or cloud probe.
+internal static class TeamsAppProbe
+{
+    internal const string UnknownReport = "NewTeams: UNKNOWN\nNewTeamsVersion: UNKNOWN\nNewTeamsPackageStatus: UNKNOWN";
+
+    internal static string Capture()
+    {
+        try
+        {
+            var desktop = UserScopeSupport.Resolve();
+            if (!desktop.SameAsProcess || (Identity.IsElevated() && !desktop.Verified))
+                return UnknownReport;
+            var package = NativeAppxProbe.Capture("teams", 12);
+            return $"NewTeams: {package.State}\nNewTeamsVersion: {package.Version}\nNewTeamsPackageStatus: {package.Status}";
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return UnknownReport;
+        }
+    }
+}
+
 internal static class NewOutlookProbe
 {
     private const string RuntimeKey = @"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
@@ -374,7 +405,7 @@ internal static class NewOutlookProbe
         return Version.TryParse(value, out version) && version > Zero;
     }
 
-    private static (string State, string Version) ReadRuntime()
+    internal static (string State, string Version) ReadRuntime()
     {
         Version? best = null;
         bool incomplete = false;

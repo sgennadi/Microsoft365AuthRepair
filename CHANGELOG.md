@@ -1,3 +1,13 @@
+## 1.0.11-rc.1 — Development candidate (not published)
+
+1. Responsive Advanced cards and shared Outlook, OneDrive and Teams Tools layout, common footer and DPI-aware buttons.
+2. Native Teams package and WebView2 checks, app-specific Smart Repair guidance and time-limited guarded Windows settings route.
+3. Combined repair history, local app-specific before/after observations, explicit sign-in attribution and later reported recovery for Outlook/Teams. Local command completion does not verify sign-in.
+4. Updater release-source checks, preserved interrupted-update evidence and RC receipt validation.
+5. Node.js 24 CI, separate candidate metadata and disabled Stable publication. Candidate and Windows pilot checks remain distinct release gates.
+
+[Candidate notes](docs/releases/v1.0.11-rc.1.md) · [Pilot checklist](docs/PILOT-1.0.11.md)
+
 ## 1.0.10 — Stable (2026-12-02)
 
 1. OneDrive diagnostic continuity: ambiguous/unverified installations block mutations but do not prevent separate account and network checks.
