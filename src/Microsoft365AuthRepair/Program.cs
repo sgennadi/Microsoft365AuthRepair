@@ -44,6 +44,8 @@ internal static class Program
                 return WamServiceProbe.RunReadOnlyWorker();
             if (args.Length == 3 && args[0] == "--read-only-event-log")
                 return WindowsEventLogProbe.RunReadOnlyWorker(args[1], args[2]);
+            if (args.Length == 4 && args[0] == "--read-only-live-signin")
+                return LiveSignInProbe.RunWorker(args[1], args[2], args[3]);
             if (args.Length == 2 && args[0] == "--read-only-device-probe")
                 return IsolatedDeviceProbe.RunReadOnlyWorker(args[1]);
             // First-logon auto-repair was removed: users without an existing
@@ -128,6 +130,8 @@ internal static class Program
                     ("Sign-in symptoms input and local-only evidence", SignInSymptomsDialog.SelfTest),
                     ("Explicit application sign-in attribution and unresolved case guards", AppSignInAttribution.SelfTest),
                     ("Native Windows event log fixed query, scope filtering and protocol", WindowsEventLogProbe.SelfTest),
+                    ("Live sign-in fixed user/time query, bounded protocol and GUID privacy", LiveSignInProbe.SelfTest),
+                    ("Live sign-in monitor idle and wrong-user UI guards", LiveSignInMonitorForm.SelfTest),
                     ("WAM event 1098 account mismatch, scoping and sample comparison", WamTokenSample.SelfTest),
                     ("Windows event log viewer and controls", WindowsEventLogForm.SelfTest),
                     ("Before/after typed evidence, timing and correlation", RepairComparison.SelfTest),

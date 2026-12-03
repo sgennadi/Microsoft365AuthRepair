@@ -68,7 +68,7 @@ internal static class WindowsEventLogProbe
         sid == own ? "PROCESS_USER" :
         sid is "S-1-5-18" or "S-1-5-19" or "S-1-5-20" ? "SYSTEM" : "SKIP";
 
-    private static string ExtractCodes(string? message, bool preferWamCodes = false)
+    internal static string ExtractCodes(string? message, bool preferWamCodes = false)
     {
         if (string.IsNullOrEmpty(message)) return "-";
         if (message.Length > 16384) message = message[..16384];
@@ -102,7 +102,7 @@ internal static class WindowsEventLogProbe
         catch (RegexMatchTimeoutException) { return "-"; }
     }
 
-    private static string FailureState(Exception ex) => ex switch
+    internal static string FailureState(Exception ex) => ex switch
     {
         EventLogNotFoundException => "MISSING",
         UnauthorizedAccessException or System.Security.SecurityException => "ACCESS_DENIED",
