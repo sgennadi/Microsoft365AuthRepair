@@ -1059,6 +1059,14 @@ internal sealed partial class MainForm : Form
             lastPreflight, ownSession, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
             lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking);
+        // Explanatory only: the existing SmartRepairDecision remains the
+        // sole recommendation/repair gate. Never dispatch from a ranked hint.
+        var causes = RootCauseAnalyzer.Evaluate(report, lastOfficeLicense, lastOfficeActivation,
+            lastPreflight, lastDeviceProtection,
+            scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
+            scope.SelectedIndex == 0 && ownSession && desktopUser.SameAsProcess,
+            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking);
+        detail.Text = causes.Format() + Environment.NewLine + Environment.NewLine + detail.Text;
         if (appSignInReportedWorking && lastSmartDecision.Action == SmartRepairAction.None &&
             AppSignInAttribution.IsSpecific(lastReportedApplication))
             lastSmartDecision = lastSmartDecision with

@@ -14,6 +14,13 @@ internal sealed record WamHealthResult(WamHealthLevel Level, string Summary, str
     internal IReadOnlyList<string> NextSteps { get; init; } = Array.Empty<string>();
     internal IReadOnlyList<WamHealthSignal> Signals { get; init; } = Array.Empty<WamHealthSignal>();
     internal string TokenEventState { get; init; } = "UNVERIFIED";
+    // Language-independent, allowlisted app evidence for Root Cause Analyzer.
+    // Never infer app presence from a translated report or an arbitrary path.
+    internal string NewTeamsState { get; init; } = "UNKNOWN";
+    internal string NewTeamsStatus { get; init; } = "UNKNOWN";
+    internal string NewOutlookState { get; init; } = "UNKNOWN";
+    internal string NewOutlookStatus { get; init; } = "UNKNOWN";
+    internal string WebView2State { get; init; } = "UNKNOWN";
 }
 
 internal static class WamHealthAnalysis
@@ -399,7 +406,12 @@ internal static class WamHealthAnalysis
             Findings = findings.ToArray(),
             NextSteps = advice.ToArray(),
             Signals = signals,
-            TokenEventState = tokenEvents
+            TokenEventState = tokenEvents,
+            NewTeamsState = teams,
+            NewTeamsStatus = teamsStatus,
+            NewOutlookState = outlook,
+            NewOutlookStatus = outlookStatus,
+            WebView2State = webView
         };
     }
 

@@ -1,0 +1,389 @@
+using System.Text;
+
+namespace Microsoft365AuthRepair;
+
+// A deterministic explanation of observations, not a probability model.
+// Priority orders investigation; it is NOT confidence, causality or authority
+// to repair. This module cannot execute actions, query services or export data.
+internal enum RootCauseArea
+{
+    AccessPolicy, DeviceTrust, AccountSession, Network, Clock, UserProfile,
+    WamRegistration, WamServices, EnterprisePolicy, TokenEvents, Cryptography,
+    TeamsClient, OutlookClient, OneDriveClient, WebView2, AccountOrServiceAccess,
+    ReportedError, DomainConnectivity
+}
+
+internal enum RootCausePriority { Possible, ReviewNext, ReviewFirst }
+internal enum RootCauseSource { LocalObservation, RecentEvent, UserReported, ErrorGuide }
+internal enum RootCauseCoverage { WrongScope, Partial, Complete, ReportedWorking }
+
+internal sealed record RootCauseEvidence(RootCauseSource Source, string Text);
+internal sealed record RootCauseCandidate(RootCauseArea Area, RootCausePriority Priority,
+    RootCauseEvidence[] Evidence);
+internal sealed record RootCauseAssessment(RootCauseCoverage Coverage,
+    RootCauseCandidate[] Candidates, string[] SeparateChecks)
+{
+    internal string Format()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(RootCauseAnalyzer.T("ROOT CAUSE ANALYZER — investigation order",
+            "АНАЛИЗ ПРИЧИН — порядок проверки", "ניתוח גורמי תקלה — סדר בדיקה"));
+        sb.AppendLine(Coverage switch
+        {
+            RootCauseCoverage.WrongScope => RootCauseAnalyzer.T(
+                "Current affected user not established. No user-specific ranking.",
+                "Проблемный пользователь не подтверждён. Ранжирование не выполнено.",
+                "המשתמש המושפע לא אומת. לא בוצע דירוג."),
+            RootCauseCoverage.Partial => RootCauseAnalyzer.T(
+                "Partial local evidence. Missing checks are not faults; complete Check before considering repair.",
+                "Данные неполные. Отсутствие результата не означает неисправность; повторите Check до ремонта.",
+                "מידע חלקי. היעדר תוצאה אינו תקלה; השלם בדיקה לפני תיקון."),
+            RootCauseCoverage.ReportedWorking => RootCauseAnalyzer.T(
+                "Sign-in reported working for this case. No further cause ranking.",
+                "Пользователь сообщил об успешном входе. Дополнительное ранжирование не требуется.",
+                "המשתמש דיווח על כניסה מוצלחת. לא נדרש דירוג נוסף."),
+            _ => RootCauseAnalyzer.T(
+                "Completed local scan; optional signals may still be unverified.",
+                "Локальная проверка завершена; часть дополнительных признаков может быть не подтверждена.",
+                "הבדיקה המקומית הסתיימה; ייתכן שסימנים נוספים לא אומתו.")
+        });
+        if (Candidates.Length == 0 && Coverage is (RootCauseCoverage.Partial or RootCauseCoverage.Complete))
+            sb.AppendLine(RootCauseAnalyzer.T(
+                "No specific cause established. Check the actual app and its error.",
+                "Конкретная причина не установлена. Проверьте приложение и код ошибки.",
+                "לא זוהתה סיבה מסוימת. בדוק את היישום ואת קוד השגיאה."));
+        for (int i = 0; i < Candidates.Length; i++)
+        {
+            var candidate = Candidates[i];
+            sb.AppendLine((i + 1) + ". " + RootCauseAnalyzer.Label(candidate.Area) +
+                " — " + RootCauseAnalyzer.PriorityLabel(candidate.Priority));
+            foreach (var evidence in candidate.Evidence)
+                sb.AppendLine("   • " + RootCauseAnalyzer.SourceLabel(evidence.Source) + ": " + evidence.Text);
+        }
+        if (SeparateChecks.Length > 0)
+        {
+            sb.AppendLine(RootCauseAnalyzer.T("Separate checks (not established sign-in causes):",
+                "Отдельные проверки (не установленные причины входа):",
+                "בדיקות נפרדות (לא סיבות כניסה מוכחות):"));
+            foreach (var note in SeparateChecks) sb.AppendLine("   • " + note);
+        }
+        sb.Append(RootCauseAnalyzer.T(
+            "Order is not probability or proof of root cause. Cloud service health and actual authentication are not independently tested. Follow the existing Smart Repair recommendation and its safety checks; no repair is authorized by this ranking.",
+            "Порядок не является вероятностью или доказательством причины. Состояние облака и фактический вход независимо не проверены. Следуйте существующей рекомендации Smart Repair и её ограничениям; ранжирование не разрешает ремонт.",
+            "הסדר אינו הסתברות או הוכחה לסיבה. מצב הענן וכניסה בפועל לא אומתו עצמאית. פעל לפי המלצת Smart Repair והגנותיה; הדירוג אינו מאשר תיקון."));
+        return sb.ToString();
+    }
+}
+
+internal static class RootCauseAnalyzer
+{
+    internal static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
+
+    internal static string Label(RootCauseArea area) => area switch
+    {
+        RootCauseArea.AccessPolicy => "Conditional Access",
+        RootCauseArea.DeviceTrust => T("Entra device trust", "Доверие устройства Entra", "אמון מכשיר Entra"),
+        RootCauseArea.AccountSession => T("Account / authentication session", "Аккаунт / сеанс входа", "חשבון / הפעלת כניסה"),
+        RootCauseArea.Network => T("Login network route", "Сетевой маршрут входа", "נתיב רשת לכניסה"),
+        RootCauseArea.Clock => T("Windows time", "Время Windows", "שעת Windows"),
+        RootCauseArea.UserProfile => T("Windows user profile", "Профиль Windows", "פרופיל Windows"),
+        RootCauseArea.WamRegistration => "WAM / BrokerPlugin",
+        RootCauseArea.WamServices => T("WAM / AppX services", "Службы WAM / AppX", "שירותי WAM / AppX"),
+        RootCauseArea.EnterprisePolicy => T("Enterprise configuration", "Корпоративная конфигурация", "תצורה ארגונית"),
+        RootCauseArea.TokenEvents => T("WAM token events", "События токенов WAM", "אירועי אסימון WAM"),
+        RootCauseArea.Cryptography => T("Cryptographic prerequisites", "Криптографические компоненты", "רכיבי הצפנה"),
+        RootCauseArea.TeamsClient => "Teams",
+        RootCauseArea.OutlookClient => "Outlook",
+        RootCauseArea.OneDriveClient => "OneDrive",
+        RootCauseArea.WebView2 => "WebView2",
+        RootCauseArea.AccountOrServiceAccess => T("Account / service access", "Доступ к аккаунту / сервису", "גישה לחשבון / שירות"),
+        RootCauseArea.DomainConnectivity => T("Domain / DPAPI connectivity", "Доступ к домену / DPAPI", "קישוריות דומיין / DPAPI"),
+        _ => T("Reported sign-in error", "Сообщённая ошибка входа", "שגיאת כניסה שדווחה")
+    };
+
+    internal static string PriorityLabel(RootCausePriority priority) => priority switch
+    {
+        RootCausePriority.ReviewFirst => T("Review first", "Проверить в первую очередь", "בדוק תחילה"),
+        RootCausePriority.ReviewNext => T("Review next", "Дополнительная проверка", "בדיקה נוספת"),
+        _ => T("Possible lead", "Возможная причина", "כיוון אפשרי")
+    };
+
+    internal static string SourceLabel(RootCauseSource source) => source switch
+    {
+        RootCauseSource.LocalObservation => T("Local observation", "Локальный признак", "ממצא מקומי"),
+        RootCauseSource.RecentEvent => T("Recent event, app not attributed", "Недавнее событие без привязки к приложению", "אירוע אחרון ללא שיוך ליישום"),
+        RootCauseSource.UserReported => T("User reported", "Со слов пользователя", "דיווח משתמש"),
+        _ => T("Offline code guidance", "Локальный справочник кодов", "מדריך קודים מקומי")
+    };
+
+    internal static RootCauseAssessment Evaluate(WamHealthResult wam, OfficeLicenseSnapshot? office,
+        OfficeActivationHealth? activation, RepairPreflight? preflight, TpmBitLockerSnapshot? device,
+        SignInScenarioEvidence scenario, bool ownContext, bool completeScan, bool reportedWorking)
+    {
+        if (!ownContext || preflight?.CurrentUserContext == false)
+            return new(RootCauseCoverage.WrongScope, [], []);
+        var separate = new List<string>();
+        // Coverage is not health; keep these independent from possible causes.
+        if (device?.NeedsBitLockerReview == true)
+            separate.Add(T("BitLocker protection is off on an encrypted system volume.",
+                "На зашифрованном системном разделе выключена защита BitLocker.",
+                "הגנת BitLocker כבויה בכונן מערכת מוצפן."));
+        if (device?.NeedsAttestationReview == true)
+            separate.Add(T("TPM attestation / AIK requires separate review.",
+                "Аттестацию TPM / AIK необходимо проверить отдельно.",
+                "יש לבדוק אימות TPM / AIK בנפרד."));
+        if (office?.Installed == true && activation?.VerifiedActivation != true)
+            separate.Add(T("Office activation is not verified. Licensing is separate from identity.",
+                "Активация Office не подтверждена. Лицензирование не равно авторизации.",
+                "הפעלת Office לא אומתה. רישוי נפרד מכניסה."));
+        if (scenario.HasPendingOrFailedCommand)
+            separate.Add(T("Previous repair or its sign-in result is unresolved; review history before repeating.",
+                "Предыдущий ремонт или вход не подтверждены; проверьте историю перед повтором.",
+                "תיקון קודם או תוצאת הכניסה לא אומתו; בדוק היסטוריה לפני חזרה."));
+        if (reportedWorking)
+            return new(RootCauseCoverage.ReportedWorking, [], separate.ToArray());
+
+        var groups = new Dictionary<RootCauseArea, (RootCausePriority Priority, List<RootCauseEvidence> Items)>();
+        void Add(RootCauseArea area, RootCausePriority priority, RootCauseSource source, string message)
+        {
+            if (!groups.TryGetValue(area, out var group))
+                group = (priority, new());
+            if (priority > group.Priority) group.Priority = priority;
+            var item = new RootCauseEvidence(source, message);
+            if (!group.Items.Contains(item)) group.Items.Add(item);
+            groups[area] = group;
+        }
+        void Local(RootCauseArea area, RootCausePriority priority, string en, string ru, string he) =>
+            Add(area, priority, RootCauseSource.LocalObservation, T(en, ru, he));
+        void User(RootCauseArea area, RootCausePriority priority, string en, string ru, string he) =>
+            Add(area, priority, RootCauseSource.UserReported, T(en, ru, he));
+        bool Attention(string key) => wam.Signals.Any(x => x.Key == key && x.State == WamSignalState.Attention);
+
+        // Match only the offline allowlist. An outer/wrapper HRESULT is a
+        // lead, not proof of the underlying TPM, WAM or account cause.
+        var code = SignInScenarioEvidence.NormalizeCode(scenario.ErrorCode);
+        if (SignInIssueAdvisor.IsKnownCode(code))
+        {
+            var issue = SignInIssueAdvisor.Explain(code);
+            var (area, priority) = code switch
+            {
+                "AADSTS53000" or "AADSTS53001" or "AADSTS53003" or "AADSTS50131" =>
+                    (RootCauseArea.AccessPolicy, RootCausePriority.ReviewFirst),
+                "AADSTS50155" => (RootCauseArea.DeviceTrust, RootCausePriority.ReviewFirst),
+                "AADSTS50034" or "AADSTS50055" or "AADSTS50057" or "AADSTS50058" or
+                "AADSTS50072" or "AADSTS50076" or "AADSTS50079" or "AADSTS500121" or
+                "AADSTS50126" or "AADSTS70008" or "AADSTS700082" or "AADSTS700084" or "AADSTS70046" =>
+                    (RootCauseArea.AccountSession, RootCausePriority.ReviewFirst),
+                "80090011" or "80090016" or "80090030" or "80090031" or "80090034" =>
+                    (RootCauseArea.Cryptography, RootCausePriority.ReviewNext),
+                "CAA100D8" or "CAA5011E" => (RootCauseArea.TokenEvents, RootCausePriority.ReviewNext),
+                "AADSTS50127" => (RootCauseArea.WamRegistration, RootCausePriority.ReviewNext),
+                "8004DEC5" or "8004DE80" or "8004DE86" or "8004DE85" or "8004DE8A" =>
+                    (RootCauseArea.OneDriveClient, RootCausePriority.ReviewNext),
+                _ => (RootCauseArea.ReportedError, RootCausePriority.Possible)
+            };
+            Add(area, priority, RootCauseSource.ErrorGuide, code + " — " + issue.Title + ". " + issue.Cause);
+        }
+
+        if (Attention("DeviceAuthStatus") || Attention("EntraDeviceKey"))
+            Local(RootCauseArea.DeviceTrust, RootCausePriority.ReviewFirst,
+                "Device authentication or key evidence requires review.",
+                "Обнаружена проблема аутентификации или ключей устройства.",
+                "יש לבדוק אימות או מפתחות מכשיר.");
+        if (preflight?.ClockAcceptable == false)
+            Local(RootCauseArea.Clock, RootCausePriority.ReviewFirst,
+                "HTTPS clock comparison exceeded its allowed skew; verify Windows Time.",
+                "Расхождение с HTTPS-временем выше допустимого; проверьте Windows Time.",
+                "פער השעון חורג מהטווח; בדוק Windows Time.");
+        if (preflight?.MicrosoftLoginReachable == false)
+            Local(RootCauseArea.Network, RootCausePriority.ReviewFirst,
+                "Microsoft login transport did not complete; this does not prove a Microsoft outage.",
+                "Проверка соединения с Microsoft не завершилась; это не доказывает сбой Microsoft.",
+                "בדיקת החיבור ל-Microsoft נכשלה; אין זו הוכחה לתקלה בענן.");
+        if (preflight?.ProfileHealth is { Context: "CURRENT_USER" } profile)
+        {
+            string[] requiredPaths = [profile.Hive, profile.ProfileRoot, profile.LocalAppData];
+            string[] caches = [profile.Broker, profile.IdentityCache, profile.OneAuth, profile.TokenCache, profile.TokenAccounts];
+            if (profile.ProfileType is "TEMPORARY" or "MANDATORY" ||
+                requiredPaths.Any(s => s is "MISSING" or "DENIED" or "REDIRECTED" or "NOT_DIRECTORY") ||
+                caches.Any(s => s is "DENIED" or "REDIRECTED" or "NOT_DIRECTORY"))
+                Local(RootCauseArea.UserProfile, RootCausePriority.ReviewFirst,
+                    "Profile type, required path or identity-cache access requires review. Missing optional caches alone are normal.",
+                    "Тип профиля, обязательный путь или доступ к кешу требуют проверки. Отсутствие необязательных кешей само по себе нормально.",
+                    "סוג הפרופיל, נתיב חיוני או גישה למטמון דורשים בדיקה. היעדר מטמון אופציונלי עשוי להיות תקין.");
+        }
+        if (preflight?.Services?.NeedsCoreReview == true)
+            Local(RootCauseArea.WamServices, RootCausePriority.ReviewFirst,
+                "One or more relevant services require configuration review.",
+                "Требуется проверить конфигурацию связанных служб.",
+                "יש לבדוק תצורת שירותים רלוונטיים.");
+        if (preflight?.NeedsPolicyReview == true)
+            Local(RootCauseArea.EnterprisePolicy, RootCausePriority.ReviewFirst,
+                "Local enterprise settings may restrict the operation; effective tenant policy is not established.",
+                "Локальные корпоративные настройки могут ограничивать операцию; итоговая политика не установлена.",
+                "הגדרות ארגוניות מקומיות עשויות להגביל פעולה; מדיניות הדייר לא אומתה.");
+        if (device?.NeedsTpmReview == true)
+            Local(RootCauseArea.Cryptography, RootCausePriority.ReviewFirst,
+                "TPM readiness or lockout needs review; hardware failure is not established.",
+                "Готовность TPM или блокировка требуют проверки; поломка оборудования не установлена.",
+                "יש לבדוק מוכנות TPM או נעילה; לא הוכח כשל חומרה.");
+        if (device is { DomainJoinStatus: "YES", WritableDcStatus: "NOT_FOUND" })
+            Local(RootCauseArea.DomainConnectivity, RootCausePriority.ReviewNext,
+                "Writable domain controller not found; DPAPI impact is unverified.",
+                "Записываемый DC не найден; влияние на DPAPI не подтверждено.",
+                "בקר תחום לכתיבה לא נמצא; השפעת DPAPI לא אומתה.");
+        if (Attention("BrokerPlugin"))
+            Local(RootCauseArea.WamRegistration, RootCausePriority.ReviewNext,
+                "BrokerPlugin registration is missing in the observed user context.",
+                "В проверенном сеансе отсутствует регистрация BrokerPlugin.",
+                "רישום BrokerPlugin חסר בהפעלת המשתמש.");
+        if (Attention("AzureAdPrt") || Attention("WamDefaultSet"))
+            Local(RootCauseArea.AccountSession, RootCausePriority.ReviewNext,
+                "An applicable PRT or default WAM account is not present.",
+                "Отсутствует применимый PRT или учётная запись WAM по умолчанию.",
+                "חסר PRT רלוונטי או חשבון ברירת מחדל של WAM.");
+        if (wam.TokenEventState == "ACCOUNT_MISMATCH_OBSERVED")
+            Add(RootCauseArea.TokenEvents, RootCausePriority.ReviewNext, RootCauseSource.RecentEvent,
+                T("Recent AAD token account mismatch; correlate with the actual app before repair.",
+                    "Недавнее несоответствие аккаунта AAD; сопоставьте с приложением до ремонта.",
+                    "אי התאמת חשבון AAD לאחרונה; יש לשייך ליישום לפני תיקון."));
+        else if (wam.TokenEventState == "TOKEN_TASK_EXCEPTION_OBSERVED")
+            Add(RootCauseArea.TokenEvents, RootCausePriority.Possible, RootCauseSource.RecentEvent,
+                T("Recent token task exception; the primary error is not established.",
+                    "Недавнее исключение получения токена; первичная ошибка не установлена.",
+                    "חריגה במשימת אסימון; השגיאה הראשית לא אומתה."));
+
+        // App observations are relevant only to an explicitly affected app.
+        // A missing optional package on a healthy PC is not a sign-in cause.
+        bool outlook = scenario.ClassicOutlook == SignInTrial.Fails || scenario.NewOutlook == SignInTrial.Fails;
+        bool newOutlook = scenario.NewOutlook == SignInTrial.Fails;
+        if (scenario.HasTeamsScenario)
+        {
+            User(RootCauseArea.TeamsClient, RootCausePriority.Possible,
+                "Teams loading/sign-in problem reported.",
+                "Сообщена проблема загрузки или входа Teams.",
+                "דווח על בעיית טעינה או כניסה ל-Teams.");
+            if (scenario.TeamsWeb == SignInTrial.Works)
+                User(RootCauseArea.TeamsClient, RootCausePriority.ReviewNext,
+                    "Same-account web trial works; review desktop-specific evidence.",
+                    "Веб-версия работает с тем же аккаунтом; проверьте настольный клиент.",
+                    "הכניסה בדפדפן פועלת באותו חשבון; בדוק את היישום המקומי.");
+            if (wam.NewTeamsState == "NOT_REGISTERED" ||
+                wam.NewTeamsState == "PRESENT" && wam.NewTeamsStatus == "ATTENTION")
+                Local(RootCauseArea.TeamsClient, RootCausePriority.ReviewNext,
+                    "Teams package registration or status needs review.",
+                    "Пакет Teams не зарегистрирован или его состояние требует проверки.",
+                    "רישום חבילת Teams או מצבה דורשים בדיקה.");
+        }
+        if (outlook)
+        {
+            User(RootCauseArea.OutlookClient, RootCausePriority.Possible,
+                "Desktop Outlook sign-in failure reported.",
+                "Сообщена ошибка входа Outlook.",
+                "דווח על כשל כניסה ל-Outlook.");
+            if (scenario.Browser == SignInTrial.Works)
+                User(RootCauseArea.OutlookClient, RootCausePriority.ReviewNext,
+                    "Web trial works; review the affected desktop client.",
+                    "Вход в браузере работает; проверьте проблемный клиент.",
+                    "הכניסה בדפדפן פועלת; בדוק את היישום המושפע.");
+            if (newOutlook && (wam.NewOutlookState == "NOT_REGISTERED" ||
+                wam.NewOutlookState == "PRESENT" && wam.NewOutlookStatus == "ATTENTION"))
+                Local(RootCauseArea.OutlookClient, RootCausePriority.ReviewNext,
+                    "New Outlook package registration or status needs review.",
+                    "Пакет New Outlook или его состояние требуют проверки.",
+                    "רישום New Outlook או מצב החבילה דורשים בדיקה.");
+        }
+        if ((newOutlook || scenario.HasTeamsScenario) && wam.WebView2State == "NOT_DETECTED")
+            Local(RootCauseArea.WebView2, RootCausePriority.ReviewNext,
+                "Runtime version not detected; absence or launch failure is not yet proven.",
+                "Версия Runtime не обнаружена; отсутствие или сбой запуска пока не доказаны.",
+                "גרסת Runtime לא זוהתה; היעדרות או כשל הפעלה לא הוכחו.");
+        if (scenario.HasOneDriveScenario)
+        {
+            User(RootCauseArea.OneDriveClient, RootCausePriority.Possible,
+                "OneDrive-specific problem reported; sign-in and sync require separate verification.",
+                "Сообщена проблема OneDrive; вход и синхронизацию проверяют отдельно.",
+                "דווח על בעיית OneDrive; יש לבדוק כניסה וסנכרון בנפרד.");
+            if (scenario.OneDriveWeb == SignInTrial.Works)
+                User(RootCauseArea.OneDriveClient, RootCausePriority.ReviewNext,
+                    "Same-account web trial works; review local client and configuration.",
+                    "Веб-версия работает с тем же аккаунтом; проверьте локальный клиент и настройки.",
+                    "הדפדפן פועל באותו חשבון; בדוק יישום מקומי ותצורה.");
+        }
+        if (scenario.Browser == SignInTrial.Fails ||
+            scenario.HasTeamsScenario && scenario.TeamsWeb == SignInTrial.Fails ||
+            scenario.HasOneDriveScenario && scenario.OneDriveWeb == SignInTrial.Fails)
+            User(RootCauseArea.AccountOrServiceAccess, RootCausePriority.ReviewFirst,
+                "A web trial also failed; review account, access policy, network and service state. Not proof of a cloud incident.",
+                "Вход в браузере также не работает; проверьте аккаунт, политику, сеть и сервис. Это не доказательство сбоя облака.",
+                "גם בדפדפן הכניסה נכשלה; בדוק חשבון, מדיניות, רשת ושירות. אין זו הוכחה לתקלה בענן.");
+
+        // Stable tie break is an investigation order, not a numeric likelihood.
+        var ordered = groups.Select(x => new RootCauseCandidate(x.Key, x.Value.Priority, x.Value.Items.ToArray()))
+            .OrderByDescending(x => x.Priority).ThenBy(x => x.Area).ToArray();
+        return new(completeScan ? RootCauseCoverage.Complete : RootCauseCoverage.Partial,
+            ordered, separate.ToArray());
+    }
+
+    internal static bool SelfTest()
+    {
+        // Synthetic fixtures, no registry/network/repair calls. Do not use
+        // arbitrary localized text to classify state.
+        var healthy = new WamHealthResult(WamHealthLevel.Healthy, "", "")
+        {
+            Signals = [new("AzureAdPrt", "", "NO", WamSignalState.Neutral),
+                new("BrokerPlugin", "", "", WamSignalState.Good),
+                new("WamDefaultSet", "", "", WamSignalState.Good)],
+            NewTeamsState = "NOT_REGISTERED", NewOutlookState = "NOT_REGISTERED", WebView2State = "NOT_DETECTED"
+        };
+        var ready = new RepairPreflight(true, true, true, false, "", false, "Reachable");
+        var none = SignInScenarioEvidence.Empty;
+        var broker = healthy with { Signals = [new("BrokerPlugin", "", "", WamSignalState.Attention)] };
+        var mismatch = broker with { TokenEventState = "ACCOUNT_MISMATCH_OBSERVED" };
+        var policy = none with { ErrorCode = "AADSTS53003" };
+        var teams = none with { Teams = TeamsSymptom.Loading, TeamsWeb = SignInTrial.Works };
+        var classic = none with { ClassicOutlook = SignInTrial.Fails, Browser = SignInTrial.Works };
+        RootCauseAssessment Run(WamHealthResult w, SignInScenarioEvidence e, RepairPreflight? p = null,
+            bool own = true, bool complete = true, bool works = false, TpmBitLockerSnapshot? d = null) =>
+            Evaluate(w, null, null, p ?? ready, d ?? TpmBitLockerSnapshot.Unknown, e, own, complete, works);
+        bool Has(RootCauseAssessment a, RootCauseArea area) => a.Candidates.Any(c => c.Area == area);
+        var combined = Run(mismatch, policy, ready with { MicrosoftLoginReachable = false });
+        var app = Run(healthy, teams);
+        var webFails = Run(healthy, teams with { TeamsWeb = SignInTrial.Fails });
+        var denied = new UserProfileHealthSnapshot("CURRENT_USER", "LOCAL", "LOADED", "ACCESSIBLE",
+            "ACCESSIBLE", "DENIED", "MISSING", "MISSING", "MISSING", "MISSING");
+        var optionalMissing = denied with { Broker = "MISSING" };
+        var crypto = Run(healthy, none with { ErrorCode = "80090016" });
+        var separate = Run(healthy, none, d: TpmBitLockerSnapshot.Unknown with
+            { OsVolumeConversion = "FULLY_ENCRYPTED", OsVolumeProtection = "OFF" });
+        var wrong = Run(mismatch, policy, own: false);
+        return Run(healthy, none).Candidates.Length == 0 &&
+            Run(healthy, none, ready with { ClockAcceptable = null, MicrosoftLoginReachable = null,
+                ProfileHealth = UserProfileHealthSnapshot.Unknown }).Candidates.Length == 0 &&
+            combined.Candidates.Length == 4 &&
+            combined.Candidates[0].Area == RootCauseArea.AccessPolicy &&
+            combined.Candidates[1].Area == RootCauseArea.Network &&
+            Has(combined, RootCauseArea.WamRegistration) && Has(combined, RootCauseArea.TokenEvents) &&
+            app.Candidates.Length == 2 && Has(app, RootCauseArea.TeamsClient) && Has(app, RootCauseArea.WebView2) &&
+            app.Candidates.Single(x => x.Area == RootCauseArea.TeamsClient).Evidence.Length == 3 &&
+            webFails.Candidates[0].Area == RootCauseArea.AccountOrServiceAccess &&
+            !Has(Run(healthy, classic), RootCauseArea.WebView2) &&
+            !Has(Run(healthy, teams with { Teams = TeamsSymptom.None }), RootCauseArea.TeamsClient) &&
+            Has(Run(healthy, none, ready with { ProfileHealth = denied }), RootCauseArea.UserProfile) &&
+            !Has(Run(healthy, none, ready with { ProfileHealth = optionalMissing }), RootCauseArea.UserProfile) &&
+            crypto.Candidates.Single().Area == RootCauseArea.Cryptography &&
+            crypto.Candidates[0].Priority == RootCausePriority.ReviewNext &&
+            separate.Candidates.Length == 0 && separate.SeparateChecks.Length == 1 &&
+            wrong.Coverage == RootCauseCoverage.WrongScope && wrong.Candidates.Length == 0 &&
+            Run(broker, policy, ready with { CurrentUserContext = false }).Candidates.Length == 0 &&
+            Run(broker, none, complete: false).Coverage == RootCauseCoverage.Partial &&
+            Run(mismatch, policy, works: true).Coverage == RootCauseCoverage.ReportedWorking &&
+            Run(mismatch, policy, works: true).Candidates.Length == 0 &&
+            Run(healthy, none with { ErrorCode = "private@example.invalid" }).Candidates.Length == 0 &&
+            Run(healthy, none with { ErrorCode = "private@example.invalid" }).Format().Contains("private@example.invalid") == false &&
+            WamHealthAnalysis.Evaluate("NewTeams: PRESENT\nNewTeamsVersion: 26001.1.2.3\nNewTeamsPackageStatus: ATTENTION\nWebView2Runtime: NOT_DETECTED", true)
+                .NewTeamsStatus == "ATTENTION" &&
+            WamHealthAnalysis.Evaluate("NewTeams: PRESENT\nNewTeamsVersion: 26001.1.2.3\nNewTeamsPackageStatus: ATTENTION\nWebView2Runtime: NOT_DETECTED", false)
+                .NewTeamsState == "UNKNOWN";
+    }
+}
