@@ -1,0 +1,121 @@
+name: New Outlook - isolated package recovery lab
+on:
+  push:
+    branches: [lab/outlook-vm-recovery]
+    paths: ['.github/workflows/outlook-vm-lab.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package-recovery:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - name: Download verified RC from build 47321342575
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: Microsoft365AuthRepair-v1.0.12-rc.1-x64-arm64
+          run-id: 47321342575
+          github-token: ${{ github.token }}
+          path: rc-package
+      - name: Verify and extract RC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Disposable Windows x64 runner required.' }
+          $zip = (Resolve-Path 'rc-package/Microsoft365AuthRepair-win-x64.zip').Path
+          $lines = @(Get-Content 'rc-package/SHA256SUMS.txt' | Where-Object { $_ -match '^[a-fA-F0-9]{64}\s+Microsoft365AuthRepair-win-x64\.zip$' })
+          if ($lines.Count -ne 1 -or (Get-FileHash $zip -Algorithm SHA256).Hash -ine $lines[0].Substring(0,64)) { throw 'RC hash mismatch.' }
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            if ($archive.Entries.Count -ne 1 -or $archive.Entries[0].FullName -cne 'Microsoft365AuthRepair.exe') { throw 'Unexpected ZIP entries.' }
+          } finally { $archive.Dispose() }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/outlook-lab-rc"
+          $v = [Diagnostics.FileVersionInfo]::GetVersionInfo("$env:RUNNER_TEMP/outlook-lab-rc/Microsoft365AuthRepair.exe")
+          if ($v.FileVersion -cne '1.0.12.0' -or ($v.ProductVersion -split '\+',2)[0] -cne '1.0.12-rc.1') { throw 'RC version mismatch.' }
+      - name: Install official Outlook and exercise registration recovery
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'Microsoft.OutlookForWindows'
+          $family = 'Microsoft.OutlookForWindows_8wekyb3d8bbwe'
+          $exe = Join-Path $env:RUNNER_TEMP 'outlook-lab-rc/Microsoft365AuthRepair.exe'
+          $lab = Join-Path $env:RUNNER_TEMP ('outlook-lab-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $lab | Out-Null
+          $msix = Join-Path $lab 'Outlook-x64.msix'
+          $report = Join-Path $env:RUNNER_TEMP 'outlook-lab-results.txt'
+          function Note([string]$message) {
+            Write-Host $message
+            Add-Content -LiteralPath $report -Value $message -Encoding UTF8
+          }
+          function Package {
+            $p = @(Get-AppxPackage -Name $name -PackageTypeFilter Main -ErrorAction Stop)
+            if ($p.Count -gt 1 -or ($p.Count -eq 1 -and $p[0].PackageFamilyName -cne $family)) { throw 'Unexpected package identity.' }
+            return $p
+          }
+          function Probe([string]$expected) {
+            $out = Join-Path $lab 'probe.txt'
+            $err = Join-Path $lab 'probe-err.txt'
+            $p = Start-Process -FilePath $exe -ArgumentList '--read-only-appx outlook' -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
+            if (-not $p.WaitForExit(45000)) { $p.Kill(); throw 'Native probe timeout.' }
+            $p.Refresh()
+            $line = ([string](Get-Content -LiteralPath $out -Raw)).Trim()
+            $pattern = if ($expected -eq 'PRESENT') { '^PACKAGE\|PRESENT\|[0-9]+(\.[0-9]+){3}\|OK\|00000000$' } else { '^PACKAGE\|NOT_REGISTERED\|UNKNOWN\|UNKNOWN\|00000000$' }
+            if ($p.ExitCode -ne 0 -or $line -notmatch $pattern) { throw "Native RC probe did not confirm $expected." }
+            Note "Native RC probe ${expected}: PASS"
+          }
+          function Install {
+            Add-AppxPackage -Path $msix -ErrorAction Stop
+            $p = @(Package)
+            if ($p.Count -ne 1 -or $p[0].Publisher -notmatch '^CN=Microsoft Corporation(?:,|$)' -or [string]$p[0].Status -ne 'Ok') { throw 'Outlook registration or health not confirmed.' }
+            Note ('Outlook registered, version ' + $p[0].Version)
+          }
+          $owns = $false
+          try {
+            Note 'Real Windows package lab only. Mailbox authentication and GUI repair NOT TESTED.'
+            if (@(Package).Count -ne 0) { throw 'BLOCKED: existing Outlook registration is not modified.' }
+            $owns = $true
+            Probe 'NOT_REGISTERED'
+            # Microsoft Learn official offline x64 link; OS validates MSIX trust.
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://go.microsoft.com/fwlink/?linkid=2195164' -OutFile $msix -TimeoutSec 180
+            Note ('MSIX SHA256: ' + (Get-FileHash $msix -Algorithm SHA256).Hash)
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $a = [IO.Compression.ZipFile]::OpenRead($msix)
+            try {
+              $entry = $a.GetEntry('AppxManifest.xml')
+              if ($null -eq $entry -or $entry.Length -gt 1048576) { throw 'Invalid MSIX manifest.' }
+              $reader = [IO.StreamReader]::new($entry.Open())
+              try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
+              $id = $manifest.Package.Identity
+              if ($id.Name -cne $name -or $id.Publisher -notmatch '^CN=Microsoft Corporation(?:,|$)' -or $id.ProcessorArchitecture -ne 'x64') { throw 'Unexpected MSIX identity.' }
+            } finally { $a.Dispose() }
+            Install
+            Probe 'PRESENT'
+            $p = @(Package)
+            Remove-AppxPackage -Package $p[0].PackageFullName -ErrorAction Stop
+            Probe 'NOT_REGISTERED'
+            Install
+            Probe 'PRESENT'
+            Note 'Missing registration detection and OS reinstall: PASS'
+            if (-not (Get-Command Reset-AppxPackage -ErrorAction SilentlyContinue)) { throw 'BLOCKED: Reset-AppxPackage unavailable.' }
+            $p = @(Package)
+            Reset-AppxPackage -Package $p[0].PackageFullName -ErrorAction Stop
+            Probe 'PRESENT'
+            Note 'OS reset and post-reset detection: PASS (not product repair invocation)'
+          } finally {
+            try {
+              if ($owns) {
+                foreach ($p in @(Package)) { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop }
+                Probe 'NOT_REGISTERED'
+                Note 'Lab cleanup: PASS'
+              }
+            } finally { Remove-Item -LiteralPath $lab -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+      - name: Upload lab results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: outlook-package-lab-results
+          path: ${{ runner.temp }}/outlook-lab-results.txt
+          if-no-files-found: warn
+          retention-days: 7
