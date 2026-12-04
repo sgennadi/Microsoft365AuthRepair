@@ -9,7 +9,7 @@ Evidence checkpoint: 2026-12-04. This is a field-test checklist, not a release o
 | Public Stable | v1.0.10 / main 48d781d7 | Unchanged |
 | Draft v1.0.11-rc.1 | 1aebd52f / [47166287579](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47166287579) | Windows CI success |
 | Smart Repair, merged history and recent repeat advisory | de0dbe01 / [47303329468](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47303329468) | Normal Windows job: 33 successful steps. Separate controller job failed. |
-| Recovery Plan | b064722c / [47304102236](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47304102236) | In progress at this checkpoint. Do not reuse earlier results for this source. |
+| Recovery Plan | b064722c / [47304102236](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47304102236) | Normal Windows job: 33 successful steps; separate controller test failed. |
 
 The verified earlier [CI artifact](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47303329468/artifacts/15825443487) contains x64/ARM64 ZIP packages and checksums. GitHub Actions artifact access may require sign-in; retention is 14 days. This artifact does not include Recovery Plan. It is not a published release. Independent publisher signing remains outstanding.
 
@@ -39,3 +39,7 @@ The current branch was verified as a descendant of both main and the v1.0.11 dra
 5. Test history after restarting the program; verify a reported failure and later reported success remain distinct from command completion. Check that an advisory does not automatically execute or authorize another repair.
 
 Record PASS / FAIL / BLOCKED / NOT RUN for each test and exact package digest, source SHA, Windows build, architecture and DPI. Do not collect tokens, raw account identities, passwords, recovery keys or raw private event logs. No fabricated pass. An RC can be prepared only with the remaining gates explicitly documented; Stable remains disabled until reviewed.
+
+### RC regression additions
+
+- [ ] Recommended WAM re-registration and Deep Repair: verify new Check required after scope changes (including cancelling the All users wizard), after scan expiry, and when a fresh preflight or recommendation no longer permits repair. Keep confirmation open until the 15-minute scan lifetime expires, or launch an Office app while it is open; no guided command should start. Manual Repair remains separately confirmed. Test on an authorized disposable standard-user profile.

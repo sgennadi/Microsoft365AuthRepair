@@ -507,6 +507,9 @@ internal sealed partial class MainForm : Form
             UpdateComparisonLink();
             lastWebView2 = null;
             lastRecentHistory = null;
+            // Changing scope invalidates authorization from the previous
+            // scan. Historical details may still be viewed as incomplete.
+            lastDiagnosticComplete = false;
             signInScenario = SignInScenarioEvidence.Empty;
             lastDirectRepair = null;
             appSignInReportedWorking = appSignInReportedFailed = awaitingAppSignInCheck = false;
@@ -523,6 +526,7 @@ internal sealed partial class MainForm : Form
                     try { scope.SelectedIndex = 0; }
                     finally { suppressScopeWizard = false; }
                     UpdateScopeExplanation();
+                    if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
                     return;
                 }
             }
@@ -605,7 +609,7 @@ internal sealed partial class MainForm : Form
             }
             if (!lastSmartDecision.SafeToOfferRepair) return;
             if (lastSmartDecision.Action == SmartRepairAction.ReRegisterWam)
-                await RunRepairAsync(false);
+                await RunRepairAsync(false, guided: true);
             else if (lastSmartDecision.Action == SmartRepairAction.ConsiderDeepWamRepair)
                 await RunRepairAsync(true, reinstall: true, guided: true);
         };
@@ -1618,11 +1622,48 @@ internal sealed partial class MainForm : Form
         !ShouldRecheckAfterRepair(false, true, false) &&
         !ShouldRecheckAfterRepair(false, false, true);
 
+    private bool GuidedContextReady()
+    {
+        try
+        {
+            return scope.SelectedIndex == 0 && !elevated && desktopUser.Verified &&
+                desktopUser.SameAsProcess && WamTokenSample.CorrectContext();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
+    }
+
+    private bool GuidedRepairReady(SmartRepairAction expected, RepairPreflight? current)
+    {
+        if (!GuidedContextReady() || !lastDiagnosticComplete || appSignInReportedWorking ||
+            lastRawDiagnostic is null || lastSmartDecision?.Action != expected ||
+            lastSmartDecision.SafeToOfferRepair != true) return false;
+        var freshDecision = SmartRepairEngine.EvaluateScenario(
+            WamHealthAnalysis.Evaluate(lastRawDiagnostic, true), lastOfficeLicense,
+            current, true, lastDeviceProtection, signInScenario, lastDiagnosticComplete,
+            appSignInReportedWorking, lastWebView2);
+        return SmartRepairEngine.CanExecuteGuided(expected, freshDecision, current,
+            true, lastDiagnosticComplete, diagnosticStartedUtc, DateTimeOffset.UtcNow);
+    }
+
+    private void ShowGuidedRepairPaused() => ShowStatus(UpdateUiText.T(
+        "Guided repair paused: run a new Check as the affected user, close Office apps, and verify network, time, services, policy and profile.",
+        "Рекомендованный ремонт приостановлен: повторите Check от нужного пользователя, закройте Office и проверьте сеть, время, службы, политики и профиль.",
+        "התיקון המומלץ נעצר: בצע בדיקה חדשה כמשתמש הרלוונטי, סגור Office ובדוק רשת, שעה, שירותים, מדיניות ופרופיל."), UiGlyph.Info);
+
     private async Task RunRepairAsync(bool full, bool reinstall = false, bool guided = false)
     {
         if (busy) return;
         if (reinstall && !full) throw new ArgumentException("Reinstall requires destructive repair confirmation.");
         var everyone = scope.SelectedIndex == 1;
+        var expectedGuidedAction = reinstall ? SmartRepairAction.ConsiderDeepWamRepair : SmartRepairAction.ReRegisterWam;
+        if (guided && (everyone || full != reinstall || !GuidedContextReady() ||
+            !lastDiagnosticComplete || appSignInReportedWorking ||
+            lastSmartDecision is not { SafeToOfferRepair: true } || lastSmartDecision.Action != expectedGuidedAction ||
+            !SmartRepairEngine.GuidedScanFresh(diagnosticStartedUtc, DateTimeOffset.UtcNow)))
+        {
+            ShowGuidedRepairPaused();
+            return;
+        }
         var selectedMode = everyone ? allUsersTaskMethod : ScheduledWorkerMode.Exe;
         var onlySchedule = everyone && allUsersScheduleOnly;
         bool verifyCurrentUserAfterSuccess = false;
@@ -1695,17 +1736,9 @@ internal sealed partial class MainForm : Form
         finally { if (!IsDisposed && !Disposing) SetBusy(false); }
         if (IsDisposed || Disposing) return;
         lastPreflight = beforeRepair;
-        if (guided && (everyone || (full && !reinstall) || !lastDiagnosticComplete ||
-            beforeRepair is not { CurrentUserContext: true, MicrosoftLoginReachable: true,
-                ClockAcceptable: true, OfficeAppsRunning: false } ||
-            beforeRepair.NeedsPolicyReview ||
-            beforeRepair.Services?.CoreReadyForReview != true ||
-            beforeRepair.ProfileHealth?.ReadyForCleanup != true))
+        if (guided && !GuidedRepairReady(expectedGuidedAction, beforeRepair))
         {
-            ShowStatus(UpdateUiText.T(
-                "Guided repair paused: close Office apps and verify the network, time, services, enterprise settings and user checks again.",
-                "Восстановление приостановлено: закройте Office и повторите проверку сети, времени, служб, корпоративных настроек и пользователя.",
-                "התיקון נעצר: סגור Office ובדוק שוב רשת, שעה, שירותים, הגדרות ארגוניות ומשתמש."), UiGlyph.Info);
+            ShowGuidedRepairPaused();
             return;
         }
         if (full && !everyone && beforeRepair?.ProfileHealth?.ReadyForCleanup != true)
@@ -1844,6 +1877,17 @@ internal sealed partial class MainForm : Form
             if (MessageBox.Show(this, prompt + historyWarning, caption, MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
+        }
+
+        // Modal consent can be left open for a long time. Recheck the
+        // context, recommendation lifetime and running apps before creating
+        // the record/dispatching a guided operation. This is not a new full
+        // network scan; the prior preflight remains advisory evidence.
+        if (guided && (!GuidedRepairReady(expectedGuidedAction, beforeRepair) ||
+            RepairPreflightProbe.DetectOfficeApps().Item1))
+        {
+            ShowGuidedRepairPaused();
+            return;
         }
 
         var attemptKind = reinstall ? GuidedRepairKind.Deep :

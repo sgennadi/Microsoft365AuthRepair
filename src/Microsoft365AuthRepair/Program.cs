@@ -133,6 +133,7 @@ internal static class Program
                     ("Task history reconciliation", TaskRunHistory.SelfTest),
                     ("Failed WAM selected retry guards", TaskRetryService.SelfTest),
                     ("Smart repair evidence priority", SmartRepairEngine.SelfTest),
+                    ("Guided WAM repair common preflight and freshness gate", SmartRepairEngine.GuidedGateSelfTest),
                     ("Root Cause Analyzer ranking, app scope and unknown-evidence guards", RootCauseAnalyzer.SelfTest),
                     ("Smart Repair 2.0 scenario routing and guarded escalation", SmartRepairEngine.ScenarioSelfTest),
                     ("Sign-in symptoms input and local-only evidence", SignInSymptomsDialog.SelfTest),

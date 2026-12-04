@@ -427,6 +427,59 @@ internal static class SmartRepairEngine
                 "פתח כלי WebView2 לבדיקה מקומית חדשה ולבדיקת אתחול מבודדת באישור מפורש. אין להתקין מחדש או לאפס WAM על סמך רישום בלבד."),
             false, false);
 
+    // A recommendation is not authorization. Direct/manual repair keeps
+    // its existing independently confirmed path; only guided actions use
+    // this common strict gate and a fresh preflight.
+    internal static bool GuidedScanFresh(DateTimeOffset started, DateTimeOffset now) =>
+        started != default && started <= now && now - started <= TimeSpan.FromMinutes(15);
+
+    internal static bool CanExecuteGuided(SmartRepairAction expected, SmartRepairDecision? decision,
+        RepairPreflight? preflight, bool limitedContext, bool completeScan,
+        DateTimeOffset scanStarted, DateTimeOffset now) =>
+        (expected is SmartRepairAction.ReRegisterWam or SmartRepairAction.ConsiderDeepWamRepair) &&
+        limitedContext && completeScan && GuidedScanFresh(scanStarted, now) &&
+        decision is { SafeToOfferRepair: true, NeedsAdminReview: false } && decision.Action == expected &&
+        preflight is { CurrentUserContext: true, MicrosoftLoginReachable: true,
+            ClockAcceptable: true, OfficeAppsRunning: false } &&
+        !preflight.NeedsPolicyReview &&
+        preflight.Services?.CoreReadyForReview == true &&
+        preflight.ProfileHealth?.ReadyForCleanup == true;
+
+    internal static bool GuidedGateSelfTest()
+    {
+        var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
+        var ready = new RepairPreflight(true, true, true, false, "", false, "OK")
+        {
+            Services = WamServiceSnapshot.Sample(),
+            ProfileHealth = new("CURRENT_USER", "LOCAL", "LOADED", "ACCESSIBLE",
+                "ACCESSIBLE", "MISSING", "MISSING", "MISSING", "MISSING", "MISSING")
+        };
+        var decision = new SmartRepairDecision(SmartRepairAction.ReRegisterWam, "", "", "", true, false);
+        bool Check(RepairPreflight? p, SmartRepairDecision? d, bool own = true, bool complete = true,
+            DateTimeOffset? started = null, SmartRepairAction expected = SmartRepairAction.ReRegisterWam) =>
+            CanExecuteGuided(expected, d, p, own, complete, started ?? now.AddMinutes(-1), now);
+        return Check(ready, decision) &&
+            Check(ready, decision with { Action = SmartRepairAction.ConsiderDeepWamRepair }, expected: SmartRepairAction.ConsiderDeepWamRepair) &&
+            !Check(ready, decision, expected: SmartRepairAction.ConsiderDeepWamRepair) &&
+            !Check(ready, decision with { Action = SmartRepairAction.ReviewTeams }, expected: SmartRepairAction.ReviewTeams) &&
+            !Check(ready, decision with { SafeToOfferRepair = false }) &&
+            !Check(ready, decision with { NeedsAdminReview = true }) &&
+            !Check(ready, null) && !Check(null, decision) &&
+            !Check(ready, decision, own: false) && !Check(ready, decision, complete: false) &&
+            Check(ready, decision, started: now.AddMinutes(-15)) &&
+            !Check(ready, decision, started: now.AddMinutes(-15).AddTicks(-1)) &&
+            !Check(ready, decision, started: now.AddTicks(1)) &&
+            !Check(ready, decision, started: default(DateTimeOffset)) &&
+            !Check(ready with { CurrentUserContext = false }, decision) &&
+            !Check(ready with { MicrosoftLoginReachable = false }, decision) &&
+            !Check(ready with { MicrosoftLoginReachable = null }, decision) &&
+            !Check(ready with { ClockAcceptable = false }, decision) &&
+            !Check(ready with { OfficeAppsRunning = true }, decision) &&
+            !Check(ready with { AppxDeploymentRestricted = true }, decision) &&
+            !Check(ready with { Services = null }, decision) &&
+            !Check(ready with { ProfileHealth = UserProfileHealthSnapshot.Unknown }, decision);
+    }
+
     internal static bool ScenarioSelfTest()
     {
         const string raw = "BrokerPlugin: PRESENT\nAzureAdJoined: YES\nDomainJoined: YES\n" +
