@@ -1,0 +1,33 @@
+name: Updater actual read-only GitHub release discovery
+on:
+  push:
+    branches: [lab/outlook-vm-recovery]
+    paths:
+      - '.github/workflows/updater-release-discovery-lab.yml'
+      - 'tests/UpdaterReleaseDiscoveryLab/**'
+permissions:
+  contents: read
+jobs:
+  discovery:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: sgennadi/TermsrvPatcherUnified
+          ref: 65cceb96cba8524ede659961df2e3814c9c5355c
+          path: upstream/TermsrvPatcherUnified
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify current public Stable and Preview metadata and RC no downgrade
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet run --project tests/UpdaterReleaseDiscoveryLab/UpdaterReleaseDiscoveryLab.csproj -c Release
+          if ($LASTEXITCODE -ne 0) {throw 'Live release discovery not verified; inspect transport or metadata changes.'}
+          Write-Host 'Read-only module check; no installation, no published RC, no independent publisher signature.'
