@@ -229,6 +229,23 @@ internal static class WebView2InstallerTrust
     private const string Bootstrapper = "MicrosoftEdgeWebview2Setup.exe";
     private const string Prefix = "MicrosoftEdgeWebView2RuntimeInstaller";
 
+    // Verified fixed Microsoft distribution URL (linkid=2124701), actual
+    // vendor installation on hosted Windows x64, 2026-12-04:
+    // https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47294889013
+    // This narrowly identifies the observed x64 fixture, not Edge Update
+    // executables in general. A rotated package must be re-validated.
+    internal const string ObservedX64Digest =
+        "E5B687C6AC28691E4D367F2F697E702F387CAC7D41C3EACB28A81AF1661AD81B";
+
+    internal static bool IsObservedMetadata(string? selected, string? original, string? product) =>
+        string.Equals(selected, Prefix + "X64.exe", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(original, "MicrosoftEdgeUpdateSetup.exe", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(product, "Microsoft Edge Update", StringComparison.Ordinal);
+
+    internal static bool ObservedPackageMatches(string? selected, string? original, string? product, string? digest) =>
+        IsObservedMetadata(selected, original, product) &&
+        string.Equals(digest, ObservedX64Digest, StringComparison.OrdinalIgnoreCase);
+
     internal static bool KnownName(string? name) =>
         string.Equals(name, Bootstrapper, StringComparison.OrdinalIgnoreCase) ||
         new[] { "X86", "X64", "ARM64" }.Any(arch =>
@@ -258,7 +275,13 @@ internal static class WebView2InstallerTrust
         ProductMatches(Bootstrapper, Bootstrapper, "Microsoft Edge WebView2 Runtime") &&
         !ProductMatches(Bootstrapper, "OneDriveSetup.exe", "Microsoft Edge WebView2 Runtime") &&
         !ProductMatches(Prefix + "X64.exe", Prefix + "ARM64.exe", "Microsoft Edge WebView2 Runtime") &&
-        !ProductMatches(Bootstrapper, Bootstrapper, "Microsoft Edge");
+        !ProductMatches(Bootstrapper, Bootstrapper, "Microsoft Edge") &&
+        !ProductMatches(Prefix + "X64.exe", "MicrosoftEdgeUpdateSetup.exe", "Microsoft Edge Update") &&
+        ObservedPackageMatches(Prefix + "X64.exe", "MicrosoftEdgeUpdateSetup.exe", "Microsoft Edge Update", ObservedX64Digest) &&
+        !ObservedPackageMatches(Prefix + "X64.exe", "MicrosoftEdgeUpdateSetup.exe", "Microsoft Edge Update", new string('0', 64)) &&
+        !ObservedPackageMatches(Prefix + "ARM64.exe", "MicrosoftEdgeUpdateSetup.exe", "Microsoft Edge Update", ObservedX64Digest) &&
+        !ObservedPackageMatches(Bootstrapper, "MicrosoftEdgeUpdateSetup.exe", "Microsoft Edge Update", ObservedX64Digest) &&
+        !ObservedPackageMatches(Prefix + "X64.exe", "MicrosoftEdgeUpdateSetup.exe", "Other product", ObservedX64Digest);
 }
 
 internal sealed class WebView2ToolsForm : Form

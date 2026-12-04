@@ -252,6 +252,33 @@ jobs:
             if ($probe.ExitCode -ne 0) { throw "WebView2 loader check failed or blocked: $($probe.ExitCode)" }
             Write-Host 'Packaged x64 SDK loader invoked: PASS (Runtime installed or reported absent; no controller or sign-in test).'
           } finally { $probe.Dispose() }
+      - name: Verify the real VM-tested Microsoft WebView2 x64 installer identity
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $dir = Join-Path $env:RUNNER_TEMP ("webview2-trust-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          try {
+            $file = Join-Path $dir 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
+            & curl.exe --fail --silent --show-error --location --max-redirs 5 --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 180 --max-filesize 536870912 --output $file 'https://go.microsoft.com/fwlink/?linkid=2124701'
+            if ($LASTEXITCODE -ne 0) { throw 'WebView2 fixture download failed.' }
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+            Write-Host "Official fixture SHA256: $hash"
+            if ($hash -cne 'E5B687C6AC28691E4D367F2F697E702F387CAC7D41C3EACB28A81AF1661AD81B') {
+              throw 'Official package rotated: review and repeat vendor VM test before allowing a new identity.'
+            }
+            $probe = Start-Process -FilePath $exe -ArgumentList ('--webview2-installer-positive-self-test "' + $file + '"') -PassThru
+            try {
+              if (-not $probe.WaitForExit(120000)) {
+                $probe.Kill()
+                throw 'WebView2 trust test timed out.'
+              }
+              if ($probe.ExitCode -ne 0) { throw "Native WebView2 trust / tamper test failed: $($probe.ExitCode)" }
+              Write-Host 'VM-tested genuine x64 installer accepted and tampered copy rejected by app verifier. No installer executed in this job.'
+            } finally { $probe.Dispose() }
+          } finally { Remove-Item -LiteralPath $dir -Recurse -Force }
       - name: Verify native installer rejection without executing fixtures
         shell: pwsh
         run: |

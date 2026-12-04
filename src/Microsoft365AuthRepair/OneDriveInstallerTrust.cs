@@ -206,9 +206,22 @@ internal static class OneDriveInstallerTrust
                                   SubjectAttribute(prefix.Certificate, "2.5.4.10")))
                 return Result.PublisherUnverified;
             var version = FileVersionInfo.GetVersionInfo(path);
-            bool productMatches = webView
-                ? WebView2InstallerTrust.ProductMatches(Path.GetFileName(path), version.OriginalFilename, version.ProductName)
-                : ProductMatches(version.OriginalFilename, version.ProductName);
+            bool productMatches;
+            if (webView)
+            {
+                string name = Path.GetFileName(path);
+                productMatches = WebView2InstallerTrust.ProductMatches(name, version.OriginalFilename, version.ProductName);
+                if (!productMatches && WebView2InstallerTrust.IsObservedMetadata(name, version.OriginalFilename, version.ProductName))
+                {
+                    // Hash the same locked file handle that passed native
+                    // Microsoft signer and Authenticode validation above.
+                    file.Position = 0;
+                    string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file));
+                    productMatches = WebView2InstallerTrust.ObservedPackageMatches(
+                        name, version.OriginalFilename, version.ProductName, digest);
+                }
+            }
+            else productMatches = ProductMatches(version.OriginalFilename, version.ProductName);
             return productMatches ? Result.Verified : Result.ProductUnverified;
         }
         finally
@@ -293,13 +306,13 @@ internal static class OneDriveInstallerTrust
     // Integration test only. Read the official fixture under a read lease,
     // make a private copy, verify it, then alter a byte covered by Authenticode.
     // Never execute either file or modify the caller's original.
-    internal static int NativePositiveSelfTest(string path)
+    internal static int NativePositiveSelfTest(string path, bool webView = false)
     {
         string root = Path.Combine(Path.GetTempPath(), "m365-installer-positive-" + Guid.NewGuid().ToString("N"));
-        string copy = Path.Combine(root, "OneDriveSetup.exe");
+        string copy = Path.Combine(root, webView ? "MicrosoftEdgeWebView2RuntimeInstallerX64.exe" : "OneDriveSetup.exe");
         try
         {
-            if (!LocalFile(path)) return (int)Result.InvalidFile;
+            if (!LocalInstallerFile(path, webView)) return (int)Result.InvalidFile;
             Directory.CreateDirectory(root);
             using (var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
@@ -307,7 +320,7 @@ internal static class OneDriveInstallerTrust
                 using var destination = new FileStream(copy, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 source.CopyTo(destination);
             }
-            var genuine = VerifyLocalFile(copy);
+            var genuine = VerifyLocalFile(copy, webView);
             if (genuine != Result.Verified) return (int)genuine;
 
             // The DOS header byte is inside the Authenticode digest (unlike
@@ -320,7 +333,7 @@ internal static class OneDriveInstallerTrust
                 stream.Position = 2;
                 stream.WriteByte((byte)(value ^ 1));
             }
-            return VerifyLocalFile(copy) == Result.TrustFailed ? 0 : 16;
+            return VerifyLocalFile(copy, webView) == Result.TrustFailed ? 0 : 16;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return (int)Result.Unverified; }
         finally

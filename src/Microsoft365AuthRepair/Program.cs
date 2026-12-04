@@ -42,6 +42,8 @@ internal static class Program
                 return OneDriveInstallerTrust.NativeRejectionSelfTest() ? 0 : 1;
             if (args.Length == 2 && args[0] == "--onedrive-installer-positive-self-test")
                 return OneDriveInstallerTrust.NativePositiveSelfTest(args[1]);
+            if (args.Length == 2 && args[0] == "--webview2-installer-positive-self-test")
+                return OneDriveInstallerTrust.NativePositiveSelfTest(args[1], webView: true);
             if (args.Length == 2 && args[0] == "--read-only-appx")
                 return NativeAppxProbe.RunWorker(args[1]);
             if (args.Length == 1 && args[0] == "--read-only-profile-health")
