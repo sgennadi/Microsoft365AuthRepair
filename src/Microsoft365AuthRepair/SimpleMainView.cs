@@ -92,6 +92,8 @@ internal sealed partial class MainForm
         // Only two main action buttons. Additional functions stay behind
         // Advanced; Update is a compact link independent of repair status.
         simpleCheck.MinimumSize = simpleRepair.MinimumSize = new Size(125, 42);
+        // Symmetric margins work with mirrored WinForms flow layouts too.
+        simpleCheck.Margin = simpleRepair.Margin = new Padding(5, 5, 5, 5);
         actions.Controls.Add(simpleCheck);
         actions.Controls.Add(simpleRepair);
         root.Controls.Add(actions, 0, 4);
@@ -390,6 +392,21 @@ internal sealed partial class MainForm
 
     // Only the explicit CI visual fixture uses this entry point. No repair
     // or scope wizard is invoked; it uses the normal mode-switch layout.
+    internal bool VisualSimpleGeometryValid()
+    {
+        if (!visualFixture || advancedMode ||
+            simpleCheck.Parent is not FlowLayoutPanel actions ||
+            simpleRepair.Parent != actions || !simpleCheck.Visible || !simpleRepair.Visible)
+            return false;
+        var check = simpleCheck.Bounds;
+        var repair = simpleRepair.Bounds;
+        int gap = (int)Math.Ceiling(4d * DeviceDpi / 96d);
+        return actions.ClientRectangle.Contains(check) && actions.ClientRectangle.Contains(repair) &&
+            check.Width >= simpleCheck.MinimumSize.Width && repair.Width >= simpleRepair.MinimumSize.Width &&
+            (check.Right + gap <= repair.Left || repair.Right + gap <= check.Left ||
+             check.Bottom + gap <= repair.Top || repair.Bottom + gap <= check.Top);
+    }
+
     internal bool SelectVisualFixtureMode(bool advanced)
     {
         if (!visualFixture) return false;

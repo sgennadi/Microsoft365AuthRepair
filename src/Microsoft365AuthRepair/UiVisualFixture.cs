@@ -49,7 +49,8 @@ internal static class UiVisualFixture
             using (var main = new MainForm(visualFixture: true) { ShowInTaskbar = false })
             {
                 main.Show();
-                if (!Capture(main, "simple") || !main.SelectVisualFixtureMode(true) ||
+                if (!Capture(main, "simple") || !main.VisualSimpleGeometryValid() ||
+                    !main.SelectVisualFixtureMode(true) ||
                     !Capture(main, "advanced")) return 4;
                 main.WindowState = FormWindowState.Maximized;
                 if (!Capture(main, "advanced-maximized")) return 4;
@@ -58,9 +59,9 @@ internal static class UiVisualFixture
             using (var update = new UpdateCenter(visualFixture: true) { ShowInTaskbar = false })
             {
                 update.Show();
-                if (!Capture(update, "updates")) return 4;
+                if (!Capture(update, "updates") || !update.ChangeListStartsUnselected) return 4;
                 update.WindowState = FormWindowState.Maximized;
-                if (!Capture(update, "updates-maximized")) return 4;
+                if (!Capture(update, "updates-maximized") || !update.ChangeListStartsUnselected) return 4;
                 update.Close();
             }
             File.WriteAllLines(Path.Combine(root, "geometry.txt"), report);

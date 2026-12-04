@@ -70,8 +70,10 @@ internal sealed class ModernButton : Button
         int imageWidth = Image?.Width ?? 0;
         int imageHeight = Image?.Height ?? 0;
         return new Size(
-            Math.Max((int)Math.Round(110 * dpi), t.Width + horizontal + (imageWidth > 0 ? imageWidth + gap : 0)),
-            Math.Max((int)Math.Round(42 * dpi), Math.Max(t.Height, imageHeight) + vertical));
+            Math.Max(MinimumSize.Width, Math.Max((int)Math.Round(110 * dpi),
+                t.Width + horizontal + (imageWidth > 0 ? imageWidth + gap : 0))),
+            Math.Max(MinimumSize.Height, Math.Max((int)Math.Round(42 * dpi),
+                Math.Max(t.Height, imageHeight) + vertical)));
     }
 
     private static Color Mix(Color a, Color b, float f)

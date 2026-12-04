@@ -228,6 +228,7 @@ internal sealed class UpdateCenter : Form
     private readonly Button folder = UiTheme.CreateActionButton("Open folder");
     private readonly Button cancel = UiTheme.CreateActionButton("Cancel");
     internal bool IncludesPreviews => channel.SelectedIndex == 1;
+    internal bool ChangeListStartsUnselected => changes.SelectionLength == 0;
     internal bool ChangeListHasSeparateLines => changes.Text.Contains(Environment.NewLine, StringComparison.Ordinal);
     private UpdateRelease? release;
     private StagedPackage? staged;
@@ -348,7 +349,18 @@ internal sealed class UpdateCenter : Form
         viewport.SizeChanged += (_, _) => Fit();
         root.Layout += (_, _) => Fit();
         DpiChanged += (_, _) => Fit();
-        Shown += (_, _) => Fit();
+        Shown += (_, _) =>
+        {
+            Fit();
+            if (channel.Enabled) ActiveControl = channel;
+            // WinForms selects a multiline edit's contents on initial focus.
+            // Keep the notes readable; manual keyboard selection still works.
+            BeginInvoke((MethodInvoker)(() =>
+            {
+                if (!IsDisposed && !Disposing)
+                    changes.Select(0, 0);
+            }));
+        };
         Fit();
         UiIcons.SetWindowIcon(this);
         UiIcons.Assign(download, UiGlyph.Updates, primary: true);
