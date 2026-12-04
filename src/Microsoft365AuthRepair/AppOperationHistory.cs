@@ -4,14 +4,47 @@ using Microsoft.Win32;
 
 namespace Microsoft365AuthRepair;
 
-internal enum AppOperationKind { TeamsSettings, OutlookSettings, OutlookClassic, OutlookNew, OutlookStopMigration, OutlookResetNew }
-internal enum AppOperationOutcome { Started, SettingsRequested, LocalCommandVerified, NotVerified }
+// Append new values; existing numeric JSON values must remain unchanged.
+internal enum AppOperationKind { TeamsSettings, OutlookSettings, OutlookClassic, OutlookNew, OutlookStopMigration, OutlookResetNew, WebView2Initialize, WebView2Setup, WebView2ReviewPending }
+internal enum AppOperationOutcome { Started, SettingsRequested, LocalCommandVerified, NotVerified, RuntimeAttemptReturned }
+
+internal sealed record WebView2HistoryEvidence(string Machine, string User, string Review, string Pending)
+{
+    private static string Registration(WebView2Registration? value) =>
+        value?.State is "PRESENT" or "NOT_REGISTERED" ? value.State : "UNKNOWN";
+
+    internal static WebView2HistoryEvidence Capture(WebView2RuntimeSnapshot? value, string pending) =>
+        new(Registration(value?.Machine), Registration(value?.User),
+            WebView2RuntimeProbe.ReviewReason(value).ToString(),
+            pending is "CLEAR" or "PENDING" ? pending : "UNKNOWN");
+
+    internal bool Valid() =>
+        (Machine is "PRESENT" or "NOT_REGISTERED" or "UNKNOWN") &&
+        (User is "PRESENT" or "NOT_REGISTERED" or "UNKNOWN") &&
+        (Pending is "CLEAR" or "PENDING" or "UNKNOWN") &&
+        (Machine == "UNKNOWN" || User == "UNKNOWN"
+            ? Review == "Unverified"
+            : Machine == "NOT_REGISTERED" && User == "NOT_REGISTERED"
+                ? Review == "RegistrationNotDetected"
+                : Review is "Unverified" or "NoSpecificFinding" or "StandardFileNeedsReview");
+
+    internal string Format() =>
+        $"Machine registration: {Machine}; user registration: {User}; local finding: {Review}; setup state: {Pending}";
+}
+
 
 // Only fixed categorical evidence. No raw probe strings, paths, SIDs,
 // account names, logs, credentials, or tenant data are persisted.
 internal sealed record AppOperationEvidence(string Package, string PackageStatus,
     string WebView2, string Classic, string Redirection, string Migration)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WebView2HistoryEvidence? Runtime { get; init; }
+
+    internal static AppOperationEvidence FromWebView2(WebView2RuntimeSnapshot? value, string pending) =>
+        new("UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN")
+        { Runtime = WebView2HistoryEvidence.Capture(value, pending) };
+
     private static string Known(string? value, params string[] values) =>
         value is not null && values.Contains(value, StringComparer.Ordinal) ? value : "UNKNOWN";
 
@@ -38,7 +71,11 @@ internal sealed record AppOperationEvidence(string Package, string PackageStatus
             Known(value.Redirection, "0", "1", "NOT_SET", "OTHER"),
             Known(value.Migration, "0", "1", "NOT_SET", "OTHER"));
 
-    internal bool Valid(bool teams) =>
+    internal bool Valid(bool teams, bool runtime = false) =>
+        (runtime
+            ? Runtime is { } evidence && evidence.Valid() && Package == "UNKNOWN" && PackageStatus == "UNKNOWN" &&
+                WebView2 == "UNKNOWN" && Classic == "UNKNOWN" && Redirection == "UNKNOWN" && Migration == "UNKNOWN"
+            : Runtime is null) &&
         Package is "UNKNOWN" or "PRESENT" or "NOT_REGISTERED" &&
         PackageStatus is "UNKNOWN" or "OK" or "ATTENTION" &&
         (Package == "PRESENT" || PackageStatus == "UNKNOWN") &&
@@ -48,7 +85,7 @@ internal sealed record AppOperationEvidence(string Package, string PackageStatus
         Migration is "UNKNOWN" or "0" or "1" or "NOT_SET" or "OTHER" &&
         (!teams || (Classic == "UNKNOWN" && Redirection == "UNKNOWN" && Migration == "UNKNOWN"));
 
-    internal string Format() =>
+    internal string Format() => Runtime is { } runtime ? runtime.Format() :
         $"Package: {Package}; package status: {PackageStatus}; WebView2: {WebView2}" +
         Environment.NewLine + $"Classic Outlook: {Classic}; UseNewOutlook: {Redirection}; migration: {Migration}";
 }
@@ -63,6 +100,27 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
     public DateTimeOffset? ReportedUtc { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? FirstFailureReportedUtc { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RuntimeResult { get; init; }
+
+    internal bool IsRuntime => Kind is AppOperationKind.WebView2Initialize or AppOperationKind.WebView2Setup or AppOperationKind.WebView2ReviewPending;
+
+    // Persist only known categories, never arbitrary exceptions or output.
+    internal static bool KnownRuntimeResult(AppOperationKind kind, string? value) => kind switch
+    {
+        AppOperationKind.WebView2Initialize =>
+            Enum.TryParse<WebView2InitializationProbe.Result>(value, false, out var result) &&
+            Enum.IsDefined(result) && result.ToString() == value,
+        AppOperationKind.WebView2Setup => value is
+            "SETUP_STATE_UNVERIFIED" or "PREVIOUS_SETUP_PENDING" or "INSTALLER_REJECTED" or
+            "PREREQUISITES_BLOCKED" or "STAGING_UNAVAILABLE" or "INSTALLER_TRUST_UNVERIFIED" or
+            "PREREQUISITES_CHANGED" or "PREREQUISITES_CHANGED_REVIEW_PENDING" or
+            "SETUP_LAUNCH_UNVERIFIED" or "SETUP_PENDING_TIMEOUT" or
+            "SETUP_EXITED_ZERO_REVIEW_REQUIRED" or "SETUP_EXITED_NONZERO_REVIEW_REQUIRED",
+        AppOperationKind.WebView2ReviewPending => value is "ACKNOWLEDGED" or "NOT_CLEARED",
+        _ => false
+    };
 
     internal SignInApplication SignInTarget => Kind switch
     {
@@ -108,6 +166,9 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
         AppOperationKind.OutlookClassic => "Outlook / Switch to Classic",
         AppOperationKind.OutlookNew => "Outlook / Switch to New",
         AppOperationKind.OutlookStopMigration => "Outlook / Stop local migration",
+        AppOperationKind.WebView2Initialize => "WebView2 / Isolated initialization",
+        AppOperationKind.WebView2Setup => "WebView2 / Missing Runtime setup",
+        AppOperationKind.WebView2ReviewPending => "WebView2 / Pending setup review",
         _ => "Outlook / New Outlook reset"
     };
 
@@ -117,6 +178,9 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
     internal AppOperationEntry Finish(AppOperationOutcome outcome, DateTimeOffset now) =>
         this with { Outcome = outcome, FinishedUtc = now < StartedUtc ? StartedUtc : now };
 
+    internal AppOperationEntry FinishRuntime(string result, DateTimeOffset now) =>
+        Finish(AppOperationOutcome.RuntimeAttemptReturned, now) with { RuntimeResult = result };
+
     internal AppOperationEntry Observe(AppOperationEvidence evidence, DateTimeOffset now) =>
         FinishedUtc is { } finished && now >= finished && After is null
             ? this with { ObservedUtc = now, After = evidence } : this;
@@ -124,14 +188,18 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
     internal bool Valid() =>
         Guid.TryParseExact(RunId, "N", out var id) && id != Guid.Empty && id.ToString("N") == RunId &&
         Enum.IsDefined(Kind) && Enum.IsDefined(Outcome) && StartedUtc != default &&
-        Before is not null && Before.Valid(IsTeams) && ValidSignIn() &&
+        Before is not null && Before.Valid(IsTeams, IsRuntime) && ValidSignIn() &&
+        (Outcome == AppOperationOutcome.RuntimeAttemptReturned
+            ? IsRuntime && KnownRuntimeResult(Kind, RuntimeResult)
+            : RuntimeResult is null) &&
+        (!IsRuntime || Outcome is AppOperationOutcome.Started or AppOperationOutcome.NotVerified or AppOperationOutcome.RuntimeAttemptReturned) &&
         (Outcome != AppOperationOutcome.SettingsRequested || IsSettings) &&
-        (Outcome != AppOperationOutcome.LocalCommandVerified || !IsSettings) &&
+        (Outcome != AppOperationOutcome.LocalCommandVerified || !IsSettings && !IsRuntime) &&
         (Outcome == AppOperationOutcome.Started
             ? FinishedUtc is null && ObservedUtc is null && After is null
             : FinishedUtc is { } finished && finished >= StartedUtc &&
               (After is null ? ObservedUtc is null :
-                ObservedUtc is { } observed && observed >= finished && After.Valid(IsTeams)));
+                ObservedUtc is { } observed && observed >= finished && After.Valid(IsTeams, IsRuntime)));
 
     internal string Format() =>
         Label + Environment.NewLine +
@@ -139,6 +207,7 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
         "Started UTC: " + StartedUtc.ToUniversalTime().ToString("u") + Environment.NewLine +
         "Finished UTC: " + (FinishedUtc?.ToUniversalTime().ToString("u") ?? "NOT VERIFIED") + Environment.NewLine +
         "Local outcome: " + Outcome + Environment.NewLine +
+        (IsRuntime ? "Runtime operation result: " + (RuntimeResult ?? "NOT VERIFIED") + Environment.NewLine : "") +
         "Before: " + Before.Format() + Environment.NewLine +
         "After: " + (After is null ? "NOT CHECKED" : After.Format()) + Environment.NewLine +
         "Observed UTC: " + (ObservedUtc?.ToUniversalTime().ToString("u") ?? "NOT CHECKED") + Environment.NewLine +
@@ -149,7 +218,9 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
                 ? Environment.NewLine + "First failure reported UTC: " + failure.ToUniversalTime().ToString("u") +
                   (AppSignIn == SignInTrial.Works ? " | Later sign-in reported working; exact recovery time unknown." : "")
                 : "")) + Environment.NewLine +
-        "SettingsRequested means only that Windows Settings was requested, not that Repair or Reset was performed. Local evidence is not proof of recovery or causation.";
+        (IsRuntime
+            ? "RuntimeAttemptReturned records a categorical result only. Installer exit, registration, controller initialization or pending acknowledgement do not prove actual app sign-in, recovery or causation."
+            : "SettingsRequested means only that Windows Settings was requested, not that Repair or Reset was performed. Local evidence is not proof of recovery or causation.");
 }
 
 internal sealed record AppOperationHistoryRead(AppOperationEntry[] Entries, string State, int Skipped);
@@ -297,6 +368,14 @@ internal static class AppOperationHistory
         return TrySave(sid, entry, previous) ? entry : null;
     }
 
+    internal static AppOperationEntry? TryFinishRuntime(string sid, AppOperationEntry? previous, string result)
+    {
+        if (previous is null || previous.Outcome != AppOperationOutcome.Started ||
+            !AppOperationEntry.KnownRuntimeResult(previous.Kind, result)) return null;
+        var entry = previous.FinishRuntime(result, DateTimeOffset.UtcNow);
+        return TrySave(sid, entry, previous) ? entry : null;
+    }
+
     internal static AppOperationEntry? TryObserve(string sid, AppOperationEntry? previous, AppOperationEvidence evidence)
     {
         if (previous is null || previous.FinishedUtc is null) return null;
@@ -326,7 +405,33 @@ internal static class AppOperationHistory
         var migration = AppOperationEntry.Start(OutlookKind(OutlookAction.StopLocalMigration), evidence, now)
             .Finish(AppOperationOutcome.LocalCommandVerified, now.AddSeconds(1));
         string encoded = Encode(after);
-        return failed is not null && recovered is not null && recovered.Valid() &&
+        var runtimeEvidence = AppOperationEvidence.FromWebView2(null, "PENDING");
+        var runtimeStart = AppOperationEntry.Start(AppOperationKind.WebView2Setup, runtimeEvidence, now);
+        var runtimeDone = runtimeStart.FinishRuntime("SETUP_EXITED_ZERO_REVIEW_REQUIRED", now.AddSeconds(1));
+        var runtimeAfter = runtimeDone.Observe(AppOperationEvidence.FromWebView2(null, "PENDING"), now.AddSeconds(2));
+        var init = AppOperationEntry.Start(AppOperationKind.WebView2Initialize, runtimeEvidence, now)
+            .FinishRuntime("InitializedCleanupPending", now.AddSeconds(1));
+        var review = AppOperationEntry.Start(AppOperationKind.WebView2ReviewPending, runtimeEvidence, now)
+            .FinishRuntime("ACKNOWLEDGED", now.AddSeconds(1));
+        return runtimeStart.Valid() && runtimeAfter.Valid() && init.Valid() && review.Valid() &&
+            Decode(runtimeAfter.RunId, Encode(runtimeAfter)) == runtimeAfter &&
+            !runtimeAfter.CanReportSignIn && !init.CanReportSignIn && !review.CanReportSignIn &&
+            runtimeAfter.Format().Contains("SETUP_EXITED_ZERO_REVIEW_REQUIRED", StringComparison.Ordinal) &&
+            runtimeAfter.Format().Contains("do not prove actual app sign-in", StringComparison.Ordinal) &&
+            !(runtimeDone with { RuntimeResult = "private@example.test" }).Valid() &&
+            !(runtimeDone with { RuntimeResult = "Initialized" }).Valid() &&
+            !(init with { RuntimeResult = "0" }).Valid() &&
+            !(runtimeDone with { RuntimeResult = null }).Valid() &&
+            !(runtimeDone with { Before = evidence }).Valid() &&
+            !(runtimeAfter with { After = evidence }).Valid() &&
+            !(after with { Before = runtimeEvidence }).Valid() &&
+            !(after with { RuntimeResult = "ACKNOWLEDGED" }).Valid() &&
+            !runtimeStart.Finish(AppOperationOutcome.LocalCommandVerified, now).Valid() &&
+            runtimeStart.Finish(AppOperationOutcome.NotVerified, now).Valid() &&
+            !(runtimeEvidence with { Runtime = new("UNKNOWN", "UNKNOWN", "RegistrationNotDetected", "PENDING") }).Valid(false, true) &&
+            !encoded.Contains("\"RuntimeResult\"", StringComparison.Ordinal) &&
+            !encoded.Contains("\"Runtime\"", StringComparison.Ordinal) &&
+            failed is not null && recovered is not null && recovered.Valid() &&
             Decode(recovered.RunId, Encode(recovered)) == recovered &&
             recovered.FirstFailureReportedUtc == now.AddHours(1) &&
             recovered.ReportedUtc == now.AddHours(3) &&

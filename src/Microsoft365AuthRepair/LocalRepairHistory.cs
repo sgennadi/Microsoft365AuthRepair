@@ -255,8 +255,9 @@ internal sealed class LocalRepairHistoryForm : Form
                 " sign-in: " + value.AppSignIn, value.Format());
 
         internal static ListEntry FromAppOperation(AppOperationEntry value) =>
-            new(value.StartedUtc, value.Label + " | " + value.Outcome + " | Sign-in: " +
-                value.AppSignIn, value.Format(), value);
+            new(value.StartedUtc, value.Label + " | " + value.Outcome +
+                (value.IsRuntime ? " | " + (value.RuntimeResult ?? "NOT VERIFIED") : " | Sign-in: " + value.AppSignIn),
+                value.Format(), value);
 
         internal static ListEntry FromOneDrive(OneDriveRecoveryEntry value)
         {
@@ -410,7 +411,7 @@ internal sealed class LocalRepairHistoryForm : Form
         if (result.State != "LIMITED_USER_REQUIRED" && oneDrive is not null)
             status.Text += " | OneDrive: " + oneDrive.State;
         if (result.State != "LIMITED_USER_REQUIRED" && apps is not null)
-            status.Text += " | Outlook/Teams: " + apps.State + " (" + apps.Entries.Length + "; skipped " + apps.Skipped + ")";
+            status.Text += " | Outlook/Teams/WebView2: " + apps.State + " (" + apps.Entries.Length + "; skipped " + apps.Skipped + ")";
     }
 
     private async Task ReloadAsync()
@@ -462,8 +463,16 @@ internal sealed class LocalRepairHistoryForm : Form
         bool appCombined = form.entries.Items.Count == 3 && form.reportSignIn.Enabled &&
             form.output.Text.Contains("SettingsRequested", StringComparison.Ordinal) &&
             form.output.Text.Contains("Actual app sign-in: NOT VERIFIED", StringComparison.Ordinal);
-        form.ShowRows(new([], "LIMITED_USER_REQUIRED", 0), new("PRESENT", oneDrive), apps);
-        return selected && combined && appCombined && form.entries.Items.Count == 0 && !form.copy.Enabled &&
+        var runtime = AppOperationEntry.Start(AppOperationKind.WebView2Setup,
+            AppOperationEvidence.FromWebView2(null, "PENDING"), now.AddHours(3))
+            .FinishRuntime("SETUP_EXITED_ZERO_REVIEW_REQUIRED", now.AddHours(3).AddSeconds(1));
+        var merged = apps with { Entries = [teams, runtime] };
+        form.ShowRows(new([RepairComparison.Sample()], "OK", 0), new("PRESENT", oneDrive), merged);
+        bool runtimeCombined = form.entries.Items.Count == 4 && !form.reportSignIn.Enabled &&
+            form.output.Text.Contains("SETUP_EXITED_ZERO_REVIEW_REQUIRED", StringComparison.Ordinal) &&
+            form.output.Text.Contains("do not prove actual app sign-in", StringComparison.Ordinal);
+        form.ShowRows(new([], "LIMITED_USER_REQUIRED", 0), new("PRESENT", oneDrive), merged);
+        return selected && combined && appCombined && runtimeCombined && form.entries.Items.Count == 0 && !form.copy.Enabled &&
             !form.reportSignIn.Enabled && form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 4);
     }
 }

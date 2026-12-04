@@ -464,6 +464,35 @@ internal sealed class WebView2ToolsForm : Form
         finally { working = false; UpdateButtons(); }
     }
 
+    private Task<AppOperationEntry?> StartRuntimeHistoryAsync(AppOperationKind kind,
+        WebView2RuntimeSnapshot? before, string pending) =>
+        Task.Run(() => AppOperationHistory.TryStart(target.Sid, kind, AppOperationEvidence.FromWebView2(before, pending)));
+
+    private Task<AppOperationEntry?> FinishRuntimeHistoryAsync(AppOperationEntry? entry, string result) =>
+        Task.Run(() => AppOperationHistory.TryFinishRuntime(target.Sid, entry, result));
+
+    private async Task RecordRuntimeFollowUpAsync(AppOperationEntry? entry)
+    {
+        try
+        {
+            if (entry?.Outcome == AppOperationOutcome.Started)
+                entry = await Task.Run(() => AppOperationHistory.TryFinish(target.Sid, entry, AppOperationOutcome.NotVerified));
+            if (entry is not null && lastRuntime is { } snapshot)
+            {
+                string pending = setupState;
+                entry = await Task.Run(() => AppOperationHistory.TryObserve(target.Sid, entry,
+                    AppOperationEvidence.FromWebView2(snapshot, pending)));
+            }
+            output.AppendText(Environment.NewLine + (entry is not null
+                ? T("Local repair history: saved.", "Локальная история: сохранена.", "היסטוריית תיקון מקומית: נשמרה.")
+                : T("Local repair history: not fully saved.", "Локальная история: сохранена не полностью.", "היסטוריית תיקון מקומית: לא נשמרה במלואה.")));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            output.AppendText(Environment.NewLine + T("Local repair history unavailable.", "Локальная история недоступна.", "היסטוריית התיקון אינה זמינה."));
+        }
+    }
+
     private async Task InitializeAsync()
     {
         if (!Ready()) return;
@@ -472,6 +501,9 @@ internal sealed class WebView2ToolsForm : Form
             "Запустить пустой изолированный контроллер WebView2 с новым временным профилем? Вход и внешние страницы не запрашиваются; сам Runtime может выполнять обычные фоновые сетевые обращения. Существующие профили не используются. При неподтверждённом завершении временная папка сохраняется.",
             "להפעיל בקר WebView2 מבודד וריק עם תיקיית נתונים זמנית חדשה? לא תתבצע כניסה או טעינת דף חיצוני; סביבת הריצה עשויה לבצע פעילות רשת רגילה ברקע. פרופילים קיימים לא ישמשו. אם הסגירה לא אומתה התיקייה הזמנית תישמר."),
             Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        var before = lastRuntime;
+        string beforePending = setupState;
+        AppOperationEntry? history = null;
         working = true;
         UpdateButtons();
         status.Text = T("Testing Runtime initialization...", "Проверка запуска Runtime...", "בודק אתחול סביבת הריצה...");
@@ -481,7 +513,9 @@ internal sealed class WebView2ToolsForm : Form
         output.Clear();
         try
         {
+            history = await StartRuntimeHistoryAsync(AppOperationKind.WebView2Initialize, before, beforePending);
             var result = await WebView2InitializationProbe.CaptureAsync(target);
+            history = await FinishRuntimeHistoryAsync(history, result.ToString());
             // Keep worker evidence even if the follow-up registry scan fails.
             output.Text = WebView2InitializationProbe.Format(result);
             if (result == WebView2InitializationProbe.Result.RuntimeNotFound)
@@ -504,7 +538,11 @@ internal sealed class WebView2ToolsForm : Form
             output.AppendText(Environment.NewLine + "Follow-up local evidence unavailable. Installation not eligible.");
             status.Text = T("Initialization or follow-up check incomplete.", "Проверка запуска или повторная диагностика не завершена.", "בדיקת האתחול או הבדיקה החוזרת לא הושלמה.");
         }
-        finally { working = false; UpdateButtons(); }
+        finally
+        {
+            await RecordRuntimeFollowUpAsync(history);
+            working = false; UpdateButtons();
+        }
     }
 
     private async Task InstallAsync()
@@ -531,6 +569,8 @@ internal sealed class WebView2ToolsForm : Form
             Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         var stamp = missingObservedUtc;
         var before = lastRuntime;
+        string beforePending = setupState;
+        AppOperationEntry? history = null;
         working = true;
         missingObservedUtc = null;
         lastRuntime = null;
@@ -540,7 +580,9 @@ internal sealed class WebView2ToolsForm : Form
         status.Text = T("Checking prerequisites and installer trust...", "Проверка условий и подписи установщика...", "בודק תנאים ואמון במתקין...");
         try
         {
+            history = await StartRuntimeHistoryAsync(AppOperationKind.WebView2Setup, before, beforePending);
             string result = await Task.Run(() => WebView2SetupService.Install(target, picker.FileName, stamp));
+            history = await FinishRuntimeHistoryAsync(history, result);
             output.AppendText(Environment.NewLine + Environment.NewLine +
                 "Setup result: " + result + Environment.NewLine +
                 "Installer exit is not proof of Runtime initialization or app sign-in. No automatic retry.");
@@ -559,7 +601,11 @@ internal sealed class WebView2ToolsForm : Form
             output.AppendText(Environment.NewLine + WebView2SetupService.FormatFollowUp(before, null, setupState));
             status.Text = T("Setup state unverified. Do not retry before review.", "Состояние установки не подтверждено. Не повторяйте до проверки.", "מצב התקנה לא אומת. אין לחזור לפני בדיקה.");
         }
-        finally { working = false; UpdateButtons(); }
+        finally
+        {
+            await RecordRuntimeFollowUpAsync(history);
+            working = false; UpdateButtons();
+        }
     }
 
     private async Task ReviewSetupAsync()
@@ -570,6 +616,9 @@ internal sealed class WebView2ToolsForm : Form
             "Подтвердите, что проверили предыдущую установку и состояние Windows, и установка больше не выполняется. Это только подтверждение локальной записи, а не результат ремонта. Повторного запуска нет. Копия установщика сохранена для ручной проверки.",
             "אשר שבדקת את ההתקנה הקודמת ואת מצב Windows ושאין התקנה פעילה. פעולה זו רק מאשרת את הרשומה המקומית, אינה תוצאת תיקון ואינה מפעילה התקנה מחדש. העותק נשמר לבדיקה ידנית."),
             Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        var before = lastRuntime;
+        string beforePending = setupState;
+        AppOperationEntry? history = null;
         working = true;
         missingObservedUtc = null;
         lastRuntime = null;
@@ -578,7 +627,9 @@ internal sealed class WebView2ToolsForm : Form
         status.Text = T("Reviewing setup and rechecking Runtime...", "Проверка предыдущей установки и Runtime...", "בודק התקנה קודמת וסביבת ריצה...");
         try
         {
+            history = await StartRuntimeHistoryAsync(AppOperationKind.WebView2ReviewPending, before, beforePending);
             bool reviewed = await Task.Run(() => WebView2SetupService.Acknowledge(target));
+            history = await FinishRuntimeHistoryAsync(history, reviewed ? "ACKNOWLEDGED" : "NOT_CLEARED");
             setupState = await Task.Run(() => WebView2SetupService.PendingState(target));
             lastRuntime = await Task.Run(() => WebView2RuntimeProbe.Capture(target));
             output.AppendText(Environment.NewLine + Environment.NewLine +
@@ -597,7 +648,11 @@ internal sealed class WebView2ToolsForm : Form
             output.AppendText(Environment.NewLine + WebView2SetupService.FormatFollowUp(null, null, setupState));
             status.Text = T("Setup follow-up unavailable.", "Повторная проверка установки недоступна.", "בדיקת ההמשך אינה זמינה.");
         }
-        finally { working = false; UpdateButtons(); }
+        finally
+        {
+            await RecordRuntimeFollowUpAsync(history);
+            working = false; UpdateButtons();
+        }
     }
 
     private async Task VerifyAsync()
