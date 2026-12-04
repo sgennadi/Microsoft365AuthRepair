@@ -1,0 +1,41 @@
+# v1.0.12 preview — consolidated RC acceptance matrix
+
+Evidence checkpoint: 2026-12-04. This is a field-test checklist, not a release or a certification. Existing [v1.0.11 cases](PILOT-1.0.11.md) remain applicable.
+
+## Exact commits and artifacts
+
+| Evidence | Commit / run | Result |
+| --- | --- | --- |
+| Public Stable | v1.0.10 / main 48d781d7 | Unchanged |
+| Draft v1.0.11-rc.1 | 1aebd52f / [47166287579](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47166287579) | Windows CI success |
+| Smart Repair, merged history and recent repeat advisory | de0dbe01 / [47303329468](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47303329468) | Normal Windows job: 33 successful steps. Separate controller job failed. |
+| Recovery Plan | b064722c / [47304102236](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47304102236) | In progress at this checkpoint. Do not reuse earlier results for this source. |
+
+The verified earlier [CI artifact](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47303329468/artifacts/15825443487) contains x64/ARM64 ZIP packages and checksums. GitHub Actions artifact access may require sign-in; retention is 14 days. This artifact does not include Recovery Plan. It is not a published release. Independent publisher signing remains outstanding.
+
+The current branch was verified as a descendant of both main and the v1.0.11 draft head. No need to cherry-pick the older features. Do not merge, close the older PR or publish until the release decision. Record the final exact candidate source SHA and package SHA256 before any pilot.
+
+## Acceptance gates
+
+| Gate | Current evidence | Remaining acceptance |
+| --- | --- | --- |
+| Build and package | Normal CI success for de0dbe01; b064722c pending | Final candidate x64/ARM64 ZIP, version metadata, hashes, native PE architecture, all normal CI tests |
+| Root Cause Analyzer / Smart Repair | Synthetic ranking, scope and unknown-evidence tests passed | Workstation scenarios with affected app and actual account; no cross-account assumptions |
+| Live Sign-in Monitor | Implemented and covered by automated checks | Real user-scoped events, bounded start/stop, no disclosure of unrelated user events or false app attribution |
+| WebView2 official x64 installer | Real vendor update on hosted Windows Server 2025; existing machine Runtime updated, not clean installation | Clean missing-Runtime standard-user installation through app on disposable authorized Windows VM; no unrequested UAC, no unsafe retries |
+| WebView2 controller | BLOCKED: hosted elevated token (exit 19), safety guard correct | Exact package, genuinely interactive limited user, worker exit 0 plus cleanup verified; see [pilot](WEBVIEW2-PILOT.md) |
+| Teams / New Outlook / OneDrive | Local diagnostics and synthetic routing covered | Real same-account web versus desktop sign-in; OneDrive sync separately; no assumption that local action equals recovery |
+| Local history and repeat guidance | Schema, viewer, scope and supersession tests passed | Real HKCU persistence across process restart, latest relevant operation only, prior-account warning, malformed records, no history in elevated/All users context |
+| Recovery Plan | New source, synthetic and viewer checks registered | Exact CI result and EN/RU/HE layout at normal and high DPI; partial scan stops, failed command review, explicit app result and separate policy finding |
+| UI and updates | Existing CI checks | Windows 10/11 and native ARM64 workstation where supported; 100/125/150/200% DPI; update/rollback with verified exact package; keyboard/high contrast |
+| Diagnostics receiver | Separate draft PR #33 | Authorized test deployment and sanitized delivery verification; never assume source changes deploy a receiver |
+
+## First field session
+
+1. Use an isolated Windows 11 VM with a real standard local user and a checkpoint. Download the final exact candidate artifact, verify its contained SHA256SUMS.txt against the ZIP and check native architecture. Do not substitute a different build.
+2. Run the main Check, examine the Smart Repair recommendation, open Recovery Plan and compare local evidence without executing a repair. Repeat in EN/RU/HE and 200% display scaling.
+3. Exercise WebView2 Tools with the explicit isolated initialization test. Record categorical result, cleanup outcome and Windows build. Do not change loader overrides, UAC or shared Runtime merely to obtain a pass. On a genuinely missing-Runtime snapshot, separately test the approved installation path and post-check.
+4. With authorized test accounts, confirm the actual affected app's sign-in. Do not count successful web login as desktop recovery. For OneDrive also verify real sync.
+5. Test history after restarting the program; verify a reported failure and later reported success remain distinct from command completion. Check that an advisory does not automatically execute or authorize another repair.
+
+Record PASS / FAIL / BLOCKED / NOT RUN for each test and exact package digest, source SHA, Windows build, architecture and DPI. Do not collect tokens, raw account identities, passwords, recovery keys or raw private event logs. No fabricated pass. An RC can be prepared only with the remaining gates explicitly documented; Stable remains disabled until reviewed.

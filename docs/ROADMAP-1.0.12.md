@@ -8,7 +8,7 @@ Branch based on the validated v1.0.11-rc.1 commit `1aebd52f4ee5fd5b43a6640ffa3e1
 - [x] Use language-independent WAM/AppX evidence; app-only hints require the relevant reported symptom. Neutral/unknown PRT is not a fault, missing optional caches are normal, and licensing/BitLocker/attestation observations stay separate.
 - [x] Add explanatory output at the top of Advanced technical details without extra primary buttons. Existing Smart Repair decision, confirmation and scope guards remain authoritative.
 - [x] Localized EN/RU/HE, synthetic regression cases for wrong user, partial results, explicit policy errors, no false cloud outage and reported recovery.
-- [ ] Exact preview CI and workstation validation. This is not a verified service-health or real sign-in test.
+- [x] Root Cause Analyzer regression and normal Windows CI passed at `de0dbe01` (run 47303329468). The newest Recovery Plan source is a separate build, run 47304102236; workstation sign-in, service health and physical ARM64 are not verified.
 
 ## Next increments
 
@@ -18,3 +18,7 @@ Branch based on the validated v1.0.11-rc.1 commit `1aebd52f4ee5fd5b43a6640ffa3e1
 4. Later: Service Health (opt-in Graph permission), network details, observation-only recovery verification, RDS/VDI/FSLogix, licensing and enterprise scan extensions.
 
 Independent publisher signing and physical Windows/ARM64 pilot validation remain separate release gates. Avoid broad resets or automatic repeated repair.
+
+## Release consolidation and field gates
+
+The v1.0.12 branch contains the complete v1.0.11-rc.1 branch at `1aebd52f` (no commits behind that ref in the comparison). Keep both the existing draft PR #42 and the published Stable v1.0.10 unchanged pending a release decision. Prefer one consolidated release review instead of stacking new PRs. The current exact-source build and the standard-user field checks are separate gates. See [v1.0.12 pilot and acceptance matrix](PILOT-1.0.12.md). No automatic publish or version bump based solely on completed CI.
