@@ -88,3 +88,5 @@ jobs:
           $r=ConvertFrom-Json -InputObject $line[0].Substring('M365_FULL_PILOT_JSON='.Length)
           if ($r.harness -cne 'BLOCKED_ADMIN_OR_NONINTERACTIVE' -or $r.webview2 -cne 'NOT_RUN' -or $r.guided.outlook_signin -cne 'NOT_RUN' -or $r.package_cleanup -cne 'NOT_CREATED') { throw 'Blocked result misreported.' }
           Write-Host 'Elevated context guard: PASS (positive interactive execution NOT TESTED)'
+          # Exit 19 is the required child-process refusal. All assertions above passed.
+          exit 0
