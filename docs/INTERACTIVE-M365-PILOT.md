@@ -2,15 +2,15 @@
 
 ## Verified baseline
 
-- RC source: `186775372b7175d7e8dacbc1a826bb6572315d04`, version 1.0.12-rc.1.
-- [Exact x64/ARM64 build artifact](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47327364143/artifacts/15838495173): normal Windows build job PASS; separate WebView2 controller job BLOCKED by elevated runner token.
+- Verified scheduler/WAM candidate source: `bcd97c363fceb649910aaed24dcf2d2686f444aa`, version 1.0.12-rc.1.
+- [Exact x64/ARM64 build artifact](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47424110729/artifacts/15887954047): normal Windows job PASS; separate WebView2 controller job BLOCKED by elevated runner token. See the current [RC acceptance matrix](https://github.com/sgennadi/Microsoft365AuthRepair/blob/feature/v1.0.12-smart-repair/docs/PILOT-1.0.12.md) for newer verified candidates.
 - [Real New Outlook package/reset laboratory](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47328166059): PASS, including fixed production ResetScript and corrected native AppX observer. This is not a verified GUI repair or mailbox sign-in.
 - [Unified interactive pilot validation](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47377070364): PASS for syntax, synthetic categorical evidence/privacy and actual elevated-context refusal. Positive interactive execution remains NOT RUN.
 
 ## Run on an authorized Windows 11 VM
 
-1. Take a VM checkpoint. Use a standard local Windows account and sign in at its own interactive desktop. Do not elevate PowerShell. Use authorized Microsoft 365 test accounts, never production credentials in a script.
-2. Download and extract the outer CI artifact into a working directory. Keep the architecture-specific inner ZIP intact and keep its SHA256SUMS.txt. Obtain the script from [the reviewed laboratory commit](https://github.com/sgennadi/Microsoft365AuthRepair/blob/16f527e63b4e1bb8e7d79b3fd6f88ebe706ca90e/scripts/Test-M365InteractivePilot.ps1). Review it before running. The checksum from the same artifact verifies package integrity, not independent publisher trust.
+1. Take a VM checkpoint. Use a standard local Windows account and sign in at its own interactive desktop. Do not elevate PowerShell. No tenant or Microsoft account is required for the local-only pilot. Use authorized test accounts only for separately approved cloud sign-in tests, never credentials in the script.
+2. Download and extract the outer CI artifact into a working directory. Keep the architecture-specific inner ZIP intact and keep its SHA256SUMS.txt. Obtain the script from [the laboratory script](../scripts/Test-M365InteractivePilot.ps1). Review it before running. The checksum from the same artifact verifies package integrity, not independent publisher trust.
 3. In PowerShell 7.2 or later, from that working directory, run:
 
 ```powershell
@@ -21,10 +21,17 @@ $pattern = '^([0-9a-fA-F]{64})\s+' + [regex]::Escape($zip) + '$'
 $matchesFound = @(Get-Content -LiteralPath ./SHA256SUMS.txt | Where-Object { $_ -match $pattern })
 if ($matchesFound.Count -ne 1) { throw 'Expected exactly one checksum for the native ZIP.' }
 $digest = [regex]::Match($matchesFound[0],$pattern).Groups[1].Value
-pwsh -NoProfile -File ./Test-M365InteractivePilot.ps1 -Package $zip -ExpectedSha256 $digest -Guided
+pwsh -NoProfile -File ./Test-M365InteractivePilot.ps1 -Package $zip -ExpectedSha256 $digest -TenantFree
 ```
 
-Omit `-Guided` to perform only the package validation, current-user diagnostics, AppX probes and isolated WebView2 controller test. The harness does not automatically reset Outlook, repair WAM, change policies, or sign in. Follow the real application's confirmations for any approved manual repair. Do not bypass execution policy.
+The command above runs the tenant-free automatic local-only pilot: package validation, current-user diagnostics, AppX probes, fixed read-only CloudExperienceHost preflight and isolated WebView2 controller initialization. Add `-Guided` only for operator-reviewed GUI cases; `-TenantFree` keeps cloud sign-in and sync outcomes NOT_RUN. Omit `-TenantFree` only for a separately authorized optional sign-in pilot. The harness does not automatically reset Outlook, repair WAM, change policies, or sign in. Follow the real application's confirmations for any approved manual repair. Do not bypass execution policy.
+
+## Tenant-free acceptance
+
+- WebView2 exit 0 means initialization and scratch cleanup verified, not app recovery.
+- Cloud preflight READY_NOT_REPAIRED means the read-only prerequisites were verified; no CloudExperienceHost registration occurred. For a positive registration case, use the explicitly approved GUI action on the disposable standard-user profile only.
+- The guided local report can record operator-observed CloudExperienceHost registration, PowerShell Deep Repair, and history persistence. Do not mark scheduled Deep Repair PASS unless the actual ordinary-user token and completion receipt are verified. No automatic mutations, scheduled jobs or credential cleanup from the harness.
+- All cloud sign-in and sync observations remain NOT_RUN in tenant-free mode. Restore the checkpoint after approved destructive test cases.
 
 ## Field acceptance
 

@@ -10,7 +10,8 @@ invoked automatically. Use an authorized disposable VM and test accounts only.
 param(
     [Parameter(Mandatory)][string]$Package,
     [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSha256,
-    [switch]$Guided
+    [switch]$Guided,
+    [switch]$TenantFree
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -26,12 +27,14 @@ $ownDirectory = $false
 $canClean = $true
 
 $report = [ordered]@{
-    schema = 'm365-auth-repair-interactive-pilot/v1'
+    schema = 'm365-auth-repair-interactive-pilot/v2'
+    scope = if ($TenantFree) { 'TENANT_FREE' } else { 'APP_SIGNIN_OPTIONAL' }
     package_sha256 = 'NOT_VERIFIED'
     os_build = [Environment]::OSVersion.Version.ToString()
     architecture = 'UNKNOWN'
     product_version = 'UNKNOWN'
     initial = $null
+    cloud_preflight = 'NOT_RUN'
     webview2 = 'NOT_RUN'
     webview2_exit = $null
     guided = [ordered]@{
@@ -44,6 +47,9 @@ $report = [ordered]@{
         teams_signin = 'NOT_RUN'
         onedrive_signin = 'NOT_RUN'
         onedrive_sync = 'NOT_RUN'
+        cloud_registration = 'NOT_RUN'
+        powershell_deep_repair = 'NOT_RUN'
+        history_restart = 'NOT_RUN'
     }
     final = $null
     package_cleanup = 'NOT_CREATED'
@@ -118,6 +124,21 @@ function Capture-ReadOnly {
         } catch {}
     }
     return $snapshot
+}
+
+# Strictly read-only fixed deployment preflight. READY never means repaired.
+function Capture-CloudPreflight([string]$Sid) {
+    if ($Sid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z') { return 'UNVERIFIED' }
+    try {
+        $r = Invoke-PilotProbe @('--native-wam-deployment','cloud-check',$Sid) 35
+        $line = $r.Text.Trim()
+        if ($r.Code -ne 0 -or $r.ErrorLength -ne 0 -or $line.Length -gt 128) { return 'UNVERIFIED' }
+        if ($line -ceq 'WAM|READY|QUERY|00000000') { return 'READY_NOT_REPAIRED' }
+        if ($line -cmatch '\AWAM\|NOT_VERIFIED\|(CONTEXT|MANIFEST|CAPABILITY|QUERY)\|([0-9A-F]{8})\z' -and $Matches[2] -cne '00000000') {
+            return $line
+        }
+    } catch {}
+    return 'UNVERIFIED'
 }
 
 function Read-Observation([string]$question) {
@@ -227,6 +248,11 @@ try {
         throw 'Current-user context not verified.'
     }
 
+    $stage = 'CLOUD_PREFLIGHT'
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try { $report.cloud_preflight = Capture-CloudPreflight $identity.User.Value }
+    finally { $identity.Dispose() }
+    if (-not $canClean) { throw 'Cloud preflight process shutdown unverified.' }
 
     $stage = 'WORKER'
     $info = [Diagnostics.ProcessStartInfo]::new($exe)
@@ -269,13 +295,25 @@ try {
     $report.webview2_exit = $code
     if ($Guided -and $canClean -and $code -notin @(16,19,20,21)) {
         $stage = 'GUIDED'
-        Write-Host 'Use ONLY a disposable test VM with authorized test accounts.'
+        Write-Host 'Use ONLY a disposable test VM with a checkpoint.'
         Write-Host 'No repair is automatic. Do not type any credentials into this console.'
-        $report.guided.original_outlook_loading = Read-Observation 'Was the original indefinite Outlook loading issue actually reproduced? P = reproduced, F = attempted but not reproduced, N = not attempted.'
+        if ($TenantFree) {
+            Write-Host 'Tenant-free mode: local package/repair/history evidence only. All cloud sign-in and sync outcomes remain NOT_RUN.'
+            Write-Host 'Leave optional repairs NOT_RUN unless explicitly authorized. Do not use a production profile.'
+        } else {
+            $report.guided.original_outlook_loading = Read-Observation 'Was the original indefinite Outlook loading issue actually reproduced? P = reproduced, F = attempted but not reproduced, N = not attempted.'
+        }
         $confirm = Read-Host 'Open the verified RC GUI in the current desktop? Type YES to continue'
         if ($confirm -ceq 'YES') {
             Write-Host 'In the app: Check, Smart Repair/Recovery Plan, Advanced > Outlook tools.'
-            Write-Host 'Only if authorized, perform the optional Outlook reset via the GUI; separately verify sign-in in each installed app. Close Auth Repair when done.'
+            Write-Host 'Only if authorized on this disposable profile, run an optional local repair through normal GUI confirmations. No UAC or policy override.'
+            Write-Host 'To check persistence, close and reopen Repair History after restarting the app; never mark synthetic evidence as a real sign-in.'
+            if ($TenantFree) {
+                Write-Host 'CloudExperienceHost registration and PowerShell Deep Repair are separate optional cases. For scheduled Deep Repair use the normal administrator wizard targeting the ordinary test profile only, if approved.'
+            } else {
+                Write-Host 'Separately verify real sign-in in each installed app.'
+            }
+            Write-Host 'Close Auth Repair when done.'
             $guiInfo = [Diagnostics.ProcessStartInfo]::new($exe)
             $guiInfo.UseShellExecute = $false
             $guiInfo.WorkingDirectory = $scratch
@@ -289,11 +327,16 @@ try {
             } finally { $gui.Dispose() }
             $report.guided.smart_repair_review = Read-Observation 'Did Check and Recovery Plan display usable evidence without automatic repair?'
             $report.guided.outlook_reset = Read-Observation 'Was the actual GUI Outlook reset completed and verified?'
-            $report.guided.outlook_signin = Read-Observation 'Was New Outlook mailbox access actually verified after the action (not merely app launch)?'
-            $report.guided.classic_outlook_signin = Read-Observation 'Was Classic Outlook mailbox access actually verified?'
-            $report.guided.teams_signin = Read-Observation 'Was Teams desktop sign-in actually verified?'
-            $report.guided.onedrive_signin = Read-Observation 'Was OneDrive desktop sign-in actually verified?'
-            $report.guided.onedrive_sync = Read-Observation 'Was actual OneDrive test-file sync verified?'
+            $report.guided.cloud_registration = Read-Observation 'Was explicitly approved CloudExperienceHost registration locally verified? READY preflight alone is NOT a pass.'
+            $report.guided.powershell_deep_repair = Read-Observation 'Did an approved PowerShell Deep Repair execute with a verified ordinary-user token and verified completion receipt? A queued task alone is NOT a pass.'
+            $report.guided.history_restart = Read-Observation 'Did local Repair History persist across app restarts while keeping local outcomes distinct from unverified sign-in?'
+            if (-not $TenantFree) {
+                $report.guided.outlook_signin = Read-Observation 'Was New Outlook mailbox access actually verified after the action (not merely app launch)?'
+                $report.guided.classic_outlook_signin = Read-Observation 'Was Classic Outlook mailbox access actually verified?'
+                $report.guided.teams_signin = Read-Observation 'Was Teams desktop sign-in actually verified?'
+                $report.guided.onedrive_signin = Read-Observation 'Was OneDrive desktop sign-in actually verified?'
+                $report.guided.onedrive_sync = Read-Observation 'Was actual OneDrive test-file sync verified?'
+            }
             Write-Host 'Repeat read-only diagnostics...'
             $report.final = Capture-ReadOnly
         }

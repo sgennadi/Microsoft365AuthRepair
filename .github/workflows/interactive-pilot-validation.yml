@@ -26,13 +26,24 @@ jobs:
           if ($errors.Count -ne 0) { throw ($errors | ForEach-Object Message | Out-String) }
           Write-Host 'PowerShell syntax: PASS'
           $parameters = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
-          if (($parameters -join ',') -cne 'Package,ExpectedSha256,Guided') { throw 'Unexpected parameters.' }
-          foreach ($name in @('Enum-OrUnknown','Capture-ReadOnly','Read-Observation')) {
+          if (($parameters -join ',') -cne 'Package,ExpectedSha256,Guided,TenantFree') { throw 'Unexpected parameters.' }
+          foreach ($name in @('Enum-OrUnknown','Capture-ReadOnly','Capture-CloudPreflight','Read-Observation')) {
             $matches = @($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
             if ($matches.Count -ne 1) { throw "Expected one function: $name" }
             . ([scriptblock]::Create($matches[0].Extent.Text))
           }
           function Invoke-PilotProbe([string[]]$Arguments,[int]$TimeoutSeconds) {
+            if ($Arguments[0] -ceq '--native-wam-deployment') {
+              if ($Arguments.Count -ne 3 -or $Arguments[1] -cne 'cloud-check' -or $Arguments[2] -cne 'S-1-5-21-1-2-3-1001') { throw 'Unexpected cloud preflight request.' }
+              $line = switch ($script:mode) {
+                'CLOUD_READY' { 'WAM|READY|QUERY|00000000' }
+                'CLOUD_DENIED' { 'WAM|NOT_VERIFIED|CONTEXT|80070005' }
+                'CLOUD_MUTATION' { 'WAM|VERIFIED|VERIFY|00000000' }
+                'CLOUD_ZERO_ERROR' { 'WAM|NOT_VERIFIED|QUERY|00000000' }
+                default { 'private@example.test' }
+              }
+              return [pscustomobject]@{Code=0;Text=$line;ErrorLength=0}
+            }
             if ($Arguments[0] -ceq '--check') {
               if ($script:mode -eq 'INVALID') { return [pscustomobject]@{Code=0;Text='invalid JSON';ErrorLength=0} }
               $j = [ordered]@{
@@ -68,6 +79,13 @@ jobs:
           $script:mode='PRIVATE'
           $r=Capture-ReadOnly
           if ($r.wam -cne 'UNKNOWN' -or ($r|ConvertTo-Json -Depth 6) -match 'private@example') { throw 'Unexpected data retained.' }
+          $expected = @{CLOUD_READY='READY_NOT_REPAIRED';CLOUD_DENIED='WAM|NOT_VERIFIED|CONTEXT|80070005';CLOUD_MUTATION='UNVERIFIED';CLOUD_ZERO_ERROR='UNVERIFIED';PRIVATE='UNVERIFIED'}
+          foreach ($case in $expected.Keys) {
+            $script:mode=$case
+            if ((Capture-CloudPreflight 'S-1-5-21-1-2-3-1001') -cne $expected[$case]) { throw 'Cloud preflight classification failed.' }
+          }
+          if ((Capture-CloudPreflight 'invalid') -cne 'UNVERIFIED') { throw 'Invalid SID accepted.' }
+          Write-Host 'Cloud read-only protocol and privacy fixtures: PASS (six cases).'
           Write-Host 'Categorical evidence and privacy fixtures: PASS'
       - name: Verify elevated context refusal with no executable
         shell: pwsh
@@ -80,13 +98,13 @@ jobs:
           } finally { $identity.Dispose() }
           $missing=Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')+'.zip')
           $global:PSNativeCommandUseErrorActionPreference=$false
-          $out=@(& pwsh -NoProfile -NonInteractive -File ./scripts/Test-M365InteractivePilot.ps1 -Package $missing -ExpectedSha256 ('0'*64))
+          $out=@(& pwsh -NoProfile -NonInteractive -File ./scripts/Test-M365InteractivePilot.ps1 -Package $missing -ExpectedSha256 ('0'*64) -TenantFree)
           $exit=$LASTEXITCODE
           if ($exit -ne 19 -or $out -notcontains 'M365_PILOT_RESULT=BLOCKED_ADMIN_OR_NONINTERACTIVE' -or $out -notcontains 'PILOT_PACKAGE_CLEANUP=NOT_CREATED') { throw 'Elevated context refusal failed.' }
           $line=@($out|Where-Object {$_ -like 'M365_FULL_PILOT_JSON=*'})
           if ($line.Count -ne 1) { throw 'Pilot report missing.' }
           $r=ConvertFrom-Json -InputObject $line[0].Substring('M365_FULL_PILOT_JSON='.Length)
-          if ($r.harness -cne 'BLOCKED_ADMIN_OR_NONINTERACTIVE' -or $r.webview2 -cne 'NOT_RUN' -or $r.guided.outlook_signin -cne 'NOT_RUN' -or $r.package_cleanup -cne 'NOT_CREATED') { throw 'Blocked result misreported.' }
+          if ($r.schema -cne 'm365-auth-repair-interactive-pilot/v2' -or $r.scope -cne 'TENANT_FREE' -or $r.cloud_preflight -cne 'NOT_RUN' -or $r.harness -cne 'BLOCKED_ADMIN_OR_NONINTERACTIVE' -or $r.webview2 -cne 'NOT_RUN' -or $r.guided.outlook_signin -cne 'NOT_RUN' -or $r.package_cleanup -cne 'NOT_CREATED') { throw 'Blocked result misreported.' }
           Write-Host 'Elevated context guard: PASS (positive interactive execution NOT TESTED)'
           # Exit 19 is the required child-process refusal. All assertions above passed.
           exit 0
