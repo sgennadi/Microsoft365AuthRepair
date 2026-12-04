@@ -144,12 +144,16 @@ jobs:
             $outcome='STAGING_NOT_VERIFIED'
             $id=[guid]::NewGuid().ToString('N')
             $common=[Environment]::GetFolderPath('CommonApplicationData')
-            if ((Get-Item -LiteralPath $common).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Unexpected redirected staging parent.'}
+            # ProgramData is normally hidden. Force here only exposes file
+            # metadata; it does not bypass permissions or reparse checks.
+            $parentItem=Get-Item -LiteralPath $common -Force -ErrorAction Stop
+            if (-not $parentItem.PSIsContainer -or ($parentItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Unexpected redirected or non-directory staging parent.'}
+            Note 'Fixed ProgramData parent metadata verified.'
             $root=Join-Path $common ('M365AuthRepair-SystemCliLab-'+$id)
             if (Test-Path -LiteralPath $root) {throw 'Existing staging refused.'}
             New-Item -ItemType Directory -Path $root -ErrorAction Stop | Out-Null
             $rootOwned=$true
-            if ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Unexpected redirected staging.'}
+            if ((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Unexpected redirected staging.'}
             & (Join-Path $env:SystemRoot 'System32/icacls.exe') $root '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
             if ($LASTEXITCODE -ne 0) {throw 'Protected staging ACL failed.'}
             $acl=Get-Acl -LiteralPath $root
@@ -357,7 +361,7 @@ jobs:
             }
             if ($rootOwned -and (-not $taskOwned -or $cleanup -ceq 'TASK_REMOVED' -and $taskQuiescent)) {
               try {
-                if ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Redirected fixture root.'}
+                if ((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'Redirected fixture root.'}
                 foreach($name in @('Microsoft365AuthRepair.exe','Run-SystemCliLab.ps1','categorical.txt')) {
                   $file=Join-Path $root $name
                   if (Test-Path -LiteralPath $file -PathType Leaf) {
