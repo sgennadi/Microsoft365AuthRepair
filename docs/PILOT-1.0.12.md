@@ -1,4 +1,4 @@
-# v1.0.12 preview — consolidated RC acceptance matrix
+# v1.0.12-rc.1 — consolidated RC acceptance matrix
 
 Evidence checkpoint: 2026-12-04. This is a field-test checklist, not a release or a certification. Existing [v1.0.11 cases](PILOT-1.0.11.md) remain applicable.
 
@@ -10,6 +10,9 @@ Evidence checkpoint: 2026-12-04. This is a field-test checklist, not a release o
 | Draft v1.0.11-rc.1 | 1aebd52f / [47166287579](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47166287579) | Windows CI success |
 | Smart Repair, merged history and recent repeat advisory | de0dbe01 / [47303329468](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47303329468) | Normal Windows job: 33 successful steps. Separate controller job failed. |
 | Recovery Plan | b064722c / [47304102236](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47304102236) | Normal Windows job: 33 successful steps; separate controller test failed. |
+| Common guided WAM safety gates | aad2210f / [47314775129](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47314775129) | Normal Windows job: 33 successful steps including the new common preflight regression; separate controller test failed. |
+
+Latest verified pre-RC package: [artifact 15829529083](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47314775129/artifacts/15829529083). This includes Recovery Plan and the common guided WAM gate. It is not the new RC package.
 
 The verified earlier [CI artifact](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47303329468/artifacts/15825443487) contains x64/ARM64 ZIP packages and checksums. GitHub Actions artifact access may require sign-in; retention is 14 days. This artifact does not include Recovery Plan. It is not a published release. Independent publisher signing remains outstanding.
 
@@ -43,3 +46,5 @@ Record PASS / FAIL / BLOCKED / NOT RUN for each test and exact package digest, s
 ### RC regression additions
 
 - [ ] Recommended WAM re-registration and Deep Repair: verify new Check required after scope changes (including cancelling the All users wizard), after scan expiry, and when a fresh preflight or recommendation no longer permits repair. Keep confirmation open until the 15-minute scan lifetime expires, or launch an Office app while it is open; no guided command should start. Manual Repair remains separately confirmed. Test on an authorized disposable standard-user profile.
+
+The RC designation is a feature-freeze and test-candidate designation only. Verify the exact RC source and artifact again before testing. Do not equate successful CI with successful user-context controller initialization or sign-in.

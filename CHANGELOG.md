@@ -1,3 +1,13 @@
+## 1.0.12-rc.1 — Internal release candidate (not published)
+
+1. Smart Repair 6.0 with read-only Root Cause Analyzer, relevant app-specific WebView2 review and a localized Recovery Plan.
+2. Bounded current-user Live Sign-in Monitor; isolated WebView2 initialization, registration and file diagnostics, guarded missing Runtime setup with explicit pending review.
+3. Unified local repair history, categorical WebView2 operations, seven-day repeat guidance and a fresh common preflight for recommended WAM repairs.
+4. Current-user and 15-minute scan guards, scope invalidation, post-consent running-app/context checks, retained independent manual repair confirmation.
+5. x64/ARM64 packages, exact metadata and checksums; all 33 normal Windows CI steps passed on the preceding source. RC build and real standard-user Windows tests remain separate gates. Stable publication stays disabled.
+
+[Candidate notes](docs/releases/v1.0.12-rc.1.md) · [Pilot checklist](docs/PILOT-1.0.12.md)
+
 ## 1.0.11-rc.1 — Development candidate (not published)
 
 1. Responsive Advanced cards and shared Outlook, OneDrive and Teams Tools layout, common footer and DPI-aware buttons.
