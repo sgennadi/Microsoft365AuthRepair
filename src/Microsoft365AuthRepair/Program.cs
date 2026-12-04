@@ -147,6 +147,8 @@ internal static class Program
                     ("Local repair history schema, bounds and timeline validation", LocalRepairHistory.SelfTest),
                     ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Recent repair advisory scope, action and supersession", RecentRepairAdvice.SelfTest),
+                    ("Recovery plan order, partial scan and reported sign-in", RecoveryPlan.SelfTest),
+                    ("Recovery plan read-only viewer", RecoveryPlanForm.SelfTest),
                     ("Outlook and Teams operation history schema and outcome validation", AppOperationHistory.SelfTest),
                     ("Read-only preflight safety", RepairPreflightProbe.SelfTest),
                     ("OneDrive fixed paths, policy and action guards", OneDriveRepairService.SelfTest),

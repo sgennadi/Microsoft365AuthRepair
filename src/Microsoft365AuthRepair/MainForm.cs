@@ -68,6 +68,11 @@ internal sealed partial class MainForm : Form
         AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
         Margin = new Padding(8, 10, 0, 6)
     };
+    private readonly LinkLabel recoveryPlan = new()
+    {
+        AutoSize = true, TabStop = true, Visible = false,
+        LinkBehavior = LinkBehavior.HoverUnderline, Margin = new Padding(8, 10, 0, 6)
+    };
     private readonly LinkLabel entraReview = new()
     {
         AutoSize = true, TabStop = true,
@@ -363,6 +368,7 @@ internal sealed partial class MainForm : Form
         };
         recommendationRow.Controls.Add(applyRecommendation);
         recommendationRow.Controls.Add(signInSymptoms);
+        recommendationRow.Controls.Add(recoveryPlan);
         smartPanel.Controls.Add(recommendationRow, 0, 3);
         smartPanel.Controls.Add(entraReview, 0, 4);
         root.Controls.Add(smartPanel, 0, 10);
@@ -604,6 +610,7 @@ internal sealed partial class MainForm : Form
                 await RunRepairAsync(true, reinstall: true, guided: true);
         };
         signInSymptoms.LinkClicked += (_, _) => EditSignInSymptoms();
+        recoveryPlan.LinkClicked += (_, _) => OpenRecoveryPlan();
         entraReview.LinkClicked += (_, _) =>
         {
             if (busy) return;
@@ -846,6 +853,8 @@ internal sealed partial class MainForm : Form
             "תיקון WAM באישור");
         signInSymptoms.Text = UpdateUiText.T("Sign-in symptoms & attempts", "Симптомы и попытки входа", "תסמינים וניסיונות כניסה");
         signInSymptoms.AccessibleName = signInSymptoms.Text;
+        recoveryPlan.Text = RecoveryPlan.Title;
+        recoveryPlan.AccessibleName = recoveryPlan.Text;
         entraReview.Text = UpdateUiText.T(
             "Entra sign-in log (optional)", "Журнал входов Entra (необязательно)",
             "יומן כניסה ל-Entra (אופציונלי)");
@@ -926,6 +935,22 @@ internal sealed partial class MainForm : Form
         viewer.ShowDialog(this);
         lastRecentHistory = null;
         if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+    }
+
+    private void OpenRecoveryPlan()
+    {
+        if (busy || scope.SelectedIndex != 0 || lastRawDiagnostic is null || lastSmartDecision is not { } decision)
+            return;
+        bool own = !elevated && desktopUser.Verified && desktopUser.SameAsProcess &&
+            lastPreflight?.CurrentUserContext != false;
+        bool post = lastComparison is { Result: RepairComparisonResult.Completed, FinishedUtc: { } finished,
+            After: { Complete: true } } && diagnosticStartedUtc >= finished;
+        var plan = RecoveryPlan.Build(decision, signInScenario, own, lastDiagnosticComplete,
+            appSignInReportedWorking, lastReportedApplication, lastReportedTrial, awaitingAppSignInCheck,
+            post, diagnosticStartedUtc, own ? RecentRepairAdvice.ForDecision(lastRecentHistory,
+                decision.Action, DateTimeOffset.UtcNow) : null);
+        using var viewer = new RecoveryPlanForm(plan);
+        viewer.ShowDialog(this);
     }
 
     private void EditSignInSymptoms()
@@ -1155,6 +1180,7 @@ internal sealed partial class MainForm : Form
              (!elevated && lastSmartDecision.Action is
                 (SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewTeams or SmartRepairAction.ReviewWebView2 or SmartRepairAction.ReviewRepairHistory)));
         signInSymptoms.Visible = scope.SelectedIndex == 0 && ownSession;
+        recoveryPlan.Visible = scope.SelectedIndex == 0;
         smartPanel.Visible = !diagnosticsCollapsed;
         activationDetail.Text = lastOfficeActivation is null ? string.Empty :
             lastOfficeActivation.Summary + Environment.NewLine + lastOfficeActivation.Evidence;
@@ -1493,7 +1519,7 @@ internal sealed partial class MainForm : Form
         busy = isBusy;
         repair.Enabled = reset.Enabled = reinstallTokenBroker.Enabled = diagnose.Enabled = outlookTools.Enabled = diagnostics.Enabled =
             updates.Enabled = settings.Enabled = taskStatusLink.Enabled =
-            applyRecommendation.Enabled = entraReview.Enabled = signInSymptoms.Enabled = comparisonLink.Enabled =
+            applyRecommendation.Enabled = entraReview.Enabled = signInSymptoms.Enabled = recoveryPlan.Enabled = comparisonLink.Enabled =
             signInWorks.Enabled = signInFailed.Enabled = !isBusy;
         // Read-only device details remain accessible while checking.
         scope.Enabled = !isBusy;
