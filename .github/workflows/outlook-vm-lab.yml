@@ -54,14 +54,33 @@ jobs:
             return $p
           }
           function Probe([string]$expected) {
-            $out = Join-Path $lab 'probe.txt'
-            $err = Join-Path $lab 'probe-err.txt'
-            $p = Start-Process -FilePath $exe -ArgumentList '--read-only-appx outlook' -RedirectStandardOutput $out -RedirectStandardError $err -PassThru
-            if (-not $p.WaitForExit(45000)) { $p.Kill(); throw 'Native probe timeout.' }
-            $p.Refresh()
-            $line = ([string](Get-Content -LiteralPath $out -Raw)).Trim()
-            $pattern = if ($expected -eq 'PRESENT') { '^PACKAGE\|PRESENT\|[0-9]+(\.[0-9]+){3}\|OK\|00000000$' } else { '^PACKAGE\|NOT_REGISTERED\|UNKNOWN\|UNKNOWN\|00000000$' }
-            if ($p.ExitCode -ne 0 -or $line -notmatch $pattern) { throw "Native RC probe did not confirm $expected." }
+            # Use the original process handle, not Windows PowerShell 5.1
+            # Start-Process/Refresh, which can lose the exited process's exit code.
+            $info = New-Object System.Diagnostics.ProcessStartInfo
+            $info.FileName = $exe
+            $info.Arguments = '--read-only-appx outlook'
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
+            $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+            $info.StandardErrorEncoding = [Text.Encoding]::UTF8
+            $p = New-Object System.Diagnostics.Process
+            $p.StartInfo = $info
+            try {
+              if (-not $p.Start()) { throw 'Native probe failed to start.' }
+              $stdout = $p.StandardOutput.ReadToEndAsync()
+              $stderr = $p.StandardError.ReadToEndAsync()
+              if (-not $p.WaitForExit(45000)) { $p.Kill(); throw 'Native probe timeout.' }
+              $exit = $p.ExitCode
+              if (-not $stdout.Wait(5000) -or -not $stderr.Wait(5000)) { throw 'Native probe output timeout.' }
+              $line = $stdout.Result.Trim()
+              $protocol = '^PACKAGE\|(PRESENT\|[0-9]{1,5}(\.[0-9]{1,5}){3}\|(OK|ATTENTION)\|00000000|NOT_REGISTERED\|UNKNOWN\|UNKNOWN\|00000000|UNKNOWN\|UNKNOWN\|UNKNOWN\|[0-9A-F]{8})$'
+              $safe = if ($line -cmatch $protocol) { $line } else { 'INVALID_OR_EMPTY_PROTOCOL' }
+              Note ("RC native result: {0}; exit={1}; stderr-length={2}" -f $safe,$exit,$stderr.Result.Length)
+              $pattern = if ($expected -eq 'PRESENT') { '^PACKAGE\|PRESENT\|[0-9]+(\.[0-9]+){3}\|OK\|00000000$' } else { '^PACKAGE\|NOT_REGISTERED\|UNKNOWN\|UNKNOWN\|00000000$' }
+              if ($exit -ne 0 -or $line -cnotmatch $pattern) { throw "Native RC probe did not confirm $expected." }
+            } finally { $p.Dispose() }
             Note "Native RC probe ${expected}: PASS"
           }
           function Install {
@@ -74,7 +93,6 @@ jobs:
           try {
             Note 'Real Windows package lab only. Mailbox authentication and GUI repair NOT TESTED.'
             if (@(Package).Count -ne 0) { throw 'BLOCKED: existing Outlook registration is not modified.' }
-            $owns = $true
             Probe 'NOT_REGISTERED'
             # Microsoft Learn official offline x64 link; OS validates MSIX trust.
             Invoke-WebRequest -UseBasicParsing -Uri 'https://go.microsoft.com/fwlink/?linkid=2195164' -OutFile $msix -TimeoutSec 180
@@ -89,6 +107,7 @@ jobs:
               $id = $manifest.Package.Identity
               if ($id.Name -cne $name -or $id.Publisher -notmatch '^CN=Microsoft Corporation(?:,|$)' -or $id.ProcessorArchitecture -ne 'x64') { throw 'Unexpected MSIX identity.' }
             } finally { $a.Dispose() }
+            $owns = $true
             Install
             Probe 'PRESENT'
             $p = @(Package)
