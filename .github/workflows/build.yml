@@ -12,11 +12,13 @@ on:
     paths:
       - 'src/**'
       - 'MODULES.lock'
+      - 'docs/releases/**'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
       - 'src/**'
       - 'MODULES.lock'
+      - 'docs/releases/**'
       - '.github/workflows/build.yml'
 permissions:
   contents: read

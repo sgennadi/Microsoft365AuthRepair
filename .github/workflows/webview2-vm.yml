@@ -1,0 +1,21 @@
+name: WebView2 - real vendor setup on disposable Windows VM
+on:
+  push:
+    branches: [feature/v1.0.12-smart-repair]
+    paths:
+      - '.github/workflows/webview2-vm.yml'
+      - 'tests/WebView2VmInstall.ps1'
+permissions:
+  contents: read
+jobs:
+  vendor-install:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Checkout test script
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Execute official Evergreen standalone setup and observe installed Runtime
+        shell: pwsh
+        run: ./tests/WebView2VmInstall.ps1
