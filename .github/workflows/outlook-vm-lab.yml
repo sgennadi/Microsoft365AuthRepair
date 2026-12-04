@@ -1,4 +1,4 @@
-name: New Outlook - isolated package recovery lab
+name: New Outlook - exact fixed ResetScript integration lab
 on:
   push:
     branches: [lab/outlook-vm-recovery]
@@ -33,6 +33,28 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/outlook-lab-rc"
           $v = [Diagnostics.FileVersionInfo]::GetVersionInfo("$env:RUNNER_TEMP/outlook-lab-rc/Microsoft365AuthRepair.exe")
           if ($v.FileVersion -cne '1.0.12.0' -or ($v.ProductVersion -split '\+',2)[0] -cne '1.0.12-rc.1') { throw 'RC version mismatch.' }
+      - name: Checkout exact fixed Outlook source
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: 186775372b7175d7e8dacbc1a826bb6572315d04
+          persist-credentials: false
+          path: fixed-source
+      - name: Compile exact ResetScript method from pinned production source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = Get-Content -LiteralPath 'fixed-source/src/Microsoft365AuthRepair/OutlookTools.cs' -Raw
+          $m = [regex]::Match($source, '(?ms)^    internal static string ResetScript\(\) =>\s*(?<body>.*?)\r?\n\r?\n    internal static \(string Message, AppOperationEntry\? History\) Execute')
+          if (-not $m.Success) { throw 'Production method boundary changed.' }
+          $code = 'public static class OutlookResetLabSource { private const string Family = "Microsoft.OutlookForWindows_8wekyb3d8bbwe"; public static string ResetScript() => ' + $m.Groups['body'].Value + ' }'
+          Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop
+          $script = [OutlookResetLabSource]::ResetScript()
+          if ([regex]::Matches($script,'Reset-AppxPackage -Package ').Count -ne 1 -or $script -match 'Remove-AppxPackage|Add-AppxPackage|-AllUsers' -or -not $script.Contains('OUTLOOK_RESET_VERIFIED')) { throw 'Unexpected production reset plan.' }
+          $tokens = $null; $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($script,[ref]$tokens,[ref]$errors)
+          if ($errors.Count -ne 0) { throw 'Production script parse failed.' }
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'outlook-fixed-reset.txt'),$script,[Text.UTF8Encoding]::new($false))
+          Write-Host 'Exact ResetScript method compiled from immutable production commit 1867753.'
       - name: Install official Outlook and exercise registration recovery
         shell: powershell
         run: |
@@ -121,32 +143,38 @@ jobs:
             Probe 'PRESENT'
             Note 'Missing registration detection and OS reinstall: PASS'
             if (-not (Get-Command Reset-AppxPackage -ErrorAction SilentlyContinue)) { throw 'BLOCKED: Reset-AppxPackage unavailable.' }
-            $p = @(Package)
+            # Exercise the actual script generated from the fixed C# method.
+            # The earlier RC binary is used ONLY as an independent native observer.
+            $script = [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'outlook-fixed-reset.txt'))
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseInput($script,[ref]$tokens,[ref]$errors)
+            if ($errors.Count -ne 0) { throw 'Windows PowerShell 5.1 parser rejected production script.' }
+            $info = New-Object System.Diagnostics.ProcessStartInfo
+            $info.FileName = Join-Path $PSHOME 'powershell.exe'
+            $info.Arguments = '-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.RedirectStandardOutput = $true
+            $info.RedirectStandardError = $true
+            $process = New-Object System.Diagnostics.Process
+            $process.StartInfo = $info
             $watch = [Diagnostics.Stopwatch]::StartNew()
-            Reset-AppxPackage -Package $p[0].PackageFullName -ErrorAction Stop
-            Note ('Reset-AppxPackage returned without a terminating error at ms=' + $watch.ElapsedMilliseconds)
-            # Compare native and cmdlet evidence without hiding a transient registration gap.
-            # Do not issue a second reset or automatically install to turn this assertion green.
-            $healthy = $false
-            $initialGap = $false
-            for ($i = 0; $i -lt 13; $i++) {
-              $q = @(Package)
-              $psState = if ($q.Count -eq 0) { 'NOT_REGISTERED' } elseif ([string]$q[0].Status -eq 'Ok') { 'PRESENT_OK' } else { 'PRESENT_ATTENTION' }
-              $line = Probe 'PRESENT' -ObserveOnly
-              $nativeOk = $line -cmatch '^PACKAGE\|PRESENT\|[0-9]{1,5}(\.[0-9]{1,5}){3}\|OK\|00000000$'
-              Note ('Reset observation: ms={0}; PowerShell={1}; native={2}' -f $watch.ElapsedMilliseconds,$psState,$line)
-              if ($i -eq 0 -and ($psState -ne 'PRESENT_OK' -or -not $nativeOk)) { $initialGap = $true; Note 'Immediate post-reset verification: NOT VERIFIED' }
-              if ($psState -eq 'PRESENT_OK' -and $nativeOk) { $healthy = $true; break }
-              if ($i -lt 12) { Start-Sleep -Seconds 5 }
-            }
-            if (-not $healthy) {
-              Note 'Post-reset verification: FAILED after bounded observation. No automatic retry/reinstall.'
-              throw 'Outlook package not healthy in both providers after reset observation.'
-            }
-            if ($initialGap) {
-              Note 'Post-reset registration recovered after a transient gap. Existing immediate product check may fail.'
-            }
-            Note 'OS reset and post-reset detection: PASS (not product repair invocation)'
+            try {
+              if (-not $process.Start()) { throw 'Production reset script did not start.' }
+              $stdout = $process.StandardOutput.ReadToEndAsync()
+              $stderr = $process.StandardError.ReadToEndAsync()
+              if (-not $process.WaitForExit(180000)) { $process.Kill(); throw 'Production reset deadline exceeded.' }
+              if (-not $stdout.Wait(5000) -or -not $stderr.Wait(5000)) { throw 'Production output deadline exceeded.' }
+              $exit = $process.ExitCode
+              $verified = $stdout.Result.Trim() -ceq 'OUTLOOK_RESET_VERIFIED'
+              Note ('Exact production script: exit={0}; verified={1}; ms={2}; stderr-length={3}' -f $exit,$verified,$watch.ElapsedMilliseconds,$stderr.Result.Length)
+              if ($exit -ne 0 -or -not $verified) { throw 'Fixed production reset script did not verify registration.' }
+            } finally { $process.Dispose() }
+            $q = @(Package)
+            if ($q.Count -ne 1 -or [string]$q[0].Status -ne 'Ok') { throw 'PowerShell package health check failed.' }
+            Probe 'PRESENT'
+            Note 'Fixed production ResetScript and independent native probe: PASS'
+            Note 'Full GUI Execute path, new RC binary and mailbox sign-in: NOT TESTED in this run.'
           } finally {
             try {
               if ($owns) {
