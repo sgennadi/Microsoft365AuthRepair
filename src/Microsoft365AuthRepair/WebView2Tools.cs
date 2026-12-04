@@ -430,15 +430,18 @@ internal sealed class WebView2ToolsForm : Form
         missingObservedUtc = null;
         lastRuntime = null;
         setupState = "UNKNOWN";
+        output.Clear();
         try
         {
             var result = await WebView2InitializationProbe.CaptureAsync(target);
+            // Keep worker evidence even if the follow-up registry scan fails.
+            output.Text = WebView2InitializationProbe.Format(result);
             if (result == WebView2InitializationProbe.Result.RuntimeNotFound)
                 missingObservedUtc = DateTimeOffset.UtcNow;
             lastRuntime = await Task.Run(() => WebView2RuntimeProbe.Capture(target));
             setupState = await Task.Run(() => WebView2SetupService.PendingState(target));
             output.AppendText(Environment.NewLine + Environment.NewLine +
-                WebView2InitializationProbe.Format(result) + Environment.NewLine +
+                lastRuntime.Format() + Environment.NewLine +
                 "Setup state: " + setupState + Environment.NewLine +
                 WebView2SetupService.FormatEligibility(lastRuntime, missingObservedUtc, DateTimeOffset.UtcNow));
             status.Text = T("Initialization sample ended. Actual application sign-in is not tested.",
@@ -446,7 +449,13 @@ internal sealed class WebView2ToolsForm : Form
                 "בדיקת האתחול הסתיימה. הכניסה ליישום לא נבדקה.");
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
-        { status.Text = T("Initialization check unavailable.", "Проверка запуска недоступна.", "בדיקת האתחול אינה זמינה."); }
+        {
+            missingObservedUtc = null;
+            lastRuntime = null;
+            setupState = "UNKNOWN";
+            output.AppendText(Environment.NewLine + "Follow-up local evidence unavailable. Installation not eligible.");
+            status.Text = T("Initialization or follow-up check incomplete.", "Проверка запуска или повторная диагностика не завершена.", "בדיקת האתחול או הבדיקה החוזרת לא הושלמה.");
+        }
         finally { working = false; UpdateButtons(); }
     }
 
@@ -473,8 +482,12 @@ internal sealed class WebView2ToolsForm : Form
             "להתקין את Evergreen החסר באמצעות המתקין הנבחר של Microsoft? סגור יישומי Microsoft 365. בצע רק במחשב שאתה מורשה לנהל. לפני הפעלה ייבדקו עותק מקומי וחתימת Microsoft. היישום אינו מבקש הרשאה מוגברת; Windows והמתקין עשויים להחיל כללים משלהם. אין ניסיונות חוזרים אוטומטיים."),
             Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         var stamp = missingObservedUtc;
+        var before = lastRuntime;
         working = true;
         missingObservedUtc = null;
+        lastRuntime = null;
+        setupState = "UNKNOWN";
+        output.Text = before is null ? "" : "Before setup:" + Environment.NewLine + before.Format();
         UpdateButtons();
         status.Text = T("Checking prerequisites and installer trust...", "Проверка условий и подписи установщика...", "בודק תנאים ואמון במתקין...");
         try
@@ -485,12 +498,17 @@ internal sealed class WebView2ToolsForm : Form
                 "Installer exit is not proof of Runtime initialization or app sign-in. No automatic retry.");
             lastRuntime = await Task.Run(() => WebView2RuntimeProbe.Capture(target));
             setupState = await Task.Run(() => WebView2SetupService.PendingState(target));
-            output.AppendText(Environment.NewLine + lastRuntime.Format() + Environment.NewLine + "Setup state: " + setupState);
+            output.AppendText(Environment.NewLine + Environment.NewLine +
+                "After setup:" + Environment.NewLine + lastRuntime.Format() + Environment.NewLine +
+                "Setup state: " + setupState + Environment.NewLine +
+                WebView2SetupService.FormatFollowUp(before, lastRuntime, setupState));
             status.Text = T("Setup attempt ended or was blocked. Review results.", "Попытка установки завершена или заблокирована. Проверьте результат.", "ניסיון ההתקנה הסתיים או נחסם. בדוק תוצאה.");
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             setupState = "UNKNOWN";
+            lastRuntime = null;
+            output.AppendText(Environment.NewLine + WebView2SetupService.FormatFollowUp(before, null, setupState));
             status.Text = T("Setup state unverified. Do not retry before review.", "Состояние установки не подтверждено. Не повторяйте до проверки.", "מצב התקנה לא אומת. אין לחזור לפני בדיקה.");
         }
         finally { working = false; UpdateButtons(); }
@@ -506,16 +524,31 @@ internal sealed class WebView2ToolsForm : Form
             Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         working = true;
         missingObservedUtc = null;
+        lastRuntime = null;
+        setupState = "UNKNOWN";
         UpdateButtons();
+        status.Text = T("Reviewing setup and rechecking Runtime...", "Проверка предыдущей установки и Runtime...", "בודק התקנה קודמת וסביבת ריצה...");
         try
         {
             bool reviewed = await Task.Run(() => WebView2SetupService.Acknowledge(target));
             setupState = await Task.Run(() => WebView2SetupService.PendingState(target));
-            status.Text = reviewed
-                ? T("Pending record acknowledged. Run a new Check and initialization test.", "Запись подтверждена. Выполните новый Check и тест запуска.", "הרשומה אושרה. בצע בדיקה ואתחול מחדש.")
-                : T("Pending record not cleared. Review active setup or contact IT.", "Запись не снята. Проверьте установку или обратитесь к IT.", "הרשומה לא נוקתה. בדוק התקנה פעילה או פנה ל-IT.");
+            lastRuntime = await Task.Run(() => WebView2RuntimeProbe.Capture(target));
+            output.AppendText(Environment.NewLine + Environment.NewLine +
+                "Pending setup acknowledgement: " + (reviewed ? "ACKNOWLEDGED" : "NOT_CLEARED") +
+                Environment.NewLine + lastRuntime.Format() + Environment.NewLine +
+                "Setup state: " + setupState + Environment.NewLine +
+                WebView2SetupService.FormatFollowUp(null, lastRuntime, setupState));
+            status.Text = reviewed && setupState == "CLEAR"
+                ? T("Runtime rechecked. Review the recommended next action.", "Runtime проверен повторно. Выполните рекомендованное действие.", "סביבת הריצה נבדקה שוב. בדוק את הפעולה המומלצת.")
+                : T("Pending setup not confirmed. Review results or contact IT.", "Предыдущая установка не подтверждена. Проверьте результат или обратитесь к IT.", "ההתקנה הקודמת לא אומתה. בדוק תוצאות או פנה ל-IT.");
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { setupState = "UNKNOWN"; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            setupState = "UNKNOWN";
+            lastRuntime = null;
+            output.AppendText(Environment.NewLine + WebView2SetupService.FormatFollowUp(null, null, setupState));
+            status.Text = T("Setup follow-up unavailable.", "Повторная проверка установки недоступна.", "בדיקת ההמשך אינה זמינה.");
+        }
         finally { working = false; UpdateButtons(); }
     }
 

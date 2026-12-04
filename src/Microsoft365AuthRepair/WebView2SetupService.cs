@@ -36,6 +36,37 @@ internal static class WebView2SetupService
             ? "Missing Runtime candidate. Additional management, process and installer trust checks are required before launch."
             : "Automatic installation not eligible: requires both registrations absent, no listed policy and a fresh SDK RuntimeNotFound result. For an existing/shared Runtime, use Windows Settings or IT.";
 
+    // Registry evidence is not controller initialization or sign-in.
+    internal static string RegistrationChange(WebView2RuntimeSnapshot? before, WebView2RuntimeSnapshot? after)
+    {
+        static bool Known(WebView2RuntimeSnapshot? snapshot) => snapshot is not null &&
+            (snapshot.Machine.State is "PRESENT" or "NOT_REGISTERED") &&
+            (snapshot.User.State is "PRESENT" or "NOT_REGISTERED");
+        if (!Known(after)) return "REGISTRATION_UNVERIFIED";
+        if (after!.Machine.State == "NOT_REGISTERED" && after.User.State == "NOT_REGISTERED")
+            return "REGISTRATION_ABSENT";
+        if (!Known(before)) return "REGISTRATION_PRESENT_BASELINE_UNAVAILABLE";
+        return before!.Machine != after.Machine || before.User != after.User
+            ? "REGISTRATION_VERSION_OR_SCOPE_CHANGED" : "REGISTRATION_UNCHANGED";
+    }
+
+    internal static string NextAction(WebView2RuntimeSnapshot? after, string pendingState)
+    {
+        if (pendingState == "PENDING") return "REVIEW_PENDING_SETUP";
+        if (pendingState != "CLEAR") return "CHECK_SETUP_STATE_OR_CONTACT_IT";
+        if (after is null || after.Machine.State is not ("PRESENT" or "NOT_REGISTERED") ||
+            after.User.State is not ("PRESENT" or "NOT_REGISTERED"))
+            return "RECHECK_LOCAL_REGISTRATION";
+        return after.Machine.State == "PRESENT" || after.User.State == "PRESENT"
+            ? "TEST_ISOLATED_INITIALIZATION" : "RECHECK_MISSING_RUNTIME_NO_AUTOMATIC_RETRY";
+    }
+
+    internal static string FormatFollowUp(WebView2RuntimeSnapshot? before, WebView2RuntimeSnapshot? after,
+        string pendingState) =>
+        "Registration outcome: " + RegistrationChange(before, after) + Environment.NewLine +
+        "Next action: " + NextAction(after, pendingState) + Environment.NewLine +
+        "Registration changes do not prove Runtime initialization, installation completion or app sign-in. No automatic setup retry.";
+
     private static bool LocalManagementHintsAbsent()
     {
         try
@@ -274,6 +305,21 @@ internal static class WebView2SetupService
             !Eligible(snapshot with { Machine = missing with { State = "UNKNOWN" } }, now, now) &&
             !Eligible(snapshot with { User = new("PRESENT", "142.0.1.2") }, now, now) &&
             !Eligible(snapshot with { Policy32 = policy with { Install = "DISABLED" } }, now, now) &&
-            !Eligible(snapshot with { Policy64 = policy with { Update = "UNKNOWN" } }, now, now);
+            !Eligible(snapshot with { Policy64 = policy with { Update = "UNKNOWN" } }, now, now) &&
+            RegistrationChange(snapshot, snapshot) == "REGISTRATION_ABSENT" &&
+            RegistrationChange(snapshot, snapshot with { User = new("PRESENT", "142.0.1.2") }) == "REGISTRATION_VERSION_OR_SCOPE_CHANGED" &&
+            RegistrationChange(null, snapshot with { User = new("PRESENT", "142.0.1.2") }) == "REGISTRATION_PRESENT_BASELINE_UNAVAILABLE" &&
+            RegistrationChange(snapshot, snapshot with { Machine = missing with { State = "UNKNOWN" } }) == "REGISTRATION_UNVERIFIED" &&
+            RegistrationChange(null, null) == "REGISTRATION_UNVERIFIED" &&
+            RegistrationChange(snapshot with { User = new("PRESENT", "142.0.1.2") },
+                snapshot with { User = new("PRESENT", "142.0.1.2") }) == "REGISTRATION_UNCHANGED" &&
+            NextAction(snapshot, "PENDING") == "REVIEW_PENDING_SETUP" &&
+            NextAction(snapshot, "UNKNOWN") == "CHECK_SETUP_STATE_OR_CONTACT_IT" &&
+            NextAction(null, "CLEAR") == "RECHECK_LOCAL_REGISTRATION" &&
+            NextAction(snapshot, "CLEAR") == "RECHECK_MISSING_RUNTIME_NO_AUTOMATIC_RETRY" &&
+            NextAction(snapshot with { User = new("PRESENT", "142.0.1.2") }, "CLEAR") == "TEST_ISOLATED_INITIALIZATION" &&
+            NextAction(snapshot with { Machine = missing with { State = "UNKNOWN" }, User = new("PRESENT", "142.0.1.2") }, "CLEAR")
+                == "RECHECK_LOCAL_REGISTRATION" &&
+            FormatFollowUp(snapshot, snapshot, "PENDING").Contains("No automatic setup retry", StringComparison.Ordinal);
     }
 }

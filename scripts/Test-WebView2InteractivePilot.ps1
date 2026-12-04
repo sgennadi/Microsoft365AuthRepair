@@ -149,13 +149,18 @@ try {
     $packageCleanup = 'NOT_CREATED'
     if ($ownDirectory) {
         $packageCleanup = 'UNVERIFIED'
-        if ($canClean -and (Test-LocalDirectory $scratch)) {
-            try {
-                if ($null -ne $exe -and [IO.File]::Exists($exe)) { [IO.File]::Delete($exe) }
+        try {
+            if ($canClean -and (Test-LocalDirectory $scratch)) {
+                if ($null -ne $exe -and [IO.File]::Exists($exe)) {
+                    if ([IO.File]::GetAttributes($exe) -band [IO.FileAttributes]::ReparsePoint) {
+                        throw 'Package file is redirected.'
+                    }
+                    [IO.File]::Delete($exe)
+                }
                 [IO.Directory]::Delete($scratch, $false)
                 $packageCleanup = 'REMOVED'
-            } catch { }
-        }
+            }
+        } catch { }
     }
     Write-Output "M365_PILOT_RESULT=$outcome"
     Write-Output "M365_PILOT_EXIT=$code"
