@@ -224,7 +224,9 @@ internal sealed partial class MainForm
     {
         simpleTitle.Text = UiStrings.T("title");
         simpleVersion.Text = $"v{Repair.Version} · " +
-            (UpdaterIntegration.InstalledIsPreview ? "Preview" : "Stable");
+            (UpdaterIntegration.InstalledIsPreview
+                ? UpdateUiText.T("Preview", "Предварительная", "תצוגה מקדימה")
+                : UpdateUiText.T("Stable", "Стабильная", "יציבה"));
         simpleAccount.Text = elevated
             ? UpdateUiText.T(
                 "Administrator mode. Check reads this account; scheduled user repairs are available in Advanced.",
@@ -257,8 +259,9 @@ internal sealed partial class MainForm
         updates.Text = availableUpdate is null ? UiStrings.T("updater") :
             $"{UiStrings.T("updater")}  •  v{availableUpdate.Version}";
         updates.AccessibleDescription = availableUpdate is null
-            ? "Check for Stable and Preview updates"
-            : $"Update available: {availableUpdate.Version}";
+            ? UpdateUiText.T("Check for Stable and Preview updates", "Проверить стабильные и предварительные версии", "בדוק עדכונים יציבים ומקדימים")
+            : UpdateUiText.T($"Update available: {availableUpdate.Version}",
+                $"Доступно обновление: {availableUpdate.Version}", $"עדכון זמין: {availableUpdate.Version}");
         updates.AccessibleName = updates.Text;
         simpleUpdate.Text = availableUpdate is null
             ? UpdateUiText.T("Updates", "Обновления", "עדכונים")
@@ -383,6 +386,15 @@ internal sealed partial class MainForm
             "Stopping read-only checks. No changes were made.",
             "Останавливаю ожидание диагностики. Изменений нет.",
             "עצירת האבחון לקריאה בלבד. לא נעשו שינויים."), UiGlyph.Info);
+    }
+
+    // Only the explicit CI visual fixture uses this entry point. No repair
+    // or scope wizard is invoked; it uses the normal mode-switch layout.
+    internal bool SelectVisualFixtureMode(bool advanced)
+    {
+        if (!visualFixture) return false;
+        SwitchView(advanced);
+        return advancedMode == advanced;
     }
 
     internal bool SimpleModeSelfTest()

@@ -60,6 +60,8 @@ internal static class Program
                 return IsolatedDeviceProbe.RunReadOnlyWorker(args[1]);
             // First-logon auto-repair was removed: users without an existing
             // Windows profile have no previous WAM cache to recover.
+            if (args.Length == 2 && args[0] == "--ui-visual-self-test")
+                return UiVisualFixture.Run(args[1]);
             if (args.Length == 1 && args[0] == "--ui-self-test")
             {
                 Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);

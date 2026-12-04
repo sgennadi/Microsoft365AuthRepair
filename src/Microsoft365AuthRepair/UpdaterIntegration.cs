@@ -134,7 +134,8 @@ internal static class UpdateUiText
 
     internal static string FormatWhatsNew(string notes)
     {
-        if (string.IsNullOrWhiteSpace(notes)) return "No change details supplied.";
+        if (string.IsNullOrWhiteSpace(notes)) return T("No change details supplied.",
+            "Описание изменений отсутствует.", "לא סופקו פרטי שינויים.");
         var all = new List<string>();
         var selected = new List<string>();
         bool section = false, seen = false;
@@ -160,7 +161,7 @@ internal static class UpdateUiText
             else if (!seen) all.Add(item);
         }
         var list = selected.Count > 0 ? selected : all;
-        return list.Count == 0 ? "See release page for details." :
+        return list.Count == 0 ? T("See release page for details.", "Подробности на странице релиза.", "פרטים בדף הגרסה.") :
             string.Join(Environment.NewLine, list.Take(12).Select((x, i) => $"{i + 1}. {x}"));
     }
 
@@ -235,9 +236,11 @@ internal sealed class UpdateCenter : Form
 
     // A null preference uses the installed build's channel. Explicit
     // Stable-only is preserved during an elevated update handoff.
-    internal UpdateCenter(bool autoUpdate = false, bool? includePreviews = null)
+    internal UpdateCenter(bool autoUpdate = false, bool? includePreviews = null, bool visualFixture = false)
     {
-        Text = $"Microsoft 365 Auth Repair v{Repair.Version} - Updates";
+        Text = $"Microsoft 365 Auth Repair v{Repair.Version} - " + UiStrings.T("updater");
+        RightToLeft = UiStrings.Language == "he" ? RightToLeft.Yes : RightToLeft.No;
+        RightToLeftLayout = UiStrings.Language == "he";
         Font = UiTheme.BodyFont();
         AutoScaleMode = AutoScaleMode.Dpi;
         MinimumSize = new Size(760, 520);
@@ -246,7 +249,7 @@ internal sealed class UpdateCenter : Form
         StartPosition = FormStartPosition.CenterParent;
         ResponsiveLayout.FitInitialWindow(this, new Size(1140, 780),
             new Size(1440, 1040), widthFraction: 0.90, heightFraction: 0.92);
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true,
+        var root = new TableLayoutPanel { Dock = DockStyle.Top,
             Padding = new Padding(18), ColumnCount = 1, RowCount = 8 };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (int i = 0; i < 7; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -274,7 +277,7 @@ internal sealed class UpdateCenter : Form
         top.Controls.Add(UiTheme.Caption(UpdateUiText.T("Channel:", "Канал:", "ערוץ:")));
         channel.Items.AddRange([
             UpdateUiText.T("Stable", "Стабильная", "יציבה"),
-            "Preview + Stable"
+            UpdateUiText.T("Preview + Stable", "Предварительные + стабильные", "מקדימה + יציבה")
         ]);
         channel.SelectedIndex = (includePreviews ?? UpdaterIntegration.InstalledIsPreview) ? 1 : 0;
         top.Controls.Add(channel);
@@ -313,7 +316,40 @@ internal sealed class UpdateCenter : Form
         root.Controls.Add(UiTheme.Caption(UpdateUiText.T("What's new", "Что нового", "מה חדש")), 0, 6);
         changes.Text = UpdateUiText.ForMultilineBox(UpdateUiText.CurrentChangelog());
         root.Controls.Add(changes, 0, 7);
-        Controls.Add(ResponsiveLayout.Center(this, root, 1320));
+        // As in the other tool windows, the outer viewport owns scrolling.
+        // A small work area or longer translation must not clip the notes.
+        var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+        viewport.Controls.Add(root);
+        Controls.Add(ResponsiveLayout.Center(this, viewport, 1320));
+        bool fitting = false;
+        void Fit()
+        {
+            if (fitting || IsDisposed || Disposing || viewport.ClientSize.Width <= 0 ||
+                viewport.ClientSize.Height <= 0) return;
+            fitting = true;
+            try
+            {
+                int dpi = IsHandleCreated ? Math.Max(96, DeviceDpi) : 96;
+                int Scale(int value) => (int)Math.Ceiling(value * dpi / 96d);
+                int inner = Math.Max(100, viewport.ClientSize.Width - root.Padding.Horizontal - Scale(24));
+                foreach (var label in new[] { installed, available, status, bytesText })
+                    if (label.MaximumSize.Width != inner) label.MaximumSize = new Size(inner, 0);
+                AppToolsLayout.FitButtons(actions, inner);
+                int minimum = root.Padding.Vertical + Math.Max(Scale(180), changes.MinimumSize.Height) +
+                    changes.Margin.Vertical;
+                foreach (Control control in root.Controls)
+                    if (!ReferenceEquals(control, changes))
+                        minimum += control.GetPreferredSize(new Size(inner, 0)).Height + control.Margin.Vertical;
+                int height = Math.Max(viewport.ClientSize.Height, minimum);
+                if (root.Height != height) root.Height = height;
+            }
+            finally { fitting = false; }
+        }
+        viewport.SizeChanged += (_, _) => Fit();
+        root.Layout += (_, _) => Fit();
+        DpiChanged += (_, _) => Fit();
+        Shown += (_, _) => Fit();
+        Fit();
         UiIcons.SetWindowIcon(this);
         UiIcons.Assign(download, UiGlyph.Updates, primary: true);
         download.UseMnemonic = false;
@@ -326,16 +362,21 @@ internal sealed class UpdateCenter : Form
             "Checks the GitHub release SHA-256 and architecture, then installs with rollback. Independent publisher signature is not verified.",
             "Проверяет SHA-256 релиза GitHub и архитектуру, затем устанавливает с возможностью отката. Независимая подпись издателя не проверяется.",
             "בודק SHA-256 של גרסת GitHub וארכיטקטורה, ואז מתקין עם אפשרות שחזור. חתימת המפרסם אינה מאומתת באופן עצמאי."));
-        tips.SetToolTip(channel, "Preview installations check Preview then Stable; the highest newer version wins. Stable-only can be selected manually.");
+        tips.SetToolTip(channel, UpdateUiText.T(
+            "Preview installations check Preview then Stable; the highest newer version wins. Stable-only can be selected manually.",
+            "Предварительная версия проверяет оба канала, выбирая наиболее новую версию. Можно выбрать только стабильный канал.",
+            "גרסה מקדימה בודקת את שני הערוצים ובוחרת את החדשה ביותר. ניתן לבחור רק בערוץ היציב."));
+        Disposed += (_, _) => tips.Dispose();
         download.Enabled = page.Enabled = folder.Enabled = cancel.Enabled = false;
         cancel.Visible = false;
-        refresh.LinkClicked += async (_, _) => await CheckAsync();
+        if (visualFixture) refresh.Enabled = channel.Enabled = false;
+        refresh.LinkClicked += async (_, _) => { if (!visualFixture) await CheckAsync(); };
         download.Click += async (_, _) => await UpdateAsync();
         cancel.Click += (_, _) => active?.Cancel();
         channel.SelectedIndexChanged += async (_, _) =>
         {
             // Selecting Stable or Preview+Stable immediately performs a check.
-            if (!busy) await CheckAsync();
+            if (!busy && !visualFixture) await CheckAsync();
         };
         page.Click += (_, _) =>
         {
@@ -349,7 +390,7 @@ internal sealed class UpdateCenter : Form
                     $"/select,\"{staged.ArchivePath}\"") { UseShellExecute = true });
         };
         FormClosing += (_, _) => active?.Cancel();
-        Shown += async (_, _) =>
+        if (!visualFixture) Shown += async (_, _) =>
         {
             // Privileged replacement is disabled; elevated UI may check releases only.
             await CheckAsync();
@@ -425,7 +466,8 @@ internal sealed class UpdateCenter : Form
         catch (Exception ex)
         {
             available.Text = UpdateUiText.T("Available: unknown", "Доступно: неизвестно", "זמין: לא ידוע");
-            status.Text = $"GitHub check failed ({ex.GetType().Name}).";
+            status.Text = UpdateUiText.T($"GitHub check failed ({ex.GetType().Name}).",
+                $"Не удалось проверить GitHub ({ex.GetType().Name}).", $"בדיקת GitHub נכשלה ({ex.GetType().Name}).");
         }
         finally
         {

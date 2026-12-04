@@ -6,7 +6,8 @@ namespace Microsoft365AuthRepair;
 internal sealed partial class MainForm : Form
 {
     private readonly bool elevated = Identity.IsElevated();
-    private readonly DesktopUser desktopUser = UserScopeSupport.Resolve();
+    private readonly DesktopUser desktopUser;
+    private readonly bool visualFixture;
     private readonly Label title = UiTheme.Caption(string.Empty, true);
     private readonly Label subtitle = UiTheme.Caption(string.Empty);
     private readonly Label account = UiTheme.Caption(string.Empty);
@@ -190,8 +191,10 @@ internal sealed partial class MainForm : Form
 
     internal MainForm(bool preferAllUsers = false,
         bool usePowerShellTasks = false, bool scheduleOnlyAtLogon = false,
-        AllUsersWizardAction pendingAction = AllUsersWizardAction.SaveOnly)
+        AllUsersWizardAction pendingAction = AllUsersWizardAction.SaveOnly, bool visualFixture = false)
     {
+        this.visualFixture = visualFixture;
+        desktopUser = visualFixture ? new DesktopUser("Fixture user", "", false) : UserScopeSupport.Resolve();
         this.pendingAction = pendingAction;
         allUsersTaskMethod = usePowerShellTasks ? ScheduledWorkerMode.PowerShell : ScheduledWorkerMode.Exe;
         allUsersScheduleOnly = scheduleOnlyAtLogon;
@@ -695,7 +698,7 @@ internal sealed partial class MainForm : Form
             ApplyText();
         };
         updateTimer.Tick += async (_, _) => await CheckForUpdatesAsync();
-        Shown += async (_, _) =>
+        if (!visualFixture) Shown += async (_, _) =>
         {
             // A successful update retains its rollback .bak until this
             // exact installed version has opened a real interactive UI.
@@ -714,7 +717,7 @@ internal sealed partial class MainForm : Form
             await CheckForUpdatesAsync();
         };
         ApplyText();
-        var lastUpdate = UpdateHandoff.ConsumeResult();
+        var lastUpdate = visualFixture ? null : UpdateHandoff.ConsumeResult();
         if (lastUpdate is not null) ShowStatus(lastUpdate, lastUpdate.StartsWith("Updated successfully", StringComparison.Ordinal)
             ? UiGlyph.Success : UiGlyph.Error);
     }
