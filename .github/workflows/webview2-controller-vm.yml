@@ -1,0 +1,51 @@
+name: WebView2 - actual packaged controller on disposable Windows VM
+on:
+  push:
+    branches: [feature/v1.0.12-smart-repair]
+    paths:
+      - '.github/workflows/webview2-controller-vm.yml'
+      - 'tests/WebView2VmController.ps1'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  controller:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Checkout test harness
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Fetch and verify exact successful preview artifact (unchanged controller code)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = 'sgennadi/Microsoft365AuthRepair'
+          if ($env:GITHUB_REPOSITORY -cne $repo -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Requires the disposable hosted x64 Windows VM.' }
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $run = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/actions/runs/47294888786" -Headers $headers
+          if ($run.head_sha -cne '2c5009ea0aee49bf0168059b020465a74d14900d' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success') { throw 'Source artifact run not verified.' }
+          $root = Join-Path $env:RUNNER_TEMP ('webview2-controller-' + [guid]::NewGuid().ToString('N'))
+          New-Item -Path $root -ItemType Directory | Out-Null
+          $archive = Join-Path $root 'verified-artifact.zip'
+          Invoke-WebRequest -Uri "https://api.github.com/repos/$repo/actions/artifacts/15820823395/zip" -Headers $headers -MaximumRedirection 5 -TimeoutSec 180 -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine '42259839bd0f27c130ccdc0ba1e235373a6781bd15a7ed2320751791940218f2') { throw 'Exact artifact digest mismatch; no EXE will run.' }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $root 'package')
+          $package = Join-Path $root 'package'
+          $zip = Join-Path $package 'Microsoft365AuthRepair-win-x64.zip'
+          $lines = @(Get-Content -LiteralPath (Join-Path $package 'SHA256SUMS.txt') | Where-Object { $_ -match '^[0-9a-fA-F]{64}\s+Microsoft365AuthRepair-win-x64\.zip$' })
+          if ($lines.Count -ne 1 -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $lines[0].Substring(0,64)) { throw 'Inner x64 ZIP digest mismatch.' }
+          $z = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            if ($z.Entries.Count -ne 1 -or $z.Entries[0].FullName -cne 'Microsoft365AuthRepair.exe') { throw 'Unexpected x64 package content.' }
+            $exe = Join-Path $root 'Microsoft365AuthRepair.exe'
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($z.Entries[0], $exe)
+          } finally { $z.Dispose() }
+          Write-Host "Verified source commit 2c5009ea0aee49bf0168059b020465a74d14900d; EXE SHA256=$((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)"
+          "WEBVIEW2_TEST_EXE=$exe" >> $env:GITHUB_ENV
+      - name: Run production initialization worker using existing limited interactive context
+        shell: pwsh
+        run: ./tests/WebView2VmController.ps1
