@@ -1,0 +1,64 @@
+name: Updater real Stable to RC binary transaction
+on:
+  push:
+    branches: [lab/outlook-vm-recovery]
+    paths:
+      - '.github/workflows/updater-real-binary-lab.yml'
+      - 'tests/UpdaterRealBinaryLab/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  transaction:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          repository: sgennadi/TermsrvPatcherUnified
+          ref: 65cceb96cba8524ede659961df2e3814c9c5355c
+          path: upstream/TermsrvPatcherUnified
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - name: Download previously verified context-corrected RC artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: Microsoft365AuthRepair-v1.0.12-rc.1-x64-arm64
+          run-id: 47427974571
+          github-token: ${{ github.token }}
+          path: rc-package
+      - name: Verify exact package inputs and test real EXE replacement and rollback
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:GITHUB_REPOSITORY -cne 'sgennadi/Microsoft365AuthRepair' -or $env:GITHUB_REF -cne 'refs/heads/lab/outlook-vm-recovery' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') {throw 'Dedicated Windows lab required.'}
+          $headers=@{Authorization=('Bearer '+$env:GH_TOKEN);Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          $uri=$env:GITHUB_API_URL+'/repos/sgennadi/Microsoft365AuthRepair'
+          $run=Invoke-RestMethod -Uri ($uri+'/actions/runs/47427974571') -Headers $headers -TimeoutSec 20
+          if ($run.head_sha -cne '1d45e17a4829555b80022b24a255cd5d7af1b447') {throw 'Wrong RC source.'}
+          $jobs=@((Invoke-RestMethod -Uri ($uri+'/actions/runs/47427974571/jobs') -Headers $headers -TimeoutSec 20).jobs | Where-Object {$_.name -eq 'windows-publish' -and $_.conclusion -eq 'success'})
+          if ($jobs.Count -ne 1) {throw 'Verified RC build unavailable.'}
+          $rc=(Resolve-Path -LiteralPath 'rc-package/Microsoft365AuthRepair-win-x64.zip').Path
+          $sum=@(Get-Content -LiteralPath 'rc-package/SHA256SUMS.txt' | Where-Object {$_ -match '^[a-fA-F0-9]{64}\s+Microsoft365AuthRepair-win-x64\.zip$'})
+          if ($sum.Count -ne 1 -or (Get-FileHash -LiteralPath $rc).Hash -ine $sum[0].Substring(0,64)) {throw 'RC SHA-256 mismatch.'}
+          $stable=Join-Path $env:RUNNER_TEMP 'm365-updater-lab-stable.zip'
+          if (Test-Path -LiteralPath $stable) {throw 'Unexpected existing fixture.'}
+          try {
+            & curl.exe --fail --silent --show-error --location --max-redirs 5 --proto '=https' --proto-redir '=https' --connect-timeout 20 --max-time 180 --max-filesize 536870912 --output $stable 'https://github.com/sgennadi/Microsoft365AuthRepair/releases/download/v1.0.10/Microsoft365AuthRepair-win-x64.zip'
+            if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $stable).Hash -ine '6efacc48e7e4fb9243d10fef394e85733255cd0cb3c4ee9570b94c376428b751') {throw 'Pinned Stable download not verified.'}
+            Write-Host 'Exact real Stable and RC packages verified; no published RC assumed.'
+            dotnet run --project tests/UpdaterRealBinaryLab/UpdaterRealBinaryLab.csproj -c Release -- $stable $rc
+            if ($LASTEXITCODE -ne 0) {throw 'Real binary transaction laboratory failed.'}
+          } finally {
+            if (Test-Path -LiteralPath $stable -PathType Leaf) {Remove-Item -LiteralPath $stable -Force}
+          }
+          Write-Host 'Test-only common-module transactions. Production non-elevated helper, live release discovery, restart and publisher signature NOT TESTED.'
