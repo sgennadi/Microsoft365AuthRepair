@@ -17,6 +17,7 @@ internal sealed record ReadOnlyDiagnosticResult(
 {
     // Optional current-user GUI evidence, not required for unrelated repair.
     internal WebView2RuntimeSnapshot? WebView2 { get; init; }
+    internal RecentRepairSnapshot? RecentHistory { get; init; }
 }
 
 internal sealed record DiagnosticSectionProgress(int Completed, int Total, string LastCompleted, bool Verified);
@@ -33,6 +34,10 @@ internal static class ReadOnlyDiagnosticScan
     private static Task<string?>? wamInFlight;
     private static Task<OfficeResult?>? officeInFlight;
     private static Task<WebView2RuntimeSnapshot?>? webView2InFlight;
+    private static Task<RecentRepairSnapshot?>? historyInFlight;
+
+    internal static Task<RecentRepairSnapshot?> StartHistory(DesktopUser target) =>
+        SingleFlight(ref historyInFlight, () => RecentRepairAdvice.Capture(target));
 
 
     // A timed-out provider can remain blocked. Do not start unlimited
@@ -119,6 +124,8 @@ internal static class ReadOnlyDiagnosticScan
         var webView2 = currentDesktopUser && webView2Target is { } target
             ? SingleFlight(ref webView2InFlight, () => WebView2RuntimeProbe.Capture(target))
             : Task.FromResult<WebView2RuntimeSnapshot?>(null);
+        var history = currentDesktopUser && webView2Target is { } historyTarget
+            ? StartHistory(historyTarget) : Task.FromResult<RecentRepairSnapshot?>(null);
         var tpm = IsolatedDeviceProbe.CaptureAsync(deviceProgress,
             cancellationToken);
         var network = Task.Run(async () =>
@@ -169,7 +176,7 @@ internal static class ReadOnlyDiagnosticScan
 
         return new(wamReport, officeInfo?.License, officeInfo?.Activation,
             networkInfo, deviceInfo?.Snapshot ?? TpmBitLockerSnapshot.Unknown,
-            missing.ToArray(), deadlineReached) { WebView2 = Successful(webView2) };
+            missing.ToArray(), deadlineReached) { WebView2 = Successful(webView2), RecentHistory = Successful(history) };
     }
 
     internal static bool SelfTest()

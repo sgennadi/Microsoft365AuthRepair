@@ -27,6 +27,7 @@ internal sealed partial class MainForm : Form
     private OfficeActivationHealth? lastOfficeActivation;
     private RepairPreflight? lastPreflight;
     private WebView2RuntimeSnapshot? lastWebView2;
+    private RecentRepairSnapshot? lastRecentHistory;
     private TpmBitLockerSnapshot? lastDeviceProtection;
     // The device card may push Activity below the fold on smaller 200%-DPI
     // windows. A compact status-banner link jumps to the existing journal;
@@ -499,6 +500,7 @@ internal sealed partial class MainForm : Form
             lastComparisonSnapshot = null;
             UpdateComparisonLink();
             lastWebView2 = null;
+            lastRecentHistory = null;
             signInScenario = SignInScenarioEvidence.Empty;
             lastDirectRepair = null;
             appSignInReportedWorking = appSignInReportedFailed = awaitingAppSignInCheck = false;
@@ -558,6 +560,15 @@ internal sealed partial class MainForm : Form
             if (busy || scope.SelectedIndex != 0 || !lastDiagnosticComplete ||
                 appSignInReportedWorking || lastSmartDecision is null ||
                 (elevated && !desktopUser.SameAsProcess)) return;
+            if (lastSmartDecision.Action == SmartRepairAction.ReviewRepairHistory)
+            {
+                if (elevated || !desktopUser.SameAsProcess) return;
+                using var viewer = new LocalRepairHistoryForm();
+                viewer.ShowDialog(this);
+                lastRecentHistory = null;
+                if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+                return;
+            }
             if (lastSmartDecision.Action == SmartRepairAction.ReviewOneDrive)
             {
                 OpenGuidedOneDrive();
@@ -582,6 +593,8 @@ internal sealed partial class MainForm : Form
             {
                 using var toolsWindow = new OutlookToolsForm(desktopUser, elevated);
                 toolsWindow.ShowDialog(this);
+                lastRecentHistory = null;
+                if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
                 return;
             }
             if (!lastSmartDecision.SafeToOfferRepair) return;
@@ -887,6 +900,8 @@ internal sealed partial class MainForm : Form
         // is launched by selecting the scenario or opening the window.
         using var viewer = new OneDriveRepairForm(signInScenario);
         viewer.ShowDialog(this);
+        lastRecentHistory = null;
+        if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
     }
 
     private static bool CanUseTeamsScenario(SmartRepairDecision? decision, SignInScenarioEvidence scenario,
@@ -909,6 +924,8 @@ internal sealed partial class MainForm : Form
             eligible ? signInScenario : SignInScenarioEvidence.Empty,
             eligible ? diagnosticStartedUtc : null);
         viewer.ShowDialog(this);
+        lastRecentHistory = null;
+        if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
     }
 
     private void EditSignInSymptoms()
@@ -951,6 +968,7 @@ internal sealed partial class MainForm : Form
 
         lastReportedApplication = app;
         lastReportedTrial = trial;
+        lastRecentHistory = null; // A report may supersede a cached history hint.
         if (lastComparison is { } comparison &&
             comparison.TryReportApplication(app, trial) is { } recorded)
         {
@@ -1091,6 +1109,10 @@ internal sealed partial class MainForm : Form
         smartExplanation.Text = lastSmartDecision.Explanation +
             Environment.NewLine + UpdateUiText.T("Next: ", "Дальше: ", "הבא: ") +
             lastSmartDecision.NextAction;
+        if (scope.SelectedIndex == 0 && !elevated && desktopUser.SameAsProcess &&
+            !appSignInReportedWorking &&
+            RecentRepairAdvice.ForDecision(lastRecentHistory, lastSmartDecision.Action, DateTimeOffset.UtcNow) is { } historyHint)
+            smartExplanation.Text += Environment.NewLine + Environment.NewLine + historyHint.Format();
         preflightSummary.Text = FormatPreflight(lastPreflight);
         if (lastPreflight?.Services is { } services)
             detail.Text += Environment.NewLine + Environment.NewLine + services.Format();
@@ -1116,6 +1138,8 @@ internal sealed partial class MainForm : Form
                 "Open OneDrive Tools", "Открыть инструменты OneDrive", "פתח כלי OneDrive"),
             SmartRepairAction.ReviewTeams => UpdateUiText.T(
                 "Open Teams Tools", "Открыть инструменты Teams", "פתח כלי Teams"),
+            SmartRepairAction.ReviewRepairHistory => UpdateUiText.T(
+                "Open Repair History", "Открыть историю ремонта", "פתח היסטוריית תיקונים"),
             SmartRepairAction.ReviewWebView2 => UpdateUiText.T(
                 "Open WebView2 Tools", "Открыть инструменты WebView2", "פתח כלי WebView2"),
             SmartRepairAction.ReviewOutlook => UpdateUiText.T(
@@ -1129,7 +1153,7 @@ internal sealed partial class MainForm : Form
             (lastSmartDecision.SafeToOfferRepair ||
              lastSmartDecision.Action == SmartRepairAction.ReviewOutlook ||
              (!elevated && lastSmartDecision.Action is
-                (SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewTeams or SmartRepairAction.ReviewWebView2)));
+                (SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewTeams or SmartRepairAction.ReviewWebView2 or SmartRepairAction.ReviewRepairHistory)));
         signInSymptoms.Visible = scope.SelectedIndex == 0 && ownSession;
         smartPanel.Visible = !diagnosticsCollapsed;
         activationDetail.Text = lastOfficeActivation is null ? string.Empty :
@@ -1712,6 +1736,32 @@ internal sealed partial class MainForm : Form
             }
         }
 
+        // Fresh read for every direct limited-user WAM action, not an
+        // authorization decision from a stale Check snapshot. A bounded
+        // history read never bypasses any of the normal confirmations.
+        string historyWarning = "";
+        if (!everyone && !elevated && desktopUser.SameAsProcess)
+        {
+            SetBusy(true);
+            try
+            {
+                var history = await ReadOnlyDiagnosticScan.StartHistory(desktopUser).WaitAsync(TimeSpan.FromSeconds(3));
+                var kind = reinstall ? GuidedRepairKind.Deep : full ? GuidedRepairKind.Reset : GuidedRepairKind.Reregister;
+                if (RecentRepairAdvice.ForWam(history?.Wam, kind, DateTimeOffset.UtcNow) is { } hint)
+                    historyWarning = Environment.NewLine + Environment.NewLine + hint.Format();
+                else if (history?.Wam.State != "OK" || history.Wam.Skipped != 0)
+                    historyWarning = Environment.NewLine + Environment.NewLine + UpdateUiText.T(
+                        "Previous repair history is not fully verified.", "История предыдущих ремонтов подтверждена не полностью.", "היסטוריית התיקונים הקודמים לא אומתה במלואה.");
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                historyWarning = Environment.NewLine + Environment.NewLine + UpdateUiText.T(
+                    "Previous repair history unavailable.", "История предыдущих ремонтов недоступна.", "היסטוריית התיקונים הקודמים אינה זמינה.");
+            }
+            finally { if (!IsDisposed && !Disposing) SetBusy(false); }
+            if (IsDisposed || Disposing) return;
+        }
+
         // Even the non-destructive current-user action makes changes to AppX
         // registration and may interrupt Microsoft apps. Require a clear consent.
         if (!everyone && !full)
@@ -1723,7 +1773,7 @@ internal sealed partial class MainForm : Form
                 "? Токены и кеши входа Office НЕ удаляются, но приложения Microsoft могут закрыться. Продолжить?",
                 "לבצע רישום מחדש של Microsoft.AAD.BrokerPlugin עבור " + desktopUser.Name +
                 "? נתוני ההתחברות לא יימחקו, אך יישומי Microsoft עשויים להיסגר. להמשיך?");
-            if (MessageBox.Show(this, prompt,
+            if (MessageBox.Show(this, prompt + historyWarning,
                     UpdateUiText.T("Confirm WAM re-registration", "Подтвердите регистрацию WAM", "אישור רישום WAM מחדש"),
                     MessageBoxButtons.YesNo, MessageBoxIcon.Information, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
@@ -1765,7 +1815,7 @@ internal sealed partial class MainForm : Form
                 ? UpdateUiText.T("Confirm repair for all users", "Подтвердите восстановление всех пользователей", "אישור תיקון לכל המשתמשים")
                 : reinstall ? UpdateUiText.T("Confirm Deep WAM Repair", "Подтвердите глубокое восстановление WAM", "אשר תיקון WAM מעמיק")
                 : UiStrings.T("confirmTitle");
-            if (MessageBox.Show(this, prompt, caption, MessageBoxButtons.YesNo,
+            if (MessageBox.Show(this, prompt + historyWarning, caption, MessageBoxButtons.YesNo,
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
         }
@@ -1794,6 +1844,7 @@ internal sealed partial class MainForm : Form
         activityLink.Visible = false;
         lastRawDiagnostic = null;
         lastWebView2 = null;
+        lastRecentHistory = null;
         lastDiagnosticComplete = false;
         lastOfficeLicense = null;
         lastOfficeActivation = null;
@@ -2075,6 +2126,7 @@ internal sealed partial class MainForm : Form
         lastComparisonSnapshot = null;
         lastRawDiagnostic = null;
         lastWebView2 = null;
+        lastRecentHistory = null;
         lastDiagnosticComplete = false;
         lastOfficeLicense = null;
         lastOfficeActivation = null;
@@ -2205,6 +2257,7 @@ internal sealed partial class MainForm : Form
 
             lastRawDiagnostic = data.WamReport;
             lastWebView2 = data.WebView2;
+            lastRecentHistory = data.RecentHistory;
             lastDiagnosticComplete = data.UnverifiedSections.Length == 0 && !data.ReachedDeadline;
             lastOfficeLicense = data.OfficeLicense;
             lastOfficeActivation = data.OfficeActivation;
@@ -2285,6 +2338,7 @@ internal sealed partial class MainForm : Form
             activityJournal.Add(ActivityStep.ReadOnlyCheck, ActivityOutcome.Failed);
             lastRawDiagnostic = null;
             lastWebView2 = null;
+            lastRecentHistory = null;
             lastDiagnosticComplete = false;
             lastOfficeLicense = null;
             lastOfficeActivation = null;
