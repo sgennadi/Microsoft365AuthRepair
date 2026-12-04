@@ -1,10 +1,8 @@
 name: WebView2 - actual packaged controller on disposable Windows VM
 on:
-  push:
-    branches: [feature/v1.0.12-smart-repair]
-    paths:
-      - '.github/workflows/webview2-controller-vm.yml'
-      - 'tests/WebView2VmController.ps1'
+  # Historical fixed-artifact experiment. New preview commits use the
+  # current-artifact controller job in build.yml instead.
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
@@ -46,6 +44,7 @@ jobs:
           } finally { $z.Dispose() }
           Write-Host "Verified source commit 2c5009ea0aee49bf0168059b020465a74d14900d; EXE SHA256=$((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)"
           "WEBVIEW2_TEST_EXE=$exe" >> $env:GITHUB_ENV
+          "WEBVIEW2_TEST_SOURCE_SHA=2c5009ea0aee49bf0168059b020465a74d14900d" >> $env:GITHUB_ENV
       - name: Run production initialization worker using existing limited interactive context
         shell: pwsh
         run: ./tests/WebView2VmController.ps1

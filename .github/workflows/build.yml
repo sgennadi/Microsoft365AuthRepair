@@ -550,6 +550,117 @@ jobs:
           retention-days: 14
 
 
+  webview2-controller:
+    name: WebView2 controller integration (limited Windows VM)
+    needs: windows-publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/v1.0.12-smart-repair'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Checkout current test harness
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Download current run's verified packages
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: Microsoft365AuthRepair-v1.0.12-preview.1-x64-arm64
+          path: controller-package
+      - name: Verify current x64 package and extract actual EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Requires hosted Windows x64 VM.' }
+          $zip = (Resolve-Path 'controller-package/Microsoft365AuthRepair-win-x64.zip').Path
+          $lines = @(Get-Content -LiteralPath 'controller-package/SHA256SUMS.txt' | Where-Object { $_ -match '^[a-fA-F0-9]{64}\s+Microsoft365AuthRepair-win-x64\.zip
+    needs: windows-publish
+    # Release candidate: publication must be explicitly re-enabled for final Stable.
+    if: ${{ false }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the exact tested stable commit
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (Node 24)
+        with:
+          persist-credentials: false
+      - name: Fetch verified x64 and ARM64 packages
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0 (Node 24)
+        with:
+          name: Microsoft365AuthRepair-v1.0.10-x64-arm64
+          path: release-assets
+      - name: Validate stable version, archive contents and both SHA-256 packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
+          $version = [string]$project.Project.PropertyGroup.Version
+          if ($version -cne '1.0.10') {
+            throw "Stable v1.0.10 required, got: $version"
+          }
+          $repairVersion = Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw
+          if (-not $repairVersion.Contains('internal const string Version = "' + $version + '";')) {
+            throw 'Stable runtime version and build metadata differ.'
+          }
+          $expected = @('Microsoft365AuthRepair-win-x64.zip', 'Microsoft365AuthRepair-win-arm64.zip')
+          $checksums = @(Get-Content release-assets/SHA256SUMS.txt)
+          if ($checksums.Count -ne 2) { throw 'SHA256SUMS must contain exactly two packages.' }
+          foreach ($filename in $expected) {
+            $path = Join-Path release-assets $filename
+            if (-not (Test-Path -LiteralPath $path)) { throw "Missing: $filename" }
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($checksums -notcontains "$hash  $filename") { throw "Checksum mismatch: $filename" }
+            Add-Type -AssemblyName System.IO.Compression
+            $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $path).Path)
+            try {
+              if ($archive.Entries.Count -ne 1 -or
+                  $archive.Entries[0].FullName -cne 'Microsoft365AuthRepair.exe' -or
+                  $archive.Entries[0].Length -lt 1000000) {
+                throw "Invalid EXE package: $filename"
+              }
+            }
+            finally { $archive.Dispose() }
+          }
+          Write-Host "Stable package verification passed: $version"
+      - name: Publish immutable Stable v1.0.10 GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj | head -1)"
+          test "$version" = "1.0.10"
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag already exists; refusing to overwrite an immutable stable release."
+            exit 0
+          fi
+          gh release create "$tag" \
+            release-assets/Microsoft365AuthRepair-win-x64.zip \
+            release-assets/Microsoft365AuthRepair-win-arm64.zip \
+            release-assets/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" \
+            --title "Microsoft 365 Auth Repair $version (Stable)" \
+            --notes-file docs/releases/v1.0.10.md \
+            --latest
+ })
+          if ($lines.Count -ne 1 -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $lines[0].Substring(0,64)) { throw 'Current package digest mismatch.' }
+          $root = Join-Path $env:RUNNER_TEMP ('webview2-controller-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $z = [IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            if ($z.Entries.Count -ne 1 -or $z.Entries[0].FullName -cne 'Microsoft365AuthRepair.exe') { throw 'Unexpected package content.' }
+            $exe = Join-Path $root 'Microsoft365AuthRepair.exe'
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($z.Entries[0], $exe)
+          } finally { $z.Dispose() }
+          Write-Host "Source commit $env:GITHUB_SHA; EXE SHA256=$((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)"
+          "WEBVIEW2_TEST_EXE=$exe" >> $env:GITHUB_ENV
+          "WEBVIEW2_TEST_SOURCE_SHA=$env:GITHUB_SHA" >> $env:GITHUB_ENV
+      - name: Actual production controller worker (unchanged safety requirements)
+        shell: pwsh
+        run: ./tests/WebView2VmController.ps1
+
   publish-stable:
     name: Publish immutable Stable v1.0.10 release
     needs: windows-publish

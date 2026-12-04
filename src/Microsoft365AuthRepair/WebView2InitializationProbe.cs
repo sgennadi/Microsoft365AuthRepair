@@ -15,7 +15,9 @@ internal static class WebView2InitializationProbe
         Initialized = 0, RuntimeNotFound = 10, ContextOrOverrideBlocked = 11,
         LoaderUnavailable = 12, EnvironmentFailed = 13, ControllerFailed = 14,
         InitializedCleanupPending = 15, TimedOut = 16, Unverified = 17,
-        ProfileMismatch = 18
+        ProfileMismatch = 18, ElevatedContext = 19, NonInteractiveContext = 20,
+        UserContextUnverified = 21, EnvironmentOverride = 22, RegistryOverride = 23,
+        OverrideCheckUnavailable = 24, ScratchFolderUnavailable = 25
     }
 
     private const string ScratchPrefix = "M365AuthRepair-WebView2-";
@@ -32,12 +34,14 @@ internal static class WebView2InitializationProbe
 
     // Conservative: any matching loader override key (even one for a different
     // application) blocks this sample. No values are disclosed or modified.
-    internal static bool OverridesAbsent()
+    internal static bool OverridesAbsent() => OverrideBlock() is null;
+
+    private static Result? OverrideBlock()
     {
         try
         {
             if (Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(IsOverrideName))
-                return false;
+                return Result.EnvironmentOverride;
             foreach (var hive in new[] { RegistryHive.LocalMachine, RegistryHive.CurrentUser })
             foreach (var view in new[] { RegistryView.Registry64, RegistryView.Registry32 })
             {
@@ -45,15 +49,36 @@ internal static class WebView2InitializationProbe
                 foreach (string name in OverrideKeys)
                 {
                     using var key = root.OpenSubKey(LoaderPolicy + "\\" + name, false);
-                    if (key is not null) return false;
+                    if (key is not null) return Result.RegistryOverride;
                 }
                 using var legacy = root.OpenSubKey(@"SOFTWARE\Policies\Microsoft\EmbeddedBrowserWebView\LoaderOverride", false);
-                if (legacy is not null) return false;
+                if (legacy is not null) return Result.RegistryOverride;
             }
-            return true;
+            return null;
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return Result.OverrideCheckUnavailable; }
     }
+
+    internal static Result? ContextBlock(bool system, int session, bool elevated, string profileContext) =>
+        system || session == 0 ? Result.NonInteractiveContext :
+        elevated ? Result.ElevatedContext :
+        profileContext != "CURRENT_USER" ? Result.UserContextUnverified : null;
+
+    private static Result? ContextBlock()
+    {
+        try
+        {
+            using var identity = Identity.Current();
+            int session = Identity.SessionId();
+            bool elevated = Identity.IsElevated();
+            // Preserve the original current-user/non-elevated requirement.
+            return ContextBlock(identity.IsSystem, session, elevated,
+                identity.IsSystem || session == 0 || elevated ? "UNVERIFIED" : UserProfileHealth.CurrentContext());
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return Result.UserContextUnverified; }
+    }
+
+    private static Result? InitializationBlock() => ContextBlock() ?? OverrideBlock();
 
     private static CoreWebView2EnvironmentOptions Options() => new()
     {
@@ -167,14 +192,18 @@ internal static class WebView2InitializationProbe
 
     private static async Task<Result> InitializeAsync(nint hwnd)
     {
-        if (!WamTokenSample.CorrectContext() || !OverridesAbsent())
-            return Result.ContextOrOverrideBlocked;
-        string temp = Path.GetTempPath();
-        if (!SafeDirectory(temp)) return Result.ContextOrOverrideBlocked;
+        if (InitializationBlock() is { } blocked) return blocked;
+        string temp;
         string scratch;
-        try { scratch = Directory.CreateTempSubdirectory(ScratchPrefix).FullName; }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { return Result.Unverified; }
-        if (!ScratchPath(scratch, temp) || !OverridesAbsent()) return Result.ContextOrOverrideBlocked;
+        try
+        {
+            temp = Path.GetTempPath();
+            if (!SafeDirectory(temp)) return Result.ScratchFolderUnavailable;
+            scratch = Directory.CreateTempSubdirectory(ScratchPrefix).FullName;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return Result.ScratchFolderUnavailable; }
+        if (!ScratchPath(scratch, temp)) return Result.ScratchFolderUnavailable;
+        if (InitializationBlock() is { } beforeEnvironment) return beforeEnvironment;
 
         CoreWebView2Environment env;
         try { env = await CoreWebView2Environment.CreateAsync(null, scratch, Options()); }
@@ -184,8 +213,7 @@ internal static class WebView2InitializationProbe
         // configuration changed. Never clean a substituted profile.
         if (!SamePath(env.UserDataFolder, scratch) || !ScratchPath(scratch, temp))
             return Result.ProfileMismatch;
-        if (!OverridesAbsent() || !WamTokenSample.CorrectContext())
-            return Result.ContextOrOverrideBlocked;
+        if (InitializationBlock() is { } beforeController) return beforeController;
 
         var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         env.BrowserProcessExited += (_, _) => exited.TrySetResult(true);
@@ -221,8 +249,7 @@ internal static class WebView2InitializationProbe
     {
         try
         {
-            if (!WamTokenSample.CorrectContext() || !OverridesAbsent())
-                return (int)Result.ContextOrOverrideBlocked;
+            if (InitializationBlock() is { } blocked) return (int)blocked;
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
             using var host = new Form { ShowInTaskbar = false };
             nint hwnd = host.Handle;
@@ -253,9 +280,10 @@ internal static class WebView2InitializationProbe
     {
         try
         {
+            if (!target.SameAsProcess) return Result.UserContextUnverified;
+            if (InitializationBlock() is { } blocked) return blocked;
             WebView2RuntimeProbe.RequireContext(target);
-            if (!OverridesAbsent() || Environment.ProcessPath is not { } exe)
-                return Result.ContextOrOverrideBlocked;
+            if (Environment.ProcessPath is not { } exe) return Result.Unverified;
             var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
             info.ArgumentList.Add("--webview2-init-probe");
             using var process = Process.Start(info);
@@ -270,6 +298,8 @@ internal static class WebView2InitializationProbe
                 catch (Exception ex) when (ex is not OutOfMemoryException) { }
                 return Result.TimedOut;
             }
+            if (!target.SameAsProcess) return Result.UserContextUnverified;
+            if (InitializationBlock() is { } afterWorker) return afterWorker;
             WebView2RuntimeProbe.RequireContext(target);
             return Decode(process.ExitCode);
         }
@@ -283,6 +313,13 @@ internal static class WebView2InitializationProbe
             Result.Initialized => "Controller created and closed; temporary profile removed.",
             Result.InitializedCleanupPending => "Controller created and closed; temporary profile cleanup not verified.",
             Result.ContextOrOverrideBlocked => "User context, local temporary folder or loader overrides prevented the test. No policy changed.",
+            Result.ElevatedContext => "Elevated token: run as the affected user without administrator elevation.",
+            Result.NonInteractiveContext => "SYSTEM or session 0 is not an affected interactive user context.",
+            Result.UserContextUnverified => "Current affected Windows user could not be verified.",
+            Result.EnvironmentOverride => "A WebView2 loader environment override is present. No environment value changed.",
+            Result.RegistryOverride => "A WebView2 loader policy override is present. Review with IT; no policy changed.",
+            Result.OverrideCheckUnavailable => "Loader override check unavailable; no override is assumed absent.",
+            Result.ScratchFolderUnavailable => "A safe isolated local temporary profile could not be allocated.",
             Result.RuntimeNotFound => "The SDK did not locate the requested Runtime.",
             Result.LoaderUnavailable => "SDK/native loader dependency unavailable; not proof of missing Runtime.",
             Result.EnvironmentFailed => "Environment creation failed; cause not established.",
@@ -303,6 +340,15 @@ internal static class WebView2InitializationProbe
         SamePath(@"C:\Temp\Probe", @"c:\temp\probe\") &&
         !SamePath(@"C:\Temp\Probe", @"C:\Temp\Other") &&
         !SamePath("relative", "relative") &&
+        ContextBlock(false, 1, false, "CURRENT_USER") is null &&
+        ContextBlock(false, 2, true, "CURRENT_USER") == Result.ElevatedContext &&
+        ContextBlock(false, 0, false, "CURRENT_USER") == Result.NonInteractiveContext &&
+        ContextBlock(true, 2, true, "CURRENT_USER") == Result.NonInteractiveContext &&
+        ContextBlock(false, 2, false, "WRONG_USER") == Result.UserContextUnverified &&
+        ContextBlock(false, 2, false, "UNVERIFIED") == Result.UserContextUnverified &&
+        Decode(19) == Result.ElevatedContext && Decode(22) == Result.EnvironmentOverride &&
+        Decode(23) == Result.RegistryOverride && Decode(24) == Result.OverrideCheckUnavailable &&
+        Decode(25) == Result.ScratchFolderUnavailable &&
         Decode(0) == Result.Initialized && Decode(15) == Result.InitializedCleanupPending &&
         Decode(-1) == Result.Unverified && Decode(999) == Result.Unverified &&
         Classify(new DllNotFoundException(), Result.EnvironmentFailed) == Result.LoaderUnavailable &&
