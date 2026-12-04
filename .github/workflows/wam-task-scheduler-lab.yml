@@ -9,13 +9,37 @@ permissions:
 jobs:
   registration:
     runs-on: windows-2025
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
-      - name: Download exact WAM-corrected RC
+      - name: Require exact successful Windows build job and verified artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{Authorization=('Bearer '+$env:GH_TOKEN); 'X-GitHub-Api-Version'='2022-11-28'; Accept='application/vnd.github+json'}
+          $uri = $env:GITHUB_API_URL + '/repos/sgennadi/Microsoft365AuthRepair/actions/runs/47422335087'
+          $deadline = [Diagnostics.Stopwatch]::StartNew()
+          $ready = $false
+          while ($deadline.Elapsed.TotalSeconds -lt 600) {
+            $run = Invoke-RestMethod -Uri $uri -Headers $headers -TimeoutSec 20
+            if ($run.head_sha -cne '8a042d0cbbc96297e6ce843d7c115b3d616ed5d2') { throw 'Unexpected source SHA.' }
+            $jobs = @( (Invoke-RestMethod -Uri ($uri+'/jobs?per_page=100') -Headers $headers -TimeoutSec 20).jobs | Where-Object {$_.name -eq 'windows-publish'} )
+            if ($jobs.Count -eq 1 -and $jobs[0].status -eq 'completed') {
+              if ($jobs[0].conclusion -ne 'success') { throw 'Exact Windows build did not pass.' }
+              $artifacts = @( (Invoke-RestMethod -Uri ($uri+'/artifacts') -Headers $headers -TimeoutSec 20).artifacts | Where-Object {$_.name -eq 'Microsoft365AuthRepair-v1.0.12-rc.1-x64-arm64' -and -not $_.expired} )
+              if ($artifacts.Count -eq 1) { $ready=$true; break }
+            }
+            if ($run.status -eq 'completed' -and ($jobs.Count -ne 1 -or $jobs[0].conclusion -ne 'success')) { throw 'Expected build job unavailable.' }
+            Start-Sleep -Seconds 15
+          }
+          if (-not $ready) { throw 'Verified artifact unavailable before bounded deadline.' }
+          Write-Host 'Exact corrected Windows build and artifact verified.'
+      - name: Download exact corrected scheduler RC
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: Microsoft365AuthRepair-v1.0.12-rc.1-x64-arm64
-          run-id: 47384511503
+          run-id: 47422335087
           github-token: ${{ github.token }}
           path: rc-package
       - name: Verify RC and extract x64 EXE
@@ -36,7 +60,7 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath $dir
           $v = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $dir 'Microsoft365AuthRepair.exe'))
           if ($v.FileVersion -cne '1.0.12.0' -or ($v.ProductVersion -split '\+',2)[0] -cne '1.0.12-rc.1') { throw 'Wrong RC version.' }
-          Write-Host 'Verified RC from run 47384511503, source d97148a.'
+          Write-Host 'Verified RC from run 47422335087, source 8a042d0.'
       - name: Verify actual native scheduler registration and one-time EXE execution
         shell: pwsh
         run: |
@@ -139,6 +163,21 @@ jobs:
               throw 'Unexpected scheduled task definition; see categorical comparisons.'
             }
           }
+          function Assert-Inventory($plan) {
+            $inventory = Invoke-Worker @('--native-task-inventory','inspect') 40
+            if ($inventory.Code -ne 0) {
+              if ($inventory.Line -cmatch '^ERROR\|[A-Z]+\|[0-9A-F]{8}$') { Note $inventory.Line }
+              throw 'Inventory worker failed.'
+            }
+            $rows = @($inventory.Line -split '\r?\n')
+            $expectedPrefix = 'TASK|'+$plan.Name+'|'+$sid+'|Pending|EXE|reregister|'
+            $matching = @($rows | Where-Object {$_.StartsWith($expectedPrefix,[StringComparison]::Ordinal) -and $_.Substring($expectedPrefix.Length) -match '^-?[0-9]+$'})
+            if ($rows.Count -ne 2 -or $rows[-1] -cne 'STATUS|1|0|0|0|0' -or $matching.Count -ne 1) {
+              # Avoid emitting the raw inventory because it contains a SID.
+              throw 'Correctly owned pending task was not identified by production inventory.'
+            }
+            Note 'Native inventory: exactly one owned pending task, zero foreign tasks or subfolders; PASS.'
+          }
           function Read-Receipt($plan,[string]$suffix) {
             Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('Microsoft365AuthRepair/Completed/'+$plan.Run+$suffix)) -PathType Leaf
           }
@@ -187,7 +226,9 @@ jobs:
             $folder = $service.GetFolder($folderPath)
             Confirm-Definition $queued
             if ((Read-Receipt $queued '.attempted') -or (Read-Receipt $queued '.ok')) { throw 'Queue-only task unexpectedly executed.' }
-            Note 'Queue-only registration and actual COM definition: PASS; interactive logon type, least privilege.'
+            Note 'Queue-only registration and actual COM definition: PASS; interactive logon type, configured least privilege.'
+            $outcome='INVENTORY_NOT_VERIFIED'
+            Assert-Inventory $queued
             $duplicate = Invoke-Worker @('--native-task-register',$sid,$queued.Run,'reregister','EXE','0') 65
             if ($duplicate.Code -ne 0 -or $duplicate.Line -cne 'TASK|NOT_VERIFIED|REGISTER|800700B7') {
               if ($duplicate.Line -cmatch '^TASK\|NOT_VERIFIED\|REGISTER\|[0-9A-F]{8}$') { Note $duplicate.Line }
@@ -195,6 +236,13 @@ jobs:
             }
             Confirm-Definition $queued
             Note 'Duplicate task creation refusal: PASS'
+            $outcome='OWNERSHIP_GUARD_NOT_VERIFIED'
+            $wrongAction = Invoke-Worker @('--native-task-delete-own',$sid,$queued.Run,'reinstall') 25
+            if ($wrongAction.Code -ne 2) { throw 'Wrong-action deletion was not rejected.' }
+            Confirm-Definition $queued
+            Assert-Inventory $queued
+            Note 'Wrong-action deletion refused; exact task preserved: PASS'
+            $outcome='OWN_TASK_DELETION_NOT_VERIFIED'
             # Only delete the exact test-owned task via the production guard.
             $del = Invoke-Worker @('--native-task-delete-own',$sid,$queued.Run,'reregister') 25
             Note ('Production own-task deletion exit='+$del.Code)
@@ -204,6 +252,9 @@ jobs:
               if ($remaining.Item($i).Name -ceq $queued.Name) { throw 'Queued task still present.' }
             }
             Note 'Exact own-task delete worker: PASS'
+            $empty = Invoke-Worker @('--native-task-inventory','inspect') 40
+            if ($empty.Code -ne 0 -or $empty.Line -cne 'STATUS|0|0|0|0|0') { throw 'Inventory not empty after own-task deletion.' }
+            Note 'Native inventory empty after verified deletion: PASS'
             $immediate = New-Plan
             $owned.Add($immediate)
             $outcome='IMMEDIATE_START_NOT_VERIFIED'
@@ -232,8 +283,29 @@ jobs:
             if (-not $logText.Contains('WAM/AAD BrokerPlugin registration VERIFIED for this user.')) { throw 'Production registration confirmation missing.' }
             $post = Observe-Package 'AFTER'
             if ($post.PowerShell -cne 'PRESENT_OK' -or $post.Native -cnotmatch '^PACKAGE\|PRESENT\|[0-9]+(\.[0-9]+){3}\|OK\|00000000$') { throw 'Final package health unconfirmed.' }
-            $outcome='SCHEDULER_AND_WORKER_VERIFIED'
             Note 'Real COM registration, immediate execution and independent final health: PASS'
+            # Receipt precedes final best-effort self-delete. Wait for the
+            # actual disappearance of the task, not a presumed successful COM call.
+            $outcome='WORKER_SUCCESS_SELF_DELETE_UNVERIFIED'
+            $cleanupWatch = [Diagnostics.Stopwatch]::StartNew()
+            $selfDeleted = $false
+            while ($cleanupWatch.Elapsed.TotalSeconds -lt 45) {
+              $tasks = $folder.GetTasks(1)
+              $present = $false
+              for ($i=1; $i -le $tasks.Count; $i++) {
+                if ($tasks.Item($i).Name -ceq $immediate.Name) { $present=$true; break }
+              }
+              if (-not $present) { $selfDeleted=$true; break }
+              Start-Sleep -Seconds 2
+            }
+            if (-not $selfDeleted) {
+              Note 'Actual repair receipt verified but self-deletion not confirmed. No elevated cleanup fallback.'
+              throw 'One-shot task remained after successful worker completion.'
+            }
+            Note 'Actual task self-deletion: PASS'
+            $empty = Invoke-Worker @('--native-task-inventory','inspect') 40
+            if ($empty.Code -ne 0 -or $empty.Line -cne 'STATUS|0|0|0|0|0') { throw 'Final scheduler inventory not empty.' }
+            $outcome='SCHEDULER_WORKER_INVENTORY_SELF_DELETE_VERIFIED'
           } finally {
             $identity.Dispose()
             Note ('WAM_SCHEDULER_LAB_RESULT='+$outcome)
