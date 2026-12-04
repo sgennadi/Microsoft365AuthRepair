@@ -25,6 +25,7 @@ internal static class OneDriveInstallerTrust
         product.Contains("OneDrive", StringComparison.OrdinalIgnoreCase);
 
     internal static bool LocalFile(string path) => LocalInstallerFile(path, false);
+    internal static bool LocalWebViewFile(string path) => LocalInstallerFile(path, true);
 
     private static bool LocalInstallerFile(string path, bool webView)
     {

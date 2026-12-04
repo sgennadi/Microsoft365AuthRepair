@@ -154,6 +154,7 @@ internal static class Program
                     ("WebView2 installer identity and architecture selection", WebView2InstallerTrust.SelfTest),
                     ("WebView2 tools scope and idle controls", WebView2ToolsForm.SelfTest),
                     ("WebView2 initialization result and override guards", WebView2InitializationProbe.SelfTest),
+                    ("WebView2 missing Runtime installation and pending-record guards", WebView2SetupService.SelfTest),
                     ("Enterprise registry evidence, wrong-user exclusion and classification", EnterprisePolicyProbe.SelfTest),
                     ("Enterprise CLI argument, status and privacy schema", EnterpriseCli.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),

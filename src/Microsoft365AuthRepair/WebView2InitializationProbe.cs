@@ -32,7 +32,7 @@ internal static class WebView2InitializationProbe
 
     // Conservative: any matching loader override key (even one for a different
     // application) blocks this sample. No values are disclosed or modified.
-    private static bool OverridesAbsent()
+    internal static bool OverridesAbsent()
     {
         try
         {
@@ -73,7 +73,7 @@ internal static class WebView2InitializationProbe
         catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
     }
 
-    private static bool SafeDirectory(string path)
+    internal static bool SafeDirectory(string path)
     {
         try
         {

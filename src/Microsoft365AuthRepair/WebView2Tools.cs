@@ -278,6 +278,11 @@ internal sealed class WebView2ToolsForm : Form
     private readonly Button download = UiTheme.CreateActionButton(T("Official download", "Официальная загрузка", "הורדה רשמית"));
     private readonly Button verify = UiTheme.CreateActionButton(T("Verify installer", "Проверить установщик", "אמת מתקין"));
     private readonly Button initialize = UiTheme.CreateActionButton(T("Test initialization", "Проверить запуск", "בדוק אתחול"));
+    private readonly Button install = UiTheme.CreateActionButton(T("Install missing Runtime", "Установить отсутствующий Runtime", "התקן סביבת ריצה חסרה"));
+    private readonly Button reviewSetup = UiTheme.CreateActionButton(T("Review pending setup", "Проверить предыдущую установку", "בדוק התקנה ממתינה"));
+    private WebView2RuntimeSnapshot? lastRuntime;
+    private DateTimeOffset? missingObservedUtc;
+    private string setupState = "UNKNOWN";
 
     internal WebView2ToolsForm(DesktopUser target, bool elevated)
     {
@@ -290,8 +295,10 @@ internal sealed class WebView2ToolsForm : Form
                 "בדוק רישום Evergreen, קבצים תקניים ומדיניות עדכון. לשחזור השתמש בהגדרות Windows או בהורדה הרשמית של Microsoft בהתאם למדיניות IT. אימות מתקין אינו מפעיל אותו.")
             : T("Open as the affected non-elevated Windows user.", "Запустите от проблемного пользователя без повышения прав.", "פתח כמשתמש המושפע ללא הרשאות מנהל.");
         AppToolsLayout.Mount(this, "WebView2", description, output, status,
-            AppToolsLayout.Actions(initialize, settings, download, verify), check, copy, close);
+            AppToolsLayout.Actions(initialize, settings, download, verify, install, reviewSetup), check, copy, close);
         UiIcons.Assign(initialize, UiGlyph.Search);
+        UiIcons.Assign(install, UiGlyph.Repair);
+        UiIcons.Assign(reviewSetup, UiGlyph.Info);
         UiIcons.Assign(settings, UiGlyph.Settings);
         UiIcons.Assign(download, UiGlyph.Download);
         UiIcons.Assign(verify, UiGlyph.Search);
@@ -304,6 +311,8 @@ internal sealed class WebView2ToolsForm : Form
         download.Click += (_, _) => OpenFixed(WebView2InstallerTrust.DownloadUrl, true);
         verify.Click += async (_, _) => await VerifyAsync();
         initialize.Click += async (_, _) => await InitializeAsync();
+        install.Click += async (_, _) => await InstallAsync();
+        reviewSetup.Click += async (_, _) => await ReviewSetupAsync();
         copy.Click += (_, _) =>
         {
             if (!copy.Enabled) return;
@@ -321,6 +330,9 @@ internal sealed class WebView2ToolsForm : Form
     {
         check.Enabled = settings.Enabled = download.Enabled = verify.Enabled =
             initialize.Enabled = allowed && !working;
+        install.Enabled = allowed && !working && setupState == "CLEAR" &&
+            WebView2SetupService.Eligible(lastRuntime, missingObservedUtc, DateTimeOffset.UtcNow);
+        reviewSetup.Enabled = allowed && !working && setupState == "PENDING";
         copy.Enabled = allowed && !working && output.TextLength > 0;
         close.Enabled = !working;
     }
@@ -362,13 +374,18 @@ internal sealed class WebView2ToolsForm : Form
     {
         if (!Ready()) return;
         working = true;
+        lastRuntime = null;
+        missingObservedUtc = null;
+        setupState = "UNKNOWN";
         output.Clear();
         UpdateButtons();
         status.Text = T("Checking local Runtime...", "Проверка Runtime...", "בודק Runtime מקומי...");
         try
         {
             var result = await Task.Run(() => WebView2RuntimeProbe.Capture(target));
-            output.Text = result.Format();
+            lastRuntime = result;
+            setupState = await Task.Run(() => WebView2SetupService.PendingState(target));
+            output.Text = result.Format() + Environment.NewLine + "Setup state: " + setupState;
             status.Text = T("Local check complete. Launch and sign-in not tested.", "Локальная проверка завершена. Запуск и вход не проверены.", "הבדיקה המקומית הסתיימה. הפעלה וכניסה לא נבדקו.");
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -387,17 +404,95 @@ internal sealed class WebView2ToolsForm : Form
         working = true;
         UpdateButtons();
         status.Text = T("Testing Runtime initialization...", "Проверка запуска Runtime...", "בודק אתחול סביבת הריצה...");
+        missingObservedUtc = null;
+        lastRuntime = null;
+        setupState = "UNKNOWN";
         try
         {
             var result = await WebView2InitializationProbe.CaptureAsync(target);
+            if (result == WebView2InitializationProbe.Result.RuntimeNotFound)
+                missingObservedUtc = DateTimeOffset.UtcNow;
+            lastRuntime = await Task.Run(() => WebView2RuntimeProbe.Capture(target));
+            setupState = await Task.Run(() => WebView2SetupService.PendingState(target));
             output.AppendText(Environment.NewLine + Environment.NewLine +
-                WebView2InitializationProbe.Format(result));
+                WebView2InitializationProbe.Format(result) + Environment.NewLine +
+                "Setup state: " + setupState + Environment.NewLine +
+                WebView2SetupService.FormatEligibility(lastRuntime, missingObservedUtc, DateTimeOffset.UtcNow));
             status.Text = T("Initialization sample ended. Actual application sign-in is not tested.",
                 "Проверка запуска завершена. Фактический вход в приложение не проверен.",
                 "בדיקת האתחול הסתיימה. הכניסה ליישום לא נבדקה.");
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         { status.Text = T("Initialization check unavailable.", "Проверка запуска недоступна.", "בדיקת האתחול אינה זמינה."); }
+        finally { working = false; UpdateButtons(); }
+    }
+
+    private async Task InstallAsync()
+    {
+        if (!Ready() || !install.Enabled ||
+            !WebView2SetupService.Eligible(lastRuntime, missingObservedUtc, DateTimeOffset.UtcNow)) return;
+        using var picker = new OpenFileDialog
+        {
+            Filter = "Microsoft WebView2 Evergreen Standalone (*.exe)|*.exe",
+            CheckFileExists = true, RestoreDirectory = true, Multiselect = false, DereferenceLinks = false
+        };
+        if (picker.ShowDialog(this) != DialogResult.OK) return;
+        if (!WebView2SetupService.StandaloneForOs(Path.GetFileName(picker.FileName), RuntimeInformation.OSArchitecture))
+        {
+            status.Text = T("Select the official offline installer matching Windows architecture.",
+                "Выберите официальный автономный установщик для архитектуры Windows.",
+                "בחר מתקין לא מקוון רשמי התואם לארכיטקטורת Windows.");
+            return;
+        }
+        if (MessageBox.Show(this, T(
+            "Install the missing Evergreen Runtime using this Microsoft standalone installer? Close Microsoft 365 apps first. Proceed only on a computer you are authorized to manage. The file is staged and its Microsoft signature checked again before launch. No elevation requested by this app; Windows or the vendor installer may apply its own installation rules. No automatic retries. Shared or managed installations must be handled by IT.",
+            "Установить отсутствующий Evergreen Runtime выбранным установщиком Microsoft? Закройте Microsoft 365. Выполняйте только на компьютере, которым имеете право управлять. Перед запуском проверяются защищённая копия и подпись Microsoft. Программа не запрашивает повышение прав, но Windows и установщик применяют собственные правила. Автоповторов нет. Общие и управляемые установки — через IT.",
+            "להתקין את Evergreen החסר באמצעות המתקין הנבחר של Microsoft? סגור יישומי Microsoft 365. בצע רק במחשב שאתה מורשה לנהל. לפני הפעלה ייבדקו עותק מקומי וחתימת Microsoft. היישום אינו מבקש הרשאה מוגברת; Windows והמתקין עשויים להחיל כללים משלהם. אין ניסיונות חוזרים אוטומטיים."),
+            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        var stamp = missingObservedUtc;
+        working = true;
+        missingObservedUtc = null;
+        UpdateButtons();
+        status.Text = T("Checking prerequisites and installer trust...", "Проверка условий и подписи установщика...", "בודק תנאים ואמון במתקין...");
+        try
+        {
+            string result = await Task.Run(() => WebView2SetupService.Install(target, picker.FileName, stamp));
+            output.AppendText(Environment.NewLine + Environment.NewLine +
+                "Setup result: " + result + Environment.NewLine +
+                "Installer exit is not proof of Runtime initialization or app sign-in. No automatic retry.");
+            lastRuntime = await Task.Run(() => WebView2RuntimeProbe.Capture(target));
+            setupState = await Task.Run(() => WebView2SetupService.PendingState(target));
+            output.AppendText(Environment.NewLine + lastRuntime.Format() + Environment.NewLine + "Setup state: " + setupState);
+            status.Text = T("Setup attempt ended or was blocked. Review results.", "Попытка установки завершена или заблокирована. Проверьте результат.", "ניסיון ההתקנה הסתיים או נחסם. בדוק תוצאה.");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            setupState = "UNKNOWN";
+            status.Text = T("Setup state unverified. Do not retry before review.", "Состояние установки не подтверждено. Не повторяйте до проверки.", "מצב התקנה לא אומת. אין לחזור לפני בדיקה.");
+        }
+        finally { working = false; UpdateButtons(); }
+    }
+
+    private async Task ReviewSetupAsync()
+    {
+        if (!Ready() || !reviewSetup.Enabled) return;
+        if (MessageBox.Show(this, T(
+            "Confirm that you have reviewed the previous installer, checked Windows installation status, and no installation is still in progress. This only acknowledges the local pending record; it is not a repair result and does not rerun setup. The staged file is retained for manual review.",
+            "Подтвердите, что проверили предыдущую установку и состояние Windows, и установка больше не выполняется. Это только подтверждение локальной записи, а не результат ремонта. Повторного запуска нет. Копия установщика сохранена для ручной проверки.",
+            "אשר שבדקת את ההתקנה הקודמת ואת מצב Windows ושאין התקנה פעילה. פעולה זו רק מאשרת את הרשומה המקומית, אינה תוצאת תיקון ואינה מפעילה התקנה מחדש. העותק נשמר לבדיקה ידנית."),
+            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        working = true;
+        missingObservedUtc = null;
+        UpdateButtons();
+        try
+        {
+            bool reviewed = await Task.Run(() => WebView2SetupService.Acknowledge(target));
+            setupState = await Task.Run(() => WebView2SetupService.PendingState(target));
+            status.Text = reviewed
+                ? T("Pending record acknowledged. Run a new Check and initialization test.", "Запись подтверждена. Выполните новый Check и тест запуска.", "הרשומה אושרה. בצע בדיקה ואתחול מחדש.")
+                : T("Pending record not cleared. Review active setup or contact IT.", "Запись не снята. Проверьте установку или обратитесь к IT.", "הרשומה לא נוקתה. בדוק התקנה פעילה או פנה ל-IT.");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { setupState = "UNKNOWN"; }
         finally { working = false; UpdateButtons(); }
     }
 
@@ -443,7 +538,8 @@ internal sealed class WebView2ToolsForm : Form
         form.CreateControl();
         return AppToolsLayout.Verify(form, form.check, form.copy, form.close, form.output) &&
             !form.check.Enabled && !form.copy.Enabled && !form.settings.Enabled &&
-            !form.download.Enabled && !form.verify.Enabled && !form.initialize.Enabled && form.close.Enabled &&
-            form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 7);
+            !form.download.Enabled && !form.verify.Enabled && !form.initialize.Enabled &&
+            !form.install.Enabled && !form.reviewSetup.Enabled && form.close.Enabled &&
+            form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 9);
     }
 }
