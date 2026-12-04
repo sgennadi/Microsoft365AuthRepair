@@ -13,7 +13,11 @@ internal sealed record ReadOnlyDiagnosticResult(
     RepairPreflight? Preflight,
     TpmBitLockerSnapshot DeviceProtection,
     string[] UnverifiedSections,
-    bool ReachedDeadline);
+    bool ReachedDeadline)
+{
+    // Optional current-user GUI evidence, not required for unrelated repair.
+    internal WebView2RuntimeSnapshot? WebView2 { get; init; }
+}
 
 internal sealed record DiagnosticSectionProgress(int Completed, int Total, string LastCompleted, bool Verified);
 
@@ -28,6 +32,7 @@ internal static class ReadOnlyDiagnosticScan
     private static readonly object Sync = new();
     private static Task<string?>? wamInFlight;
     private static Task<OfficeResult?>? officeInFlight;
+    private static Task<WebView2RuntimeSnapshot?>? webView2InFlight;
 
 
     // A timed-out provider can remain blocked. Do not start unlimited
@@ -85,7 +90,8 @@ internal static class ReadOnlyDiagnosticScan
         IProgress<DiagnosticSectionProgress>? progress,
         CancellationToken cancellationToken = default,
         IProgress<DeviceProbeProgress>? deviceProgress = null,
-        TimeSpan? maxWait = null)
+        TimeSpan? maxWait = null,
+        DesktopUser? webView2Target = null)
     {
         var wait = maxWait ?? TimeSpan.FromSeconds(MaxWaitSeconds);
         if (wait <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(maxWait));
@@ -108,6 +114,11 @@ internal static class ReadOnlyDiagnosticScan
         // one blocked WMI provider does not consume the global 60-second budget.
         var wam = StartWam();
         var office = StartOffice(currentDesktopUser);
+        // Parallel optional read; never launch an SDK worker or installer here.
+        // Late evidence is discarded and cannot extend the four-section scan.
+        var webView2 = currentDesktopUser && webView2Target is { } target
+            ? SingleFlight(ref webView2InFlight, () => WebView2RuntimeProbe.Capture(target))
+            : Task.FromResult<WebView2RuntimeSnapshot?>(null);
         var tpm = IsolatedDeviceProbe.CaptureAsync(deviceProgress,
             cancellationToken);
         var network = Task.Run(async () =>
@@ -158,7 +169,7 @@ internal static class ReadOnlyDiagnosticScan
 
         return new(wamReport, officeInfo?.License, officeInfo?.Activation,
             networkInfo, deviceInfo?.Snapshot ?? TpmBitLockerSnapshot.Unknown,
-            missing.ToArray(), deadlineReached);
+            missing.ToArray(), deadlineReached) { WebView2 = Successful(webView2) };
     }
 
     internal static bool SelfTest()
@@ -187,6 +198,7 @@ internal static class ReadOnlyDiagnosticScan
             merged.OsVolumeProtection == "UNKNOWN" &&
             IsolatedDeviceProbe.SelfTest() &&
             TotalSections == 4 && MaxWaitSeconds == 60 &&
+            source.WebView2 is null &&
             source.ReachedDeadline && source.UnverifiedSections.Length == 1 &&
             source.WamReport.Contains("UNKNOWN", StringComparison.Ordinal);
     }

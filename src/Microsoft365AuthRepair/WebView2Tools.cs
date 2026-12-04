@@ -41,8 +41,44 @@ internal sealed record WebView2RuntimeSnapshot(WebView2Registration Machine, Web
     }
 }
 
+internal enum WebView2ReviewReason { Unverified, NoSpecificFinding, RegistrationNotDetected, StandardFileNeedsReview }
+
 internal static class WebView2RuntimeProbe
 {
+    // Local evidence only, not an SDK or launch verdict.
+    internal static WebView2ReviewReason ReviewReason(WebView2RuntimeSnapshot? snapshot)
+    {
+        if (snapshot is null ||
+            snapshot.Machine.State is not ("PRESENT" or "NOT_REGISTERED") ||
+            snapshot.User.State is not ("PRESENT" or "NOT_REGISTERED"))
+            return WebView2ReviewReason.Unverified;
+        if (snapshot.Machine.State == "NOT_REGISTERED" && snapshot.User.State == "NOT_REGISTERED")
+            return WebView2ReviewReason.RegistrationNotDetected;
+        var files = new List<WebView2FileEvidence>();
+        if (snapshot.Machine.State == "PRESENT") files.Add(snapshot.MachineFile);
+        if (snapshot.User.State == "PRESENT") files.Add(snapshot.UserFile);
+        if (files.Any(x => x.State is "PE_PRESENT" or "PE_PRESENT_PARTIAL"))
+            return WebView2ReviewReason.NoSpecificFinding;
+        return files.All(x => x.State is "MISSING_STANDARD_FILE" or "PE_UNVERIFIED")
+            ? WebView2ReviewReason.StandardFileNeedsReview : WebView2ReviewReason.Unverified;
+    }
+
+    internal static bool NeedsReview(WebView2RuntimeSnapshot? snapshot) =>
+        ReviewReason(snapshot) is WebView2ReviewReason.RegistrationNotDetected or WebView2ReviewReason.StandardFileNeedsReview;
+
+    internal static string ReviewText(WebView2RuntimeSnapshot? snapshot) => ReviewReason(snapshot) switch
+    {
+        WebView2ReviewReason.RegistrationNotDetected => UpdateUiText.T(
+            "Neither standard Evergreen registration was found. Actual Runtime absence is not yet proven.",
+            "Обе стандартные регистрации Evergreen не обнаружены. Фактическое отсутствие Runtime не доказано.",
+            "לא נמצא רישום Evergreen בשני התחומים. היעדרות סביבת הריצה טרם הוכחה."),
+        WebView2ReviewReason.StandardFileNeedsReview => UpdateUiText.T(
+            "Registered Runtime has no verified PE in the checked standard layout. Nonstandard installation or access issues remain possible.",
+            "В стандартном расположении зарегистрированного Runtime не подтверждён PE. Возможны нестандартная установка или проблемы доступа.",
+            "לא אומת קובץ PE במיקום התקני של סביבת הריצה הרשומה. ייתכן מיקום לא תקני או בעיית גישה."),
+        _ => UpdateUiText.T("No specific local WebView2 fault established.", "Конкретная локальная неисправность WebView2 не установлена.", "לא זוהתה תקלה מקומית מסוימת ב-WebView2.")
+    };
+
     internal const string ProductId = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     private const string RuntimeKey = @"SOFTWARE\Microsoft\EdgeUpdate\Clients\" + ProductId;
     private const string PolicyKey = @"SOFTWARE\Policies\Microsoft\EdgeUpdate";
@@ -199,7 +235,19 @@ internal static class WebView2RuntimeProbe
         var missing = new WebView2FileEvidence("MISSING_STANDARD_FILE", "UNKNOWN");
         var unknown = new WebView2FileEvidence("UNKNOWN", "UNKNOWN");
         var pe = new WebView2FileEvidence("PE_PRESENT", "X64");
-        return ClassifyVersion(null, null).State == "NOT_REGISTERED" &&
+        var absent = new WebView2Registration("NOT_REGISTERED", "UNKNOWN");
+        var present = new WebView2Registration("PRESENT", "142.0.1.2");
+        var policy = new WebView2PolicyEvidence("NOT_SET", "NOT_SET");
+        var snapshot = new WebView2RuntimeSnapshot(absent, absent, missing, missing, policy, policy, "X64");
+        return ReviewReason(null) == WebView2ReviewReason.Unverified &&
+            ReviewReason(snapshot) == WebView2ReviewReason.RegistrationNotDetected &&
+            ReviewReason(snapshot with { Machine = present }) == WebView2ReviewReason.StandardFileNeedsReview &&
+            ReviewReason(snapshot with { Machine = present, MachineFile = unknown }) == WebView2ReviewReason.Unverified &&
+            ReviewReason(snapshot with { Machine = present, MachineFile = pe }) == WebView2ReviewReason.NoSpecificFinding &&
+            ReviewReason(snapshot with { Machine = present, User = present, UserFile = pe }) == WebView2ReviewReason.NoSpecificFinding &&
+            ReviewReason(snapshot with { Machine = Unknown }) == WebView2ReviewReason.Unverified &&
+            NeedsReview(snapshot) && !NeedsReview(null) &&
+            ClassifyVersion(null, null).State == "NOT_REGISTERED" &&
             ClassifyVersion("", RegistryValueKind.String).State == "NOT_REGISTERED" &&
             ClassifyVersion("0.0.0.0", RegistryValueKind.String).State == "NOT_REGISTERED" &&
             ClassifyVersion("142.0.1.2", RegistryValueKind.String) == new WebView2Registration("PRESENT", "142.0.1.2") &&

@@ -118,7 +118,8 @@ internal static class RootCauseAnalyzer
 
     internal static RootCauseAssessment Evaluate(WamHealthResult wam, OfficeLicenseSnapshot? office,
         OfficeActivationHealth? activation, RepairPreflight? preflight, TpmBitLockerSnapshot? device,
-        SignInScenarioEvidence scenario, bool ownContext, bool completeScan, bool reportedWorking)
+        SignInScenarioEvidence scenario, bool ownContext, bool completeScan, bool reportedWorking,
+        WebView2RuntimeSnapshot? webView2 = null)
     {
         if (!ownContext || preflight?.CurrentUserContext == false)
             return new(RootCauseCoverage.WrongScope, [], []);
@@ -293,11 +294,17 @@ internal static class RootCauseAnalyzer
                     "Пакет New Outlook или его состояние требуют проверки.",
                     "רישום New Outlook או מצב החבילה דורשים בדיקה.");
         }
-        if ((newOutlook || scenario.HasTeamsScenario) && wam.WebView2State == "NOT_DETECTED")
-            Local(RootCauseArea.WebView2, RootCausePriority.ReviewNext,
-                "Runtime version not detected; absence or launch failure is not yet proven.",
-                "Версия Runtime не обнаружена; отсутствие или сбой запуска пока не доказаны.",
-                "גרסת Runtime לא זוהתה; היעדרות או כשל הפעלה לא הוכחו.");
+        if (newOutlook || scenario.HasTeamsScenario)
+        {
+            if (WebView2RuntimeProbe.NeedsReview(webView2))
+                Add(RootCauseArea.WebView2, RootCausePriority.ReviewNext, RootCauseSource.LocalObservation,
+                    WebView2RuntimeProbe.ReviewText(webView2));
+            else if (webView2 is null && wam.WebView2State == "NOT_DETECTED")
+                Local(RootCauseArea.WebView2, RootCausePriority.ReviewNext,
+                    "Runtime version not detected by the basic scan; absence or launch failure is not yet proven.",
+                    "Базовая проверка не обнаружила версию Runtime; отсутствие или сбой запуска не доказаны.",
+                    "גרסת Runtime לא זוהתה בבדיקה הבסיסית; היעדרות או כשל הפעלה לא הוכחו.");
+        }
         if (scenario.HasOneDriveScenario)
         {
             User(RootCauseArea.OneDriveClient, RootCausePriority.Possible,
@@ -344,9 +351,15 @@ internal static class RootCauseAnalyzer
         var teams = none with { Teams = TeamsSymptom.Loading, TeamsWeb = SignInTrial.Works };
         var classic = none with { ClassicOutlook = SignInTrial.Fails, Browser = SignInTrial.Works };
         RootCauseAssessment Run(WamHealthResult w, SignInScenarioEvidence e, RepairPreflight? p = null,
-            bool own = true, bool complete = true, bool works = false, TpmBitLockerSnapshot? d = null) =>
-            Evaluate(w, null, null, p ?? ready, d ?? TpmBitLockerSnapshot.Unknown, e, own, complete, works);
+            bool own = true, bool complete = true, bool works = false, TpmBitLockerSnapshot? d = null,
+            WebView2RuntimeSnapshot? runtime = null) =>
+            Evaluate(w, null, null, p ?? ready, d ?? TpmBitLockerSnapshot.Unknown, e, own, complete, works, runtime);
         bool Has(RootCauseAssessment a, RootCauseArea area) => a.Candidates.Any(c => c.Area == area);
+        var absent = new WebView2Registration("NOT_REGISTERED", "UNKNOWN");
+        var pe = new WebView2FileEvidence("PE_PRESENT", "X64");
+        var file = new WebView2FileEvidence("MISSING_STANDARD_FILE", "UNKNOWN");
+        var noPolicy = new WebView2PolicyEvidence("NOT_SET", "NOT_SET");
+        var runtime = new WebView2RuntimeSnapshot(absent, absent, file, file, noPolicy, noPolicy, "X64");
         var combined = Run(mismatch, policy, ready with { MicrosoftLoginReachable = false });
         var app = Run(healthy, teams);
         var webFails = Run(healthy, teams with { TeamsWeb = SignInTrial.Fails });
@@ -357,7 +370,13 @@ internal static class RootCauseAnalyzer
         var separate = Run(healthy, none, d: TpmBitLockerSnapshot.Unknown with
             { OsVolumeConversion = "FULLY_ENCRYPTED", OsVolumeProtection = "OFF" });
         var wrong = Run(mismatch, policy, own: false);
-        return Run(healthy, none).Candidates.Length == 0 &&
+        return Has(Run(healthy with { WebView2State = "PRESENT" }, teams, runtime: runtime), RootCauseArea.WebView2) &&
+            !Has(Run(healthy, teams, runtime: runtime with { Machine = new("PRESENT", "142.0.1.2"), MachineFile = pe }), RootCauseArea.WebView2) &&
+            !Has(Run(healthy, teams, runtime: runtime with { User = new("UNKNOWN", "UNKNOWN") }), RootCauseArea.WebView2) &&
+            !Has(Run(healthy, classic, runtime: runtime), RootCauseArea.WebView2) &&
+            !Has(Run(healthy, none, runtime: runtime), RootCauseArea.WebView2) &&
+            !Has(Run(healthy, teams, own: false, runtime: runtime), RootCauseArea.WebView2) &&
+            Run(healthy, none).Candidates.Length == 0 &&
             Run(healthy, none, ready with { ClockAcceptable = null, MicrosoftLoginReachable = null,
                 ProfileHealth = UserProfileHealthSnapshot.Unknown }).Candidates.Length == 0 &&
             combined.Candidates.Length == 4 &&

@@ -8,7 +8,7 @@ internal enum SmartRepairAction
     ReRegisterWam, ReviewOfficeLicensing, VerifyAppSignIn, ReviewPolicy,
     ReviewTpmState, ReviewTpmAttestation, ReviewWritableDc, ReviewBitLocker,
     ReviewOutlook, ReviewSignInError, ReviewRepairHistory, ConsiderDeepWamRepair,
-    ReviewWamServices, ReviewUserProfile, ReviewOneDrive, ReviewTeams
+    ReviewWamServices, ReviewUserProfile, ReviewOneDrive, ReviewTeams, ReviewWebView2
 }
 
 internal sealed record SmartRepairDecision(
@@ -240,7 +240,8 @@ internal static class SmartRepairEngine
         WamHealthResult wam, OfficeLicenseSnapshot? office,
         RepairPreflight? preflight, bool ownDesktopAccount,
         TpmBitLockerSnapshot? deviceProtection, SignInScenarioEvidence evidence,
-        bool completeScan, bool reportedWorking = false)
+        bool completeScan, bool reportedWorking = false,
+        WebView2RuntimeSnapshot? webView2 = null)
     {
         var basic = Evaluate(wam, office, preflight, ownDesktopAccount, deviceProtection);
         if (!completeScan || !ownDesktopAccount || preflight?.CurrentUserContext == false)
@@ -283,6 +284,8 @@ internal static class SmartRepairEngine
                     T("Review the previous repair first", "Сначала проверьте предыдущий ремонт", "בדוק תחילה את התיקון הקודם"),
                     T("The previous command or sign-in result is not resolved.", "Результат предыдущей команды или входа не подтверждён.", "תוצאת הפקודה או הכניסה הקודמת אינה מאומתת."),
                     T("Review local repair history before any additional action.", "Проверьте историю ремонта до новых действий.", "בדוק היסטוריית תיקונים לפני פעולה נוספת."), false, false);
+            if (evidence.TeamsWeb == SignInTrial.Works && WebView2RuntimeProbe.NeedsReview(webView2))
+                return ReviewWebView2(webView2);
             return new(SmartRepairAction.ReviewTeams,
                 T("Investigate Teams separately", "Проверьте Teams отдельно", "בדוק את Teams בנפרד"),
                 evidence.TeamsWeb == SignInTrial.Fails
@@ -349,6 +352,12 @@ internal static class SmartRepairEngine
                     "Проверьте локальный журнал или Task status & user logs, вход и симптомы перед дальнейшими изменениями.",
                     "בדוק יומן מקומי או מצב משימות, אמת כניסה ועדכן תסמינים לפני שינויים נוספים."), false, false);
 
+        // Keep earlier explicit error, history and infrastructure gates.
+        // A concrete local WebView2 finding warrants review, not a repair.
+        if (evidence.NewOutlook == SignInTrial.Fails && evidence.Browser == SignInTrial.Works &&
+            SignalIs(wam, "BrokerPlugin", WamSignalState.Good) && WebView2RuntimeProbe.NeedsReview(webView2))
+            return ReviewWebView2(webView2);
+
         // Classic redirection is not evidence that two separate Outlook
         // clients failed. Offer app-specific review first unless the exact
         // documented cleanup-first case and completed failed repairs match.
@@ -409,6 +418,15 @@ internal static class SmartRepairEngine
         return basic;
     }
 
+    private static SmartRepairDecision ReviewWebView2(WebView2RuntimeSnapshot? snapshot) =>
+        new(SmartRepairAction.ReviewWebView2,
+            T("Review WebView2 for the affected app", "Проверьте WebView2 для проблемного приложения", "בדוק WebView2 עבור היישום המושפע"),
+            WebView2RuntimeProbe.ReviewText(snapshot),
+            T("Open WebView2 tools for a fresh local check and an explicitly confirmed isolated initialization test. Do not reinstall Runtime or reset WAM based on registration alone.",
+                "Откройте инструменты WebView2 для свежей проверки и отдельного подтверждённого теста запуска. Не переустанавливайте Runtime и не сбрасывайте WAM только по регистрации.",
+                "פתח כלי WebView2 לבדיקה מקומית חדשה ולבדיקת אתחול מבודדת באישור מפורש. אין להתקין מחדש או לאפס WAM על סמך רישום בלבד."),
+            false, false);
+
     internal static bool ScenarioSelfTest()
     {
         const string raw = "BrokerPlugin: PRESENT\nAzureAdJoined: YES\nDomainJoined: YES\n" +
@@ -421,11 +439,20 @@ internal static class SmartRepairEngine
             ClassicOutlook = SignInTrial.Fails, ErrorCode = "AADSTS70008",
             Reregister = RepairAttempt.StillFails, Reset = RepairAttempt.StillFails };
         SmartRepairDecision Check(SignInScenarioEvidence input, RepairPreflight? p = null,
-            bool complete = true, bool own = true, bool working = false) =>
-            EvaluateScenario(wam, null, p ?? pre, own, null, input, complete, working);
+            bool complete = true, bool own = true, bool working = false, WebView2RuntimeSnapshot? runtime = null) =>
+            EvaluateScenario(wam, null, p ?? pre, own, null, input, complete, working, runtime);
         var one = e with { OneDrive = OneDriveSymptom.Loading, OneDriveWeb = SignInTrial.Works };
         var teams = SignInScenarioEvidence.Empty with
         { Teams = TeamsSymptom.Loading, TeamsWeb = SignInTrial.Works };
+        var absent = new WebView2Registration("NOT_REGISTERED", "UNKNOWN");
+        var present = new WebView2Registration("PRESENT", "142.0.1.2");
+        var file = new WebView2FileEvidence("MISSING_STANDARD_FILE", "UNKNOWN");
+        var policy = new WebView2PolicyEvidence("NOT_SET", "NOT_SET");
+        var runtimeMissing = new WebView2RuntimeSnapshot(absent, absent, file, file, policy, policy, "X64");
+        var runtimeUnknown = runtimeMissing with { User = new("UNKNOWN", "UNKNOWN") };
+        var runtimePresent = runtimeMissing with { Machine = present, MachineFile = new("PE_PRESENT", "X64") };
+        var outlook = SignInScenarioEvidence.Empty with
+        { NewOutlook = SignInTrial.Fails, ClassicOutlook = SignInTrial.Works, Browser = SignInTrial.Works };
         var adminIssue = SignInIssueAdvisor.Explain("AADSTS53003");
         bool AdminCodePrecedesRecentEvents(string state, SignInScenarioEvidence scenario)
         {
@@ -434,7 +461,25 @@ internal static class SmartRepairEngine
             return result.Action == SmartRepairAction.ReviewSignInError &&
                 result.Heading == adminIssue.Title && result.NeedsAdminReview && !result.SafeToOfferRepair;
         }
-        return Check(teams).Action == SmartRepairAction.ReviewTeams && !Check(teams).SafeToOfferRepair &&
+        return Check(teams, runtime: runtimeMissing).Action == SmartRepairAction.ReviewWebView2 &&
+            !Check(teams, runtime: runtimeMissing).SafeToOfferRepair &&
+            Check(teams, runtime: runtimeMissing with { Machine = present }).Action == SmartRepairAction.ReviewWebView2 &&
+            Check(teams, runtime: runtimeUnknown).Action == SmartRepairAction.ReviewTeams &&
+            Check(teams, runtime: runtimePresent).Action == SmartRepairAction.ReviewTeams &&
+            Check(teams with { TeamsWeb = SignInTrial.Fails }, runtime: runtimeMissing).Action == SmartRepairAction.ReviewTeams &&
+            Check(teams with { TeamsWeb = SignInTrial.Unknown }, runtime: runtimeMissing).Action == SmartRepairAction.ReviewTeams &&
+            Check(teams with { ErrorCode = "AADSTS53003" }, runtime: runtimeMissing).Action == SmartRepairAction.ReviewSignInError &&
+            Check(teams with { Reset = RepairAttempt.Queued }, runtime: runtimeMissing).Action == SmartRepairAction.ReviewRepairHistory &&
+            Check(teams, pre with { MicrosoftLoginReachable = false }, runtime: runtimeMissing).Action == SmartRepairAction.ReviewNetwork &&
+            Check(teams, own: false, runtime: runtimeMissing).Action == SmartRepairAction.ReviewSession &&
+            Check(teams, working: true, runtime: runtimeMissing).Action == SmartRepairAction.None &&
+            Check(teams, complete: false, runtime: runtimeMissing).Action != SmartRepairAction.ReviewWebView2 &&
+            Check(outlook, runtime: runtimeMissing).Action == SmartRepairAction.ReviewWebView2 &&
+            Check(outlook with { Browser = SignInTrial.Fails }, runtime: runtimeMissing).Action == SmartRepairAction.ReviewSignInError &&
+            Check(outlook with { NewOutlook = SignInTrial.Unknown, ClassicOutlook = SignInTrial.Fails }, runtime: runtimeMissing).Action != SmartRepairAction.ReviewWebView2 &&
+            Check(one, runtime: runtimeMissing).Action == SmartRepairAction.ReviewOneDrive &&
+            Check(SignInScenarioEvidence.Empty, runtime: runtimeMissing).Action != SmartRepairAction.ReviewWebView2 &&
+            Check(teams).Action == SmartRepairAction.ReviewTeams && !Check(teams).SafeToOfferRepair &&
             Check(teams with { TeamsWeb = SignInTrial.Fails }).Action == SmartRepairAction.ReviewTeams &&
             Check(teams with { TeamsWeb = SignInTrial.Unknown }).Action == SmartRepairAction.ReviewTeams &&
             Check(teams with { ErrorCode = "AADSTS53003" }).Action == SmartRepairAction.ReviewSignInError &&

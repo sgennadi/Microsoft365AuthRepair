@@ -26,6 +26,7 @@ internal sealed partial class MainForm : Form
     private OfficeLicenseSnapshot? lastOfficeLicense;
     private OfficeActivationHealth? lastOfficeActivation;
     private RepairPreflight? lastPreflight;
+    private WebView2RuntimeSnapshot? lastWebView2;
     private TpmBitLockerSnapshot? lastDeviceProtection;
     // The device card may push Activity below the fold on smaller 200%-DPI
     // windows. A compact status-banner link jumps to the existing journal;
@@ -482,7 +483,7 @@ internal sealed partial class MainForm : Form
         hints.SetToolTip(updates, "Check Stable / Preview releases and safely update with rollback.");
         hints.SetToolTip(scope, "Current user never requires UAC. All users needs UAC and per-user tasks.");
         hints.SetToolTip(settings, "Configure all-users repair tasks and review old scheduled workers.");
-        hints.SetToolTip(applyRecommendation, "Start only the specifically recommended WAM action with the existing independent confirmation.");
+        hints.SetToolTip(applyRecommendation, "Open the specifically recommended review tools or confirm an eligible WAM action; no automatic repair.");
         hints.SetToolTip(entraReview, "Optional read-only Microsoft Graph sign-in audit using Device Code or an approved certificate.");
         hints.SetToolTip(activityLink,
             "Expand or collapse the existing local Activity log; no new checks are started.");
@@ -497,6 +498,7 @@ internal sealed partial class MainForm : Form
             comparisonHistorySaved = true;
             lastComparisonSnapshot = null;
             UpdateComparisonLink();
+            lastWebView2 = null;
             signInScenario = SignInScenarioEvidence.Empty;
             lastDirectRepair = null;
             appSignInReportedWorking = appSignInReportedFailed = awaitingAppSignInCheck = false;
@@ -564,6 +566,16 @@ internal sealed partial class MainForm : Form
             if (lastSmartDecision.Action == SmartRepairAction.ReviewTeams)
             {
                 OpenGuidedTeams();
+                return;
+            }
+            if (lastSmartDecision.Action == SmartRepairAction.ReviewWebView2)
+            {
+                if (elevated || !desktopUser.SameAsProcess) return;
+                using (var toolsWindow = new WebView2ToolsForm(desktopUser, elevated))
+                    toolsWindow.ShowDialog(this);
+                // A guided operation can change Runtime; refresh rather than
+                // continue to recommend from the old snapshot.
+                if (!IsDisposed && !Disposing) await RunDiagnoseAsync();
                 return;
             }
             if (lastSmartDecision.Action == SmartRepairAction.ReviewOutlook)
@@ -1055,17 +1067,19 @@ internal sealed partial class MainForm : Form
                 "ЛИЦЕНЗИРОВАНИЕ OFFICE · Не проверено. Откройте инструменты лицензирования.",
                 "רישוי OFFICE · לא אומת. פתח את כלי הרישוי לפרטים.");
         var ownSession = !elevated || desktopUser.SameAsProcess;
+        var runtime = scope.SelectedIndex == 0 && !elevated && desktopUser.SameAsProcess
+            ? lastWebView2 : null;
         lastSmartDecision = SmartRepairEngine.EvaluateScenario(report, lastOfficeLicense,
             lastPreflight, ownSession, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
-            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking);
+            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime);
         // Explanatory only: the existing SmartRepairDecision remains the
         // sole recommendation/repair gate. Never dispatch from a ranked hint.
         var causes = RootCauseAnalyzer.Evaluate(report, lastOfficeLicense, lastOfficeActivation,
             lastPreflight, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
             scope.SelectedIndex == 0 && ownSession && desktopUser.SameAsProcess,
-            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking);
+            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime);
         detail.Text = causes.Format() + Environment.NewLine + Environment.NewLine + detail.Text;
         if (appSignInReportedWorking && lastSmartDecision.Action == SmartRepairAction.None &&
             AppSignInAttribution.IsSpecific(lastReportedApplication))
@@ -1086,6 +1100,13 @@ internal sealed partial class MainForm : Form
             detail.Text += Environment.NewLine + Environment.NewLine + policy.Format();
         if (lastPreflight?.LoginTransport is { } transport)
             detail.Text += Environment.NewLine + Environment.NewLine + transport.Summary();
+        if (runtime is not null)
+            detail.Text += Environment.NewLine + Environment.NewLine + runtime.Format();
+        else if (scope.SelectedIndex == 0 && !elevated && desktopUser.SameAsProcess)
+            detail.Text += Environment.NewLine + Environment.NewLine + UpdateUiText.T(
+                "Detailed WebView2 local evidence not verified. Use Advanced / WebView2 for a fresh check.",
+                "Расширенные локальные данные WebView2 не подтверждены. Выполните свежую проверку в Advanced / WebView2.",
+                "מידע מקומי מפורט של WebView2 לא אומת. בדוק מחדש בכלי WebView2 המתקדם.");
         deviceSecurityCard.ShowResult(lastDeviceProtection);
         applyRecommendation.Text = lastSmartDecision.Action switch
         {
@@ -1095,6 +1116,8 @@ internal sealed partial class MainForm : Form
                 "Open OneDrive Tools", "Открыть инструменты OneDrive", "פתח כלי OneDrive"),
             SmartRepairAction.ReviewTeams => UpdateUiText.T(
                 "Open Teams Tools", "Открыть инструменты Teams", "פתח כלי Teams"),
+            SmartRepairAction.ReviewWebView2 => UpdateUiText.T(
+                "Open WebView2 Tools", "Открыть инструменты WebView2", "פתח כלי WebView2"),
             SmartRepairAction.ReviewOutlook => UpdateUiText.T(
                 "Open Outlook Tools", "Открыть инструменты Outlook", "פתח כלי Outlook"),
             _ => UpdateUiText.T("Re-register WAM (confirm first)",
@@ -1106,7 +1129,7 @@ internal sealed partial class MainForm : Form
             (lastSmartDecision.SafeToOfferRepair ||
              lastSmartDecision.Action == SmartRepairAction.ReviewOutlook ||
              (!elevated && lastSmartDecision.Action is
-                (SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewTeams)));
+                (SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewTeams or SmartRepairAction.ReviewWebView2)));
         signInSymptoms.Visible = scope.SelectedIndex == 0 && ownSession;
         smartPanel.Visible = !diagnosticsCollapsed;
         activationDetail.Text = lastOfficeActivation is null ? string.Empty :
@@ -1770,6 +1793,7 @@ internal sealed partial class MainForm : Form
         deviceSecurityCard.ClearResult();
         activityLink.Visible = false;
         lastRawDiagnostic = null;
+        lastWebView2 = null;
         lastDiagnosticComplete = false;
         lastOfficeLicense = null;
         lastOfficeActivation = null;
@@ -2050,6 +2074,7 @@ internal sealed partial class MainForm : Form
         if (busy) return;
         lastComparisonSnapshot = null;
         lastRawDiagnostic = null;
+        lastWebView2 = null;
         lastDiagnosticComplete = false;
         lastOfficeLicense = null;
         lastOfficeActivation = null;
@@ -2146,7 +2171,8 @@ internal sealed partial class MainForm : Form
                 ShowDiagnosticProgress();
             });
             var data = await ReadOnlyDiagnosticScan.RunAsync(
-                ownAccount, sectionProgress, request.Token, deviceProgress);
+                ownAccount, sectionProgress, request.Token, deviceProgress,
+                webView2Target: scope.SelectedIndex == 0 && !elevated && desktopUser.SameAsProcess ? desktopUser : null);
             acceptingProgress = false;
             if (IsDisposed || Disposing || request.IsCancellationRequested) return;
 
@@ -2178,6 +2204,7 @@ internal sealed partial class MainForm : Form
             }
 
             lastRawDiagnostic = data.WamReport;
+            lastWebView2 = data.WebView2;
             lastDiagnosticComplete = data.UnverifiedSections.Length == 0 && !data.ReachedDeadline;
             lastOfficeLicense = data.OfficeLicense;
             lastOfficeActivation = data.OfficeActivation;
@@ -2257,6 +2284,7 @@ internal sealed partial class MainForm : Form
             deviceSecurityCard.ShowResult(liveDevice);
             activityJournal.Add(ActivityStep.ReadOnlyCheck, ActivityOutcome.Failed);
             lastRawDiagnostic = null;
+            lastWebView2 = null;
             lastDiagnosticComplete = false;
             lastOfficeLicense = null;
             lastOfficeActivation = null;
