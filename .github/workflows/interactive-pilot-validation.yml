@@ -1,0 +1,90 @@
+name: Interactive pilot harness validation
+on:
+  push:
+    branches: [lab/outlook-vm-recovery]
+    paths:
+      - 'scripts/Test-M365InteractivePilot.ps1'
+      - '.github/workflows/interactive-pilot-validation.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Parse and test categorical pilot evidence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $path = (Resolve-Path 'scripts/Test-M365InteractivePilot.ps1').Path
+          $tokens = $null
+          $errors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile($path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count -ne 0) { throw ($errors | ForEach-Object Message | Out-String) }
+          Write-Host 'PowerShell syntax: PASS'
+          $parameters = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
+          if (($parameters -join ',') -cne 'Package,ExpectedSha256,Guided') { throw 'Unexpected parameters.' }
+          foreach ($name in @('Enum-OrUnknown','Capture-ReadOnly','Read-Observation')) {
+            $matches = @($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
+            if ($matches.Count -ne 1) { throw "Expected one function: $name" }
+            . ([scriptblock]::Create($matches[0].Extent.Text))
+          }
+          function Invoke-PilotProbe([string[]]$Arguments,[int]$TimeoutSeconds) {
+            if ($Arguments[0] -ceq '--check') {
+              if ($script:mode -eq 'INVALID') { return [pscustomobject]@{Code=0;Text='invalid JSON';ErrorLength=0} }
+              $j = [ordered]@{
+                schema='microsoft365-auth-repair-cli/v1';scope='CURRENT_USER';read_only=$true
+                sign_in_verified=$false;exit_code=10;status='REVIEW_REQUIRED'
+                user_context='CURRENT_USER';wam_services='REVIEW';wam=@{level='AttentionRequired'}
+              }
+              if ($script:mode -eq 'WRONG_SCOPE') { $j.scope = 'MACHINE' }
+              if ($script:mode -eq 'UNVERIFIED') { $j.user_context = 'UNVERIFIED' }
+              if ($script:mode -eq 'PRIVATE') { $j.wam.level = 'private@example.test' }
+              return [pscustomobject]@{Code=10;Text=($j|ConvertTo-Json -Compress);ErrorLength=0}
+            }
+            $line = switch ($Arguments[1]) {
+              'broker' { 'PACKAGE|PRESENT|1.2.3.4|OK|00000000' }
+              'cloud' { 'PACKAGE|UNKNOWN|UNKNOWN|UNKNOWN|80070005' }
+              'outlook' { 'PACKAGE|NOT_REGISTERED|UNKNOWN|UNKNOWN|00000000' }
+              'teams' { 'private@example.test' }
+              default { throw 'Unexpected argument.' }
+            }
+            return [pscustomobject]@{Code=0;Text=$line;ErrorLength=0}
+          }
+          $script:mode='VALID'
+          $r=Capture-ReadOnly
+          if ($r.check -cne 'REVIEW_REQUIRED' -or $r.context -cne 'CURRENT_USER' -or $r.wam -cne 'AttentionRequired' -or $r.wam_services -cne 'REVIEW') { throw 'CLI evidence mismatch.' }
+          if ($r.appx.broker -cne 'PACKAGE|PRESENT|1.2.3.4|OK|00000000' -or $r.appx.cloud -cne 'PACKAGE|UNKNOWN|UNKNOWN|UNKNOWN|80070005' -or $r.appx.outlook -cne 'PACKAGE|NOT_REGISTERED|UNKNOWN|UNKNOWN|00000000' -or $r.appx.teams -cne 'UNVERIFIED') { throw 'AppX evidence mismatch.' }
+          foreach($script:mode in @('INVALID','WRONG_SCOPE')) {
+            $r=Capture-ReadOnly
+            if ($r.check -cne 'UNVERIFIED' -or $r.context -cne 'UNKNOWN') { throw 'Invalid evidence accepted.' }
+          }
+          $script:mode='UNVERIFIED'
+          $r=Capture-ReadOnly
+          if ($r.context -cne 'UNVERIFIED') { throw 'Unverified context lost.' }
+          $script:mode='PRIVATE'
+          $r=Capture-ReadOnly
+          if ($r.wam -cne 'UNKNOWN' -or ($r|ConvertTo-Json -Depth 6) -match 'private@example') { throw 'Unexpected data retained.' }
+          Write-Host 'Categorical evidence and privacy fixtures: PASS'
+      - name: Verify elevated context refusal with no executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+          try {
+            $principal=[Security.Principal.WindowsPrincipal]::new($identity)
+            if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Expected elevated disposable runner.' }
+          } finally { $identity.Dispose() }
+          $missing=Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')+'.zip')
+          $global:PSNativeCommandUseErrorActionPreference=$false
+          $out=@(& pwsh -NoProfile -NonInteractive -File ./scripts/Test-M365InteractivePilot.ps1 -Package $missing -ExpectedSha256 ('0'*64))
+          $exit=$LASTEXITCODE
+          if ($exit -ne 19 -or $out -notcontains 'M365_PILOT_RESULT=BLOCKED_ADMIN_OR_NONINTERACTIVE' -or $out -notcontains 'PILOT_PACKAGE_CLEANUP=NOT_CREATED') { throw 'Elevated context refusal failed.' }
+          $line=@($out|Where-Object {$_ -like 'M365_FULL_PILOT_JSON=*'})
+          if ($line.Count -ne 1) { throw 'Pilot report missing.' }
+          $r=ConvertFrom-Json -InputObject $line[0].Substring('M365_FULL_PILOT_JSON='.Length)
+          if ($r.harness -cne 'BLOCKED_ADMIN_OR_NONINTERACTIVE' -or $r.webview2 -cne 'NOT_RUN' -or $r.guided.outlook_signin -cne 'NOT_RUN' -or $r.package_cleanup -cne 'NOT_CREATED') { throw 'Blocked result misreported.' }
+          Write-Host 'Elevated context guard: PASS (positive interactive execution NOT TESTED)'
