@@ -34,6 +34,10 @@ internal static class Program
                 return OneDriveInstallerTrust.RunWorker(args[1]);
             if (args.Length == 2 && args[0] == "--read-only-webview2-installer")
                 return OneDriveInstallerTrust.RunWebViewWorker(args[1]);
+            if (args.Length == 1 && args[0] == "--webview2-init-probe")
+                return WebView2InitializationProbe.RunWorker();
+            if (args.Length == 1 && args[0] == "--webview2-loader-self-test")
+                return WebView2InitializationProbe.LoaderSmokeTest();
             if (args.Length == 1 && args[0] == "--onedrive-installer-rejection-self-test")
                 return OneDriveInstallerTrust.NativeRejectionSelfTest() ? 0 : 1;
             if (args.Length == 2 && args[0] == "--onedrive-installer-positive-self-test")
@@ -149,6 +153,7 @@ internal static class Program
                     ("WebView2 registration, PE architecture and update-policy evidence", WebView2RuntimeProbe.SelfTest),
                     ("WebView2 installer identity and architecture selection", WebView2InstallerTrust.SelfTest),
                     ("WebView2 tools scope and idle controls", WebView2ToolsForm.SelfTest),
+                    ("WebView2 initialization result and override guards", WebView2InitializationProbe.SelfTest),
                     ("Enterprise registry evidence, wrong-user exclusion and classification", EnterprisePolicyProbe.SelfTest),
                     ("Enterprise CLI argument, status and privacy schema", EnterpriseCli.SelfTest),
                     ("Native WAM service status and conservative classification", WamServiceProbe.SelfTest),

@@ -30,6 +30,8 @@
   <ItemGroup>
     <!-- Native Windows WMI API; no ospp.vbs, slmgr.vbs or vnextdiag.ps1 needed. -->
     <PackageReference Include="System.Management" Version="11.0.0" />
+    <!-- Fixed official SDK; the Runtime itself is not redistributed. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <EmbeddedResource Include="Assets/Microsoft365AuthRepair.ico"
                       LogicalName="Microsoft365AuthRepair.BrandIcon" />
     <EmbeddedResource Include="Assets/WamReregisterWorker.ps1"

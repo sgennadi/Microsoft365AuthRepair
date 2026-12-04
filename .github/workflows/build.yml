@@ -236,6 +236,20 @@ jobs:
           $diagnostic = Join-Path $env:TEMP 'Microsoft365AuthRepair-UiTest.txt'
           if (Test-Path -LiteralPath $diagnostic) { Get-Content -LiteralPath $diagnostic | Write-Host }
           if ($selfTest.ExitCode -ne 0) { throw "x64 GUI self-test failed: $($selfTest.ExitCode)" }
+      - name: Verify packaged WebView2 SDK loader on x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path "publish/win-x64/Microsoft365AuthRepair.exe").Path
+          $probe = Start-Process -FilePath $exe -ArgumentList '--webview2-loader-self-test' -PassThru
+          try {
+            if (-not $probe.WaitForExit(45000)) {
+              $probe.Kill()
+              throw 'WebView2 loader check timed out.'
+            }
+            if ($probe.ExitCode -ne 0) { throw "WebView2 loader check failed or blocked: $($probe.ExitCode)" }
+            Write-Host 'Packaged x64 SDK loader invoked: PASS (Runtime installed or reported absent; no controller or sign-in test).'
+          } finally { $probe.Dispose() }
       - name: Verify native installer rejection without executing fixtures
         shell: pwsh
         run: |

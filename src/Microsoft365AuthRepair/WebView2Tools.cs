@@ -277,6 +277,7 @@ internal sealed class WebView2ToolsForm : Form
     private readonly Button settings = UiTheme.CreateActionButton(T("Installed apps", "Установленные приложения", "יישומים מותקנים"));
     private readonly Button download = UiTheme.CreateActionButton(T("Official download", "Официальная загрузка", "הורדה רשמית"));
     private readonly Button verify = UiTheme.CreateActionButton(T("Verify installer", "Проверить установщик", "אמת מתקין"));
+    private readonly Button initialize = UiTheme.CreateActionButton(T("Test initialization", "Проверить запуск", "בדוק אתחול"));
 
     internal WebView2ToolsForm(DesktopUser target, bool elevated)
     {
@@ -289,7 +290,8 @@ internal sealed class WebView2ToolsForm : Form
                 "בדוק רישום Evergreen, קבצים תקניים ומדיניות עדכון. לשחזור השתמש בהגדרות Windows או בהורדה הרשמית של Microsoft בהתאם למדיניות IT. אימות מתקין אינו מפעיל אותו.")
             : T("Open as the affected non-elevated Windows user.", "Запустите от проблемного пользователя без повышения прав.", "פתח כמשתמש המושפע ללא הרשאות מנהל.");
         AppToolsLayout.Mount(this, "WebView2", description, output, status,
-            AppToolsLayout.Actions(settings, download, verify), check, copy, close);
+            AppToolsLayout.Actions(initialize, settings, download, verify), check, copy, close);
+        UiIcons.Assign(initialize, UiGlyph.Search);
         UiIcons.Assign(settings, UiGlyph.Settings);
         UiIcons.Assign(download, UiGlyph.Download);
         UiIcons.Assign(verify, UiGlyph.Search);
@@ -301,6 +303,7 @@ internal sealed class WebView2ToolsForm : Form
         settings.Click += (_, _) => OpenFixed("ms-settings:appsfeatures", false);
         download.Click += (_, _) => OpenFixed(WebView2InstallerTrust.DownloadUrl, true);
         verify.Click += async (_, _) => await VerifyAsync();
+        initialize.Click += async (_, _) => await InitializeAsync();
         copy.Click += (_, _) =>
         {
             if (!copy.Enabled) return;
@@ -316,7 +319,8 @@ internal sealed class WebView2ToolsForm : Form
 
     private void UpdateButtons()
     {
-        check.Enabled = settings.Enabled = download.Enabled = verify.Enabled = allowed && !working;
+        check.Enabled = settings.Enabled = download.Enabled = verify.Enabled =
+            initialize.Enabled = allowed && !working;
         copy.Enabled = allowed && !working && output.TextLength > 0;
         close.Enabled = !working;
     }
@@ -372,6 +376,31 @@ internal sealed class WebView2ToolsForm : Form
         finally { working = false; UpdateButtons(); }
     }
 
+    private async Task InitializeAsync()
+    {
+        if (!Ready()) return;
+        if (MessageBox.Show(this, T(
+            "Start a blank isolated WebView2 controller using a new temporary user-data directory? No sign-in or external page is requested; the Runtime itself may perform normal background network activity. Existing app profiles are not used. If shutdown or cleanup cannot be confirmed, the temporary directory is retained.",
+            "Запустить пустой изолированный контроллер WebView2 с новым временным профилем? Вход и внешние страницы не запрашиваются; сам Runtime может выполнять обычные фоновые сетевые обращения. Существующие профили не используются. При неподтверждённом завершении временная папка сохраняется.",
+            "להפעיל בקר WebView2 מבודד וריק עם תיקיית נתונים זמנית חדשה? לא תתבצע כניסה או טעינת דף חיצוני; סביבת הריצה עשויה לבצע פעילות רשת רגילה ברקע. פרופילים קיימים לא ישמשו. אם הסגירה לא אומתה התיקייה הזמנית תישמר."),
+            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        working = true;
+        UpdateButtons();
+        status.Text = T("Testing Runtime initialization...", "Проверка запуска Runtime...", "בודק אתחול סביבת הריצה...");
+        try
+        {
+            var result = await WebView2InitializationProbe.CaptureAsync(target);
+            output.AppendText(Environment.NewLine + Environment.NewLine +
+                WebView2InitializationProbe.Format(result));
+            status.Text = T("Initialization sample ended. Actual application sign-in is not tested.",
+                "Проверка запуска завершена. Фактический вход в приложение не проверен.",
+                "בדיקת האתחול הסתיימה. הכניסה ליישום לא נבדקה.");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        { status.Text = T("Initialization check unavailable.", "Проверка запуска недоступна.", "בדיקת האתחול אינה זמינה."); }
+        finally { working = false; UpdateButtons(); }
+    }
+
     private async Task VerifyAsync()
     {
         if (!Ready()) return;
@@ -414,7 +443,7 @@ internal sealed class WebView2ToolsForm : Form
         form.CreateControl();
         return AppToolsLayout.Verify(form, form.check, form.copy, form.close, form.output) &&
             !form.check.Enabled && !form.copy.Enabled && !form.settings.Enabled &&
-            !form.download.Enabled && !form.verify.Enabled && form.close.Enabled &&
-            form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 6);
+            !form.download.Enabled && !form.verify.Enabled && !form.initialize.Enabled && form.close.Enabled &&
+            form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 7);
     }
 }
