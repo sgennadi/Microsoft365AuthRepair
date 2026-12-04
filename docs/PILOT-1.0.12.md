@@ -77,10 +77,15 @@ The final controller result of build 47426423908 was BLOCKED_ELEVATED_TOKEN, not
 
 [Actual CLI lab 47428277819](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47428277819) PASS on the exact above artifact. Machine scope returned NO_FINDING_IN_CHECKED_SCOPE (exit 0, 1898 ms, zero unverified sections); current-user scope returned INCOMPLETE (exit 20, 2754 ms, one unverified section and review required). Both respected schema v1, status/exit agreement, read-only and sign-in-not-verified fields, categorical privacy and scope-specific exclusions. Selected policy values and AppX package metadata were unchanged across both scans and five refused invalid requests. This is not an exhaustive mutation audit, a genuine standard-user or SYSTEM execution test, or successful cloud sign-in evidence.
 
+## SYSTEM CLI integration evidence (2026-12-05)
+
+[Actual SYSTEM lab 47434732043](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47434732043) PASS on exact RC source `1d45e17a4829555b80022b24a255cd5d7af1b447`. Verified SYSTEM identity and session zero. Machine CLI returned NO_FINDING_IN_CHECKED_SCOPE (exit 0, 2348 ms, zero unverified sections), with user evidence excluded. Current-user CLI correctly returned INCOMPLETE (exit 20, 271 ms, CURRENT_USER_CONTEXT unverified), without user evidence. Selected policy and AppX metadata unchanged; disposable task and staging files removed. The preceding lab 47428876267 stopped before executing the RC because hidden ProgramData was not visible to Get-Item without Force; the corrected test preserved ACL and reparse checks. This is selected-state verification, not an exhaustive mutation audit or deployment through actual Intune/SCCM. No cloud or ordinary-user integration claimed.
+
 ## Acceptance gates
 
 | Gate | Current evidence | Remaining acceptance |
 | --- | --- | --- |
+| Enterprise CLI | Exact RC machine/current-user diagnostics on elevated same-user VM PASS; actual SYSTEM machine scope and current-user refusal PASS; categorical privacy and selected-state comparison PASS | Real managed deployment, genuine standard-user diagnostics, field verification |
 | Build and package | RC 1d45e17: normal Windows job PASS; separate controller job BLOCKED | Genuine standard-user integration, field verification, independent publisher signing |
 | Root Cause Analyzer / Smart Repair | Synthetic ranking, scope and unknown-evidence tests passed | Workstation scenarios with affected app and actual account; no cross-account assumptions |
 | Live Sign-in Monitor | Fixed provider reads on actual Windows VM, bounded protocol, six invalid requests and elevated live refusal PASS; synthetic scope/attribution checks PASS | Positive ordinary-user live capture and GUI start/stop, other-user event load, actual sign-in |
@@ -88,7 +93,7 @@ The final controller result of build 47426423908 was BLOCKED_ELEVATED_TOKEN, not
 | WebView2 controller | BLOCKED: hosted elevated token (exit 19), safety guard correct | Exact package, genuinely interactive limited user, worker exit 0 plus cleanup verified; see [pilot](WEBVIEW2-PILOT.md) |
 | Teams / New Outlook / OneDrive | Local diagnostics and synthetic routing covered; real Outlook package recovery and corrected ResetScript PASS on hosted VM | Real same-account web versus desktop sign-in; OneDrive sync separately; no assumption that local action equals recovery |
 | Local history and repeat guidance | Schema, viewer, scope and supersession tests PASS; isolated real HKCU cross-process persistence, malformed values, stale app report refusal, elevated production read guard and cleanup PASS | Positive ordinary-user production history and actual GUI workflow across restarts |
-| Recovery Plan | New source, synthetic and viewer checks registered | Exact CI result and EN/RU/HE layout at normal and high DPI; partial scan stops, failed command review, explicit app result and separate policy finding |
+| Recovery Plan | Exact RC recovery-plan order, partial scan, reported sign-in and read-only viewer self-tests PASS | Real EN/RU/HE layout at normal and high DPI; partial scan stops, failed command review, explicit app result and separate policy finding |
 | UI and updates | Existing CI checks | Windows 10/11 and native ARM64 workstation where supported; 100/125/150/200% DPI; update/rollback with verified exact package; keyboard/high contrast |
 | Diagnostics receiver | Separate draft PR #33 | Authorized test deployment and sanitized delivery verification; never assume source changes deploy a receiver |
 
