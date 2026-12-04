@@ -1,0 +1,21 @@
+name: PowerShell task ownership - isolated definition fixtures
+on:
+  push:
+    branches: [lab/outlook-vm-recovery]
+    paths: ['.github/workflows/wam-powershell-task-ownership-lab.yml','tests/Test-PowerShellTaskOwnershipFixtures.ps1']
+permissions:
+  contents: read
+jobs:
+  ownership:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Exact candidate functions in Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\Test-PowerShellTaskOwnershipFixtures.ps1 -WorkerPath .\src\Microsoft365AuthRepair\Assets\WamReregisterWorker.ps1
+      - name: Exact candidate functions in PowerShell 7
+        shell: pwsh
+        run: .\tests\Test-PowerShellTaskOwnershipFixtures.ps1 -WorkerPath .\src\Microsoft365AuthRepair\Assets\WamReregisterWorker.ps1
