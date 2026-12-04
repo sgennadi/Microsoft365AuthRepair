@@ -71,11 +71,17 @@ Latest tested RC source: `bcd97c363fceb649910aaed24dcf2d2686f444aa`. [Build 4742
 
 The final controller result of build 47426423908 was BLOCKED_ELEVATED_TOKEN, not a controller initialization failure. The normal Windows job and the verified RC artifact remain valid; Stable publication was skipped.
 
+## Enterprise CLI integration evidence (2026-12-04)
+
+[Exact build 47427974571](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47427974571), source `1d45e17a4829555b80022b24a255cd5d7af1b447`: normal Windows build job PASS, x64/ARM64 packages and GUI initialization PASS. Live sign-in query/privacy and wrong-user guards, current-user profile/context classification, and isolated cross-process history tests PASS. Both PowerShell ownership suites 18/18. The shared limited-user context rule rejects conflicting Explorer owners, preserves the existing non-elevated custom-shell fallback when no Explorer observation exists, and rechecks context before and after live-monitor capture. Positive ordinary-user field execution remains untested. Controller job again returned BLOCKED_ELEVATED_TOKEN; Stable publication skipped. [Latest verified RC artifact 15891193786](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47427974571/artifacts/15891193786).
+
+[Actual CLI lab 47428277819](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47428277819) PASS on the exact above artifact. Machine scope returned NO_FINDING_IN_CHECKED_SCOPE (exit 0, 1898 ms, zero unverified sections); current-user scope returned INCOMPLETE (exit 20, 2754 ms, one unverified section and review required). Both respected schema v1, status/exit agreement, read-only and sign-in-not-verified fields, categorical privacy and scope-specific exclusions. Selected policy values and AppX package metadata were unchanged across both scans and five refused invalid requests. This is not an exhaustive mutation audit, a genuine standard-user or SYSTEM execution test, or successful cloud sign-in evidence.
+
 ## Acceptance gates
 
 | Gate | Current evidence | Remaining acceptance |
 | --- | --- | --- |
-| Build and package | RC 237b97d: normal Windows job PASS; separate controller job BLOCKED | Genuine standard-user integration, field verification, independent publisher signing |
+| Build and package | RC 1d45e17: normal Windows job PASS; separate controller job BLOCKED | Genuine standard-user integration, field verification, independent publisher signing |
 | Root Cause Analyzer / Smart Repair | Synthetic ranking, scope and unknown-evidence tests passed | Workstation scenarios with affected app and actual account; no cross-account assumptions |
 | Live Sign-in Monitor | Fixed provider reads on actual Windows VM, bounded protocol, six invalid requests and elevated live refusal PASS; synthetic scope/attribution checks PASS | Positive ordinary-user live capture and GUI start/stop, other-user event load, actual sign-in |
 | WebView2 official x64 installer | Real vendor update on hosted Windows Server 2025; existing machine Runtime updated, not clean installation | Clean missing-Runtime standard-user installation through app on disposable authorized Windows VM; no unrequested UAC, no unsafe retries |
@@ -88,7 +94,7 @@ The final controller result of build 47426423908 was BLOCKED_ELEVATED_TOKEN, not
 
 ## First field session
 
-1. Use an isolated Windows 11 VM with a real standard local user and a checkpoint. Download exact artifact 15889264543 for the scheduler-, WAM- and history-corrected RC (or a later explicitly recorded candidate), verify its contained SHA256SUMS.txt against the ZIP and check native architecture. Do not substitute a different build.
+1. Use an isolated Windows 11 VM with a real standard local user and a checkpoint. Download exact artifact 15891193786 for the scheduler-, WAM-, history- and context-corrected RC (or a later explicitly recorded candidate), verify its contained SHA256SUMS.txt against the ZIP and check native architecture. Do not substitute a different build.
 2. Run the main Check, examine the Smart Repair recommendation, open Recovery Plan and compare local evidence without executing a repair. Repeat in EN/RU/HE and 200% display scaling.
 3. Exercise WebView2 Tools with the explicit isolated initialization test. Record categorical result, cleanup outcome and Windows build. Do not change loader overrides, UAC or shared Runtime merely to obtain a pass. On a genuinely missing-Runtime snapshot, separately test the approved installation path and post-check.
 4. With authorized test accounts, confirm the actual affected app's sign-in. Do not count successful web login as desktop recovery. For OneDrive also verify real sync.
