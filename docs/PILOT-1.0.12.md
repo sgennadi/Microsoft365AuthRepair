@@ -18,16 +18,25 @@ The verified earlier [CI artifact](https://github.com/sgennadi/Microsoft365AuthR
 
 The current branch was verified as a descendant of both main and the v1.0.11 draft head. No need to cherry-pick the older features. Do not merge, close the older PR or publish until the release decision. Record the final exact candidate source SHA and package SHA256 before any pilot.
 
+## Verified Outlook VM evidence (2026-12-04)
+
+- Exact corrected RC source: `186775372b7175d7e8dacbc1a826bb6572315d04`. [Windows build 47327364143](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47327364143): main build job PASS, x64 and ARM64 package verification, GUI self-tests and native read-only checks PASS. Separate WebView2 controller job BLOCKED (exit 19); overall workflow is not green.
+- [Exact corrected RC artifact 15838495173](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47327364143/artifacts/15838495173), not a release.
+- [Initial successful OS recovery lab 47326914412](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47326914412): official New Outlook 1.2026.1026.100 on Windows Server 2025 x64; reset returned in 409 ms, both providers reported NOT_REGISTERED at 766 ms and PRESENT/OK at 6120 ms. Immediate verification could produce a false failure.
+- [Fixed production ResetScript lab 47327616687](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47327616687): exact generated script exit 0, verified at 5927 ms.
+- [Corrected binary + fixed script lab 47328166059](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47328166059): official MSIX installation, missing registration, reinstall, corrected RC native probe, exact ResetScript, post-reset PRESENT/OK and cleanup all PASS. ResetScript elapsed 6504 ms, exit 0, stderr classified PROGRESS_ONLY (no error stream).
+- Scope: package registration/reset evidence only. The laboratory compiles the exact ResetScript method from the pinned production source, executes it in Windows PowerShell 5.1 and uses the corrected packaged EXE as the independent native observer. Full GUI Execute action, actual mailbox sign-in, original indefinite-loading failure, genuine standard-user WebView2 controller and ARM64 hardware remain NOT RUN/BLOCKED. Do not claim cloud authentication recovery from these results.
+
 ## Acceptance gates
 
 | Gate | Current evidence | Remaining acceptance |
 | --- | --- | --- |
-| Build and package | Normal CI success for de0dbe01; b064722c pending | Final candidate x64/ARM64 ZIP, version metadata, hashes, native PE architecture, all normal CI tests |
+| Build and package | Corrected RC 1867753: normal Windows job PASS; separate controller job BLOCKED | Genuine standard-user integration, field verification, independent publisher signing |
 | Root Cause Analyzer / Smart Repair | Synthetic ranking, scope and unknown-evidence tests passed | Workstation scenarios with affected app and actual account; no cross-account assumptions |
 | Live Sign-in Monitor | Implemented and covered by automated checks | Real user-scoped events, bounded start/stop, no disclosure of unrelated user events or false app attribution |
 | WebView2 official x64 installer | Real vendor update on hosted Windows Server 2025; existing machine Runtime updated, not clean installation | Clean missing-Runtime standard-user installation through app on disposable authorized Windows VM; no unrequested UAC, no unsafe retries |
 | WebView2 controller | BLOCKED: hosted elevated token (exit 19), safety guard correct | Exact package, genuinely interactive limited user, worker exit 0 plus cleanup verified; see [pilot](WEBVIEW2-PILOT.md) |
-| Teams / New Outlook / OneDrive | Local diagnostics and synthetic routing covered | Real same-account web versus desktop sign-in; OneDrive sync separately; no assumption that local action equals recovery |
+| Teams / New Outlook / OneDrive | Local diagnostics and synthetic routing covered; real Outlook package recovery and corrected ResetScript PASS on hosted VM | Real same-account web versus desktop sign-in; OneDrive sync separately; no assumption that local action equals recovery |
 | Local history and repeat guidance | Schema, viewer, scope and supersession tests passed | Real HKCU persistence across process restart, latest relevant operation only, prior-account warning, malformed records, no history in elevated/All users context |
 | Recovery Plan | New source, synthetic and viewer checks registered | Exact CI result and EN/RU/HE layout at normal and high DPI; partial scan stops, failed command review, explicit app result and separate policy finding |
 | UI and updates | Existing CI checks | Windows 10/11 and native ARM64 workstation where supported; 100/125/150/200% DPI; update/rollback with verified exact package; keyboard/high contrast |
@@ -35,7 +44,7 @@ The current branch was verified as a descendant of both main and the v1.0.11 dra
 
 ## First field session
 
-1. Use an isolated Windows 11 VM with a real standard local user and a checkpoint. Download the final exact candidate artifact, verify its contained SHA256SUMS.txt against the ZIP and check native architecture. Do not substitute a different build.
+1. Use an isolated Windows 11 VM with a real standard local user and a checkpoint. Download exact artifact 15838495173 for this corrected RC (or a later explicitly recorded candidate), verify its contained SHA256SUMS.txt against the ZIP and check native architecture. Do not substitute a different build.
 2. Run the main Check, examine the Smart Repair recommendation, open Recovery Plan and compare local evidence without executing a repair. Repeat in EN/RU/HE and 200% display scaling.
 3. Exercise WebView2 Tools with the explicit isolated initialization test. Record categorical result, cleanup outcome and Windows build. Do not change loader overrides, UAC or shared Runtime merely to obtain a pass. On a genuinely missing-Runtime snapshot, separately test the approved installation path and post-check.
 4. With authorized test accounts, confirm the actual affected app's sign-in. Do not count successful web login as desktop recovery. For OneDrive also verify real sync.
