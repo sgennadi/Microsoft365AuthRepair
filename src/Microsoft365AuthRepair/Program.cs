@@ -67,7 +67,7 @@ internal static class Program
                 Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                using var form = new MainForm();
+                using var form = new MainForm(uiSelfTest: true);
                 using var updater = new UpdateCenter();
                 using var reports = new DiagnosticsCenter(uiSelfTest: true);
                 using var sendReview = new ReportSendDialog(
@@ -214,6 +214,7 @@ internal static class Program
                     ("Diagnostic payload", M365DiagnosticPayload.SelfTest),
                     ("Anonymous case metadata compatibility and privacy", DiagnosticCaseMetadata.SelfTest),
                     ("Optional anonymous case metadata selection", DiagnosticsCenter.CaseSelectionSelfTest),
+                    ("UI health self-test excludes startup update receipt and backup lifecycle", () => !form.StartupUpdateActionsEnabled),
                     ("Updater helper", UpdateHandoff.SelfTest),
                     ("Advanced security commands and recovery-key restrictions",
                         DeviceSecurityAdvancedActions.SelfTest),

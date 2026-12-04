@@ -8,6 +8,7 @@ internal sealed partial class MainForm : Form
     private readonly bool elevated = Identity.IsElevated();
     private readonly DesktopUser desktopUser;
     private readonly bool visualFixture;
+    internal bool StartupUpdateActionsEnabled { get; }
     private readonly Label title = UiTheme.Caption(string.Empty, true);
     private readonly Label subtitle = UiTheme.Caption(string.Empty);
     private readonly Label account = UiTheme.Caption(string.Empty);
@@ -191,9 +192,13 @@ internal sealed partial class MainForm : Form
 
     internal MainForm(bool preferAllUsers = false,
         bool usePowerShellTasks = false, bool scheduleOnlyAtLogon = false,
-        AllUsersWizardAction pendingAction = AllUsersWizardAction.SaveOnly, bool visualFixture = false)
+        AllUsersWizardAction pendingAction = AllUsersWizardAction.SaveOnly, bool visualFixture = false,
+        bool uiSelfTest = false)
     {
         this.visualFixture = visualFixture;
+        // A health probe must not consume receipts, delete a backup, start a
+        // release check or act on a pending UAC action. Only normal startup may.
+        StartupUpdateActionsEnabled = !visualFixture && !uiSelfTest;
         desktopUser = visualFixture ? new DesktopUser("Fixture user", "", false) : UserScopeSupport.Resolve();
         this.pendingAction = pendingAction;
         allUsersTaskMethod = usePowerShellTasks ? ScheduledWorkerMode.PowerShell : ScheduledWorkerMode.Exe;
@@ -466,13 +471,13 @@ internal sealed partial class MainForm : Form
                 scrollViewport?.ScrollControlIntoView(detail);
         };
         diagnosticToggle.LinkClicked += (_, _) => SetDiagnosticsCollapsed(!diagnosticsCollapsed);
-        comparisonLink.LinkClicked += (_, _) =>
+        if (!visualFixture) comparisonLink.LinkClicked += (_, _) =>
         {
             if (busy || elevated || scope.SelectedIndex != 0 || lastComparison is null) return;
             using var viewer = new RepairComparisonForm(lastComparison);
             viewer.ShowDialog(this);
         };
-        officeVolumeLink.LinkClicked += (_, _) =>
+        if (!visualFixture) officeVolumeLink.LinkClicked += (_, _) =>
         {
             using var licensing = new OfficeVolumeLicenseForm();
             licensing.ShowDialog(this);
@@ -502,7 +507,7 @@ internal sealed partial class MainForm : Form
 
         scope.SelectedIndexChanged += async (_, _) =>
         {
-            if (suppressScopeWizard) return;
+            if (visualFixture || suppressScopeWizard) return;
             lastComparison = null;
             reportCodeBeforeDirectRepair = "";
             comparisonHistorySaved = true;
@@ -537,12 +542,12 @@ internal sealed partial class MainForm : Form
             if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
         };
         backToSimple.LinkClicked += (_, _) => SwitchView(false);
-        settings.LinkClicked += async (_, _) =>
+        if (!visualFixture) settings.LinkClicked += async (_, _) =>
         {
             if (busy || scope.SelectedIndex != 1) return;
             await ShowAllUsersWizardAsync();
         };
-        taskStatusLink.LinkClicked += (_, _) =>
+        if (!visualFixture) taskStatusLink.LinkClicked += (_, _) =>
         {
             if (busy || !elevated || scope.SelectedIndex == 0 && !desktopUser.Verified) return;
             using var viewer = new AllUsersTaskStatusForm(scope.SelectedIndex == 0 ? desktopUser.Sid : null);
@@ -564,133 +569,137 @@ internal sealed partial class MainForm : Form
             diagnosticTimer.Stop();
             diagnosticTimer.Dispose();
         };
-        repair.Click += async (_, _) => await RunRepairAsync(false);
-        reset.Click += async (_, _) => await RunRepairAsync(true);
-        reinstallTokenBroker.Click += async (_, _) => await RunRepairAsync(true, reinstall: true);
-        diagnose.Click += async (_, _) => await RunDiagnoseAsync();
-        applyRecommendation.Click += async (_, _) =>
+        // Visual fixtures use the real control tree but do not wire live actions.
+        if (!visualFixture)
         {
-            if (busy || scope.SelectedIndex != 0 || !lastDiagnosticComplete ||
-                appSignInReportedWorking || lastSmartDecision is null ||
-                (elevated && !desktopUser.SameAsProcess)) return;
-            if (lastSmartDecision.Action == SmartRepairAction.ReviewRepairHistory)
+            repair.Click += async (_, _) => await RunRepairAsync(false);
+            reset.Click += async (_, _) => await RunRepairAsync(true);
+            reinstallTokenBroker.Click += async (_, _) => await RunRepairAsync(true, reinstall: true);
+            diagnose.Click += async (_, _) => await RunDiagnoseAsync();
+            applyRecommendation.Click += async (_, _) =>
             {
-                if (elevated || !desktopUser.SameAsProcess) return;
-                using var viewer = new LocalRepairHistoryForm();
-                viewer.ShowDialog(this);
-                lastRecentHistory = null;
-                if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
-                return;
-            }
-            if (lastSmartDecision.Action == SmartRepairAction.ReviewOneDrive)
-            {
-                OpenGuidedOneDrive();
-                return;
-            }
-            if (lastSmartDecision.Action == SmartRepairAction.ReviewTeams)
-            {
-                OpenGuidedTeams();
-                return;
-            }
-            if (lastSmartDecision.Action == SmartRepairAction.ReviewWebView2)
-            {
-                if (elevated || !desktopUser.SameAsProcess) return;
-                using (var toolsWindow = new WebView2ToolsForm(desktopUser, elevated))
+                if (busy || scope.SelectedIndex != 0 || !lastDiagnosticComplete ||
+                    appSignInReportedWorking || lastSmartDecision is null ||
+                    (elevated && !desktopUser.SameAsProcess)) return;
+                if (lastSmartDecision.Action == SmartRepairAction.ReviewRepairHistory)
+                {
+                    if (elevated || !desktopUser.SameAsProcess) return;
+                    using var viewer = new LocalRepairHistoryForm();
+                    viewer.ShowDialog(this);
+                    lastRecentHistory = null;
+                    if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+                    return;
+                }
+                if (lastSmartDecision.Action == SmartRepairAction.ReviewOneDrive)
+                {
+                    OpenGuidedOneDrive();
+                    return;
+                }
+                if (lastSmartDecision.Action == SmartRepairAction.ReviewTeams)
+                {
+                    OpenGuidedTeams();
+                    return;
+                }
+                if (lastSmartDecision.Action == SmartRepairAction.ReviewWebView2)
+                {
+                    if (elevated || !desktopUser.SameAsProcess) return;
+                    using (var toolsWindow = new WebView2ToolsForm(desktopUser, elevated))
+                        toolsWindow.ShowDialog(this);
+                    // A guided operation can change Runtime; refresh rather than
+                    // continue to recommend from the old snapshot.
+                    if (!IsDisposed && !Disposing) await RunDiagnoseAsync();
+                    return;
+                }
+                if (lastSmartDecision.Action == SmartRepairAction.ReviewOutlook)
+                {
+                    using var toolsWindow = new OutlookToolsForm(desktopUser, elevated);
                     toolsWindow.ShowDialog(this);
-                // A guided operation can change Runtime; refresh rather than
-                // continue to recommend from the old snapshot.
-                if (!IsDisposed && !Disposing) await RunDiagnoseAsync();
-                return;
-            }
-            if (lastSmartDecision.Action == SmartRepairAction.ReviewOutlook)
+                    lastRecentHistory = null;
+                    if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+                    return;
+                }
+                if (!lastSmartDecision.SafeToOfferRepair) return;
+                if (lastSmartDecision.Action == SmartRepairAction.ReRegisterWam)
+                    await RunRepairAsync(false, guided: true);
+                else if (lastSmartDecision.Action == SmartRepairAction.ConsiderDeepWamRepair)
+                    await RunRepairAsync(true, reinstall: true, guided: true);
+            };
+            signInSymptoms.LinkClicked += (_, _) => EditSignInSymptoms();
+            recoveryPlan.LinkClicked += (_, _) => OpenRecoveryPlan();
+            entraReview.LinkClicked += (_, _) =>
             {
-                using var toolsWindow = new OutlookToolsForm(desktopUser, elevated);
-                toolsWindow.ShowDialog(this);
-                lastRecentHistory = null;
-                if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
-                return;
-            }
-            if (!lastSmartDecision.SafeToOfferRepair) return;
-            if (lastSmartDecision.Action == SmartRepairAction.ReRegisterWam)
-                await RunRepairAsync(false, guided: true);
-            else if (lastSmartDecision.Action == SmartRepairAction.ConsiderDeepWamRepair)
-                await RunRepairAsync(true, reinstall: true, guided: true);
-        };
-        signInSymptoms.LinkClicked += (_, _) => EditSignInSymptoms();
-        recoveryPlan.LinkClicked += (_, _) => OpenRecoveryPlan();
-        entraReview.LinkClicked += (_, _) =>
-        {
-            if (busy) return;
-            using var reviewer = new EntraSignInReviewDialog();
-            reviewer.ShowDialog(this);
-        };
-        activityLink.LinkClicked += (_, _) =>
-            SetActivityVisible(!activityExpanded, scrollWhenExpanded: true);
-        deviceSecurityCard.DetailsRequested += (_, _) =>
-        {
-            if (lastDeviceProtection is null) return;
-            // Inspect the current snapshot without starting any new WMI query.
-            using var inspector = new TpmBitLockerDialog(lastDeviceProtection);
-            inspector.ShowDialog(this);
-        };
-        deviceSecurityCard.AdvancedRequested += (_, _) =>
-        {
-            if (busy || lastDeviceProtection is null) return;
-            // Never elevate implicitly or run actions from Check & Diagnose.
-            // A non-admin can inspect the dialog but cannot execute operations.
-            using var advanced = new DeviceSecurityAdvancedForm();
-            advanced.ShowDialog(this);
-        };
-        deviceSecurityCard.BitLockerSettingsRequested += (_, _) =>
-        {
-            if (busy || lastDeviceProtection is null) return;
-            try { DeviceSecurityAdvancedActions.OpenBitLockerManagement(); }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
+                if (busy) return;
+                using var reviewer = new EntraSignInReviewDialog();
+                reviewer.ShowDialog(this);
+            };
+            activityLink.LinkClicked += (_, _) =>
+                SetActivityVisible(!activityExpanded, scrollWhenExpanded: true);
+            deviceSecurityCard.DetailsRequested += (_, _) =>
             {
-                ShowStatus(UpdateUiText.T(
-                    "Windows BitLocker settings unavailable.",
-                    "Не удалось открыть настройки BitLocker Windows.",
-                    "הגדרות BitLocker של Windows אינן זמינות."), UiGlyph.Info);
-            }
-        };
-        signInWorks.Click += (_, _) => ReportAppSignIn(SignInTrial.Works);
-        signInFailed.Click += (_, _) => ReportAppSignIn(SignInTrial.Fails);
-        signInErrors.LinkClicked += async (_, _) =>
-        {
-            if (busy) return;
-            using var errorGuide = new SignInErrorDialog(recommendedHelpKey,
-                allowCloudRepair: scope.SelectedIndex == 0 && !elevated, officeInventory: lastOfficeLicense);
-            errorGuide.ShowDialog(this);
-            if (errorGuide.CloudRepairAttempted && !IsDisposed && !Disposing)
-                await RunDiagnoseAsync();
-        };
-        outlookTools.Click += (_, _) =>
-        {
-            if (busy || scope.SelectedIndex != 0) return;
-            using var viewer = new OutlookToolsForm(desktopUser, elevated);
-            viewer.ShowDialog(this);
-        };
-        oneDriveTools.Click += (_, _) =>
-        {
-            if (busy || scope.SelectedIndex != 0 || elevated) return;
-            using var viewer = new OneDriveRepairForm();
-            viewer.ShowDialog(this);
-        };
-        teamsTools.Click += (_, _) => OpenTeamsTools();
-        diagnostics.Click += (_, _) =>
-        {
-            if (busy) return;
-            // Never read another profile's case or reuse persisted history.
-            var ownContext = scope.SelectedIndex == 0 && !elevated;
-            var context = ownContext
-                ? DiagnosticCaseMetadata.FromCase(
-                    lastComparison is null ? signInScenario.ErrorCode : reportCodeBeforeDirectRepair,
-                    lastComparison)
-                : DiagnosticCaseMetadata.Default;
-            using var window = new DiagnosticsCenter(caseMetadata: context);
-            window.ShowDialog(this);
-        };
-        updates.Click += async (_, _) => await OpenUpdateCenterAsync();
+                if (lastDeviceProtection is null) return;
+                // Inspect the current snapshot without starting any new WMI query.
+                using var inspector = new TpmBitLockerDialog(lastDeviceProtection);
+                inspector.ShowDialog(this);
+            };
+            deviceSecurityCard.AdvancedRequested += (_, _) =>
+            {
+                if (busy || lastDeviceProtection is null) return;
+                // Never elevate implicitly or run actions from Check & Diagnose.
+                // A non-admin can inspect the dialog but cannot execute operations.
+                using var advanced = new DeviceSecurityAdvancedForm();
+                advanced.ShowDialog(this);
+            };
+            deviceSecurityCard.BitLockerSettingsRequested += (_, _) =>
+            {
+                if (busy || lastDeviceProtection is null) return;
+                try { DeviceSecurityAdvancedActions.OpenBitLockerManagement(); }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    ShowStatus(UpdateUiText.T(
+                        "Windows BitLocker settings unavailable.",
+                        "Не удалось открыть настройки BitLocker Windows.",
+                        "הגדרות BitLocker של Windows אינן זמינות."), UiGlyph.Info);
+                }
+            };
+            signInWorks.Click += (_, _) => ReportAppSignIn(SignInTrial.Works);
+            signInFailed.Click += (_, _) => ReportAppSignIn(SignInTrial.Fails);
+            signInErrors.LinkClicked += async (_, _) =>
+            {
+                if (busy) return;
+                using var errorGuide = new SignInErrorDialog(recommendedHelpKey,
+                    allowCloudRepair: scope.SelectedIndex == 0 && !elevated, officeInventory: lastOfficeLicense);
+                errorGuide.ShowDialog(this);
+                if (errorGuide.CloudRepairAttempted && !IsDisposed && !Disposing)
+                    await RunDiagnoseAsync();
+            };
+            outlookTools.Click += (_, _) =>
+            {
+                if (busy || scope.SelectedIndex != 0) return;
+                using var viewer = new OutlookToolsForm(desktopUser, elevated);
+                viewer.ShowDialog(this);
+            };
+            oneDriveTools.Click += (_, _) =>
+            {
+                if (busy || scope.SelectedIndex != 0 || elevated) return;
+                using var viewer = new OneDriveRepairForm();
+                viewer.ShowDialog(this);
+            };
+            teamsTools.Click += (_, _) => OpenTeamsTools();
+            diagnostics.Click += (_, _) =>
+            {
+                if (busy) return;
+                // Never read another profile's case or reuse persisted history.
+                var ownContext = scope.SelectedIndex == 0 && !elevated;
+                var context = ownContext
+                    ? DiagnosticCaseMetadata.FromCase(
+                        lastComparison is null ? signInScenario.ErrorCode : reportCodeBeforeDirectRepair,
+                        lastComparison)
+                    : DiagnosticCaseMetadata.Default;
+                using var window = new DiagnosticsCenter(caseMetadata: context);
+                window.ShowDialog(this);
+            };
+            updates.Click += async (_, _) => await OpenUpdateCenterAsync();
+        }
         language.SelectedIndexChanged += (_, _) =>
         {
             var index = language.SelectedIndex;
@@ -698,7 +707,7 @@ internal sealed partial class MainForm : Form
             ApplyText();
         };
         updateTimer.Tick += async (_, _) => await CheckForUpdatesAsync();
-        if (!visualFixture) Shown += async (_, _) =>
+        if (StartupUpdateActionsEnabled) Shown += async (_, _) =>
         {
             // A successful update retains its rollback .bak until this
             // exact installed version has opened a real interactive UI.
@@ -717,7 +726,7 @@ internal sealed partial class MainForm : Form
             await CheckForUpdatesAsync();
         };
         ApplyText();
-        var lastUpdate = visualFixture ? null : UpdateHandoff.ConsumeResult();
+        var lastUpdate = StartupUpdateActionsEnabled ? UpdateHandoff.ConsumeResult() : null;
         if (lastUpdate is not null) ShowStatus(lastUpdate, lastUpdate.StartsWith("Updated successfully", StringComparison.Ordinal)
             ? UiGlyph.Success : UiGlyph.Error);
     }

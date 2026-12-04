@@ -48,6 +48,7 @@ internal static class UiVisualFixture
             }
             using (var main = new MainForm(visualFixture: true) { ShowInTaskbar = false })
             {
+                if (main.StartupUpdateActionsEnabled) return 4;
                 main.Show();
                 if (!Capture(main, "simple") || !main.VisualSimpleGeometryValid() ||
                     !main.SelectVisualFixtureMode(true) ||

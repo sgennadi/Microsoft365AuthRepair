@@ -121,19 +121,22 @@ internal sealed partial class MainForm
         Controls.Add(simpleHost);
         UiIcons.Assign(simpleCheck, UiGlyph.Search);
         UiIcons.Assign(simpleRepair, UiGlyph.Repair, primary: true);
-        simpleCheck.Click += async (_, _) => await RunDiagnoseAsync();
-        simpleRepair.Click += async (_, _) => await RunSimpleRepairAsync();
-        simpleAdvanced.LinkClicked += (_, _) => SwitchView(true);
-        simpleSymptoms.LinkClicked += (_, _) => EditSignInSymptoms();
-        simpleUpdate.LinkClicked += async (_, _) => await OpenUpdateCenterAsync();
-        simpleCancel.LinkClicked += (_, _) => CancelReadOnlyCheck();
-        simpleVerify.LinkClicked += (_, _) =>
+        if (!visualFixture)
         {
-            if (busy || lastRawDiagnostic is null) return;
-            SwitchView(true);
-            SetDiagnosticsCollapsed(false);
-            scrollViewport?.ScrollControlIntoView(verificationPanel);
-        };
+            simpleCheck.Click += async (_, _) => await RunDiagnoseAsync();
+            simpleRepair.Click += async (_, _) => await RunSimpleRepairAsync();
+            simpleAdvanced.LinkClicked += (_, _) => SwitchView(true);
+            simpleSymptoms.LinkClicked += (_, _) => EditSignInSymptoms();
+            simpleUpdate.LinkClicked += async (_, _) => await OpenUpdateCenterAsync();
+            simpleCancel.LinkClicked += (_, _) => CancelReadOnlyCheck();
+            simpleVerify.LinkClicked += (_, _) =>
+            {
+                if (busy || lastRawDiagnostic is null) return;
+                SwitchView(true);
+                SetDiagnosticsCollapsed(false);
+                scrollViewport?.ScrollControlIntoView(verificationPanel);
+            };
+        }
     }
 
     private void ApplyViewMode(bool resize)
