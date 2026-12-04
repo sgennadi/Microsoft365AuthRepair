@@ -104,15 +104,39 @@ jobs:
             $id = [guid]::NewGuid().ToString('N')
             [pscustomobject]@{Run=$id; Name=('WAM_'+$sid.Replace('-','_')+'_'+$id.Substring(0,8))}
           }
+          # COM can expose an account name rather than the SID supplied at
+          # registration. Resolve through Windows and require exact SID equality.
+          # Never emit actual user names/SIDs in laboratory evidence.
+          function Resolve-PrincipalSid([string]$value) {
+            if ([string]::IsNullOrWhiteSpace($value)) { return '' }
+            try {
+              return [Security.Principal.SecurityIdentifier]::new($value).Value
+            } catch [ArgumentException] {
+              try {
+                return [Security.Principal.NTAccount]::new($value).Translate([Security.Principal.SecurityIdentifier]).Value
+              } catch { return '' }
+            }
+          }
           function Confirm-Definition($plan) {
             $task = $folder.GetTask($plan.Name)
             $def = $task.Definition
+            $principalId = [string]$def.Principal.UserId
+            $principalSid = Resolve-PrincipalSid $principalId
+            $triggerId = if ($def.Triggers.Count -eq 1) { [string]$def.Triggers.Item(1).UserId } else { '' }
+            $triggerSid = Resolve-PrincipalSid $triggerId
+            $principalMatches = $principalSid -ceq $sid
+            $triggerMatches = $triggerSid -ceq $sid
+            $principalLiteral = $principalId -ieq $sid
+            $triggerLiteral = $triggerId -ieq $sid
+            $pathMatches = $def.Actions.Count -eq 1 -and $def.Actions.Item(1).Path -ieq $stageExe
+            $argsMatch = $def.Actions.Count -eq 1 -and $def.Actions.Item(1).Arguments -ceq ('--worker '+$plan.Run+' '+$sid+' '+$plan.Name+' reregister')
+            $triggerType = if ($def.Triggers.Count -eq 1) { [int]$def.Triggers.Item(1).Type } else { -1 }
+            Note ('Definition: logon={0}; runlevel={1}; principal-sid-match={2}; principal-literal-sid={3}; action-count={4}; path-match={5}; args-match={6}; trigger-count={7}; trigger-type={8}; trigger-sid-match={9}; trigger-literal-sid={10}' -f $def.Principal.LogonType,$def.Principal.RunLevel,$principalMatches,$principalLiteral,$def.Actions.Count,$pathMatches,$argsMatch,$def.Triggers.Count,$triggerType,$triggerMatches,$triggerLiteral)
             if ($def.Principal.LogonType -ne 3 -or $def.Principal.RunLevel -ne 0 -or
-                $def.Principal.UserId -ine $sid -or $def.Actions.Count -ne 1 -or
-                $def.Triggers.Count -ne 1 -or $def.Triggers.Item(1).Type -ne 9 -or
-                $def.Triggers.Item(1).UserId -ine $sid -or $def.Actions.Item(1).Path -ine $stageExe -or
-                $def.Actions.Item(1).Arguments -cne ('--worker '+$plan.Run+' '+$sid+' '+$plan.Name+' reregister')) {
-              throw 'Unexpected scheduled task definition.'
+                -not $principalMatches -or $def.Actions.Count -ne 1 -or
+                $def.Triggers.Count -ne 1 -or $triggerType -ne 9 -or
+                -not $triggerMatches -or -not $pathMatches -or -not $argsMatch) {
+              throw 'Unexpected scheduled task definition; see categorical comparisons.'
             }
           }
           function Read-Receipt($plan,[string]$suffix) {
@@ -173,9 +197,12 @@ jobs:
             Note 'Duplicate task creation refusal: PASS'
             # Only delete the exact test-owned task via the production guard.
             $del = Invoke-Worker @('--native-task-delete-own',$sid,$queued.Run,'reregister') 25
+            Note ('Production own-task deletion exit='+$del.Code)
             if ($del.Code -ne 0) { throw 'Own-task delete did not succeed in elevated test context.' }
-            $remaining = @($folder.GetTasks(1) | Where-Object {$_.Name -eq $queued.Name})
-            if ($remaining.Count -ne 0) { throw 'Queued task still present.' }
+            $remaining = $folder.GetTasks(1)
+            for ($i=1; $i -le $remaining.Count; $i++) {
+              if ($remaining.Item($i).Name -ceq $queued.Name) { throw 'Queued task still present.' }
+            }
             Note 'Exact own-task delete worker: PASS'
             $immediate = New-Plan
             $owned.Add($immediate)
