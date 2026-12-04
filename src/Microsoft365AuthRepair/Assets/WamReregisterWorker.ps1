@@ -36,6 +36,43 @@ function Write-Stage([string] $level, [string] $message) {
         $writer.WriteLine(('[{0:O}] [{1}] {2}' -f [DateTimeOffset]::UtcNow, $level, $message))
     }
 }
+# Resolve the actual COM principal, not a display name or suffix.
+function Resolve-TaskAccountSid([string] $Account) {
+    if ([string]::IsNullOrWhiteSpace($Account) -or $Account.Length -gt 512 -or
+        $Account -cne $Account.Trim() -or $Account -match '\p{Cc}') { return $null }
+    try { return ([Security.Principal.SecurityIdentifier]::new($Account)).Value }
+    catch {
+        if ($Account.StartsWith('S-', [StringComparison]::OrdinalIgnoreCase)) { return $null }
+    }
+    try {
+        return ([Security.Principal.NTAccount]::new($Account).Translate([Security.Principal.SecurityIdentifier])).Value
+    } catch { return $null }
+}
+# Exact task definition comparison. Legacy tasks without Action only mean
+# ordinary re-registration. A repair receipt does not authorize deletion
+# of a foreign task with the same name.
+function Test-OwnPowerShellTaskDefinition(
+    [string] $Name, [string] $Principal, [int] $LogonType, [int] $RunLevel,
+    [int] $ActionCount, [int] $ActionType, [string] $Path, [string] $Arguments,
+    [string] $ExpectedTaskName, [string] $ExpectedUserSid, [string] $ExpectedRunId,
+    [string] $ExpectedAction
+) {
+    if ($Name -cne $ExpectedTaskName -or $LogonType -ne 3 -or $RunLevel -ne 0 -or
+        $ActionCount -ne 1 -or $ActionType -ne 0 -or
+        $ExpectedRunId -cnotmatch '\A[a-f0-9]{32}\z' -or
+        $ExpectedUserSid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z' -or
+        $ExpectedAction -cnotin @('reregister','reinstall')) { return $false }
+    $canonicalTask = 'WAM_' + $ExpectedUserSid.Replace('-', '_') + '_' + $ExpectedRunId.Substring(0,8)
+    if ($ExpectedTaskName -cne $canonicalTask) { return $false }
+    if ((Resolve-TaskAccountSid $Principal) -cne $ExpectedUserSid) { return $false }
+    $psExe = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $worker = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)) 'Microsoft365AuthRepair\WamReregisterWorker.ps1'
+    if ($Path -ine $psExe) { return $false }
+    $prefix = '-NoLogo -NoProfile -NonInteractive -File "' + $worker + '" -RunId ' + $ExpectedRunId +
+        ' -ExpectedSid ' + $ExpectedUserSid + ' -TaskName ' + $ExpectedTaskName
+    return ($Arguments -ceq ($prefix + ' -Action ' + $ExpectedAction) -or
+        ($ExpectedAction -ceq 'reregister' -and $Arguments -ceq $prefix))
+}
 function Assert-OrdinaryPath([string] $path, [bool] $allowMissing) {
     $full = [IO.Path]::GetFullPath($path)
     if ($full -cnotmatch '^[A-Za-z]:\\') { throw 'Non-local profile path refused.' }
@@ -418,7 +455,30 @@ public static class AuthRepairFixedUserTargets
             $service = New-Object -ComObject Schedule.Service
             $service.Connect()
             $folder = $service.GetFolder('\Microsoft365AuthRepair')
-            $folder.DeleteTask($TaskName, 0)
+            $task = $folder.GetTask($TaskName)
+            $definition = $task.Definition
+            $principal = $definition.Principal
+            $actions = $definition.Actions
+            if ([int]$actions.Count -eq 1) {
+                $entry = $actions.Item(1)
+                $ownership = @{
+                    Name = [string]$task.Name
+                    Principal = [string]$principal.UserId
+                    LogonType = [int]$principal.LogonType
+                    RunLevel = [int]$principal.RunLevel
+                    ActionCount = [int]$actions.Count
+                    ActionType = [int]$entry.Type
+                    Path = [string]$entry.Path
+                    Arguments = [string]$entry.Arguments
+                    ExpectedTaskName = $TaskName
+                    ExpectedUserSid = $ExpectedSid
+                    ExpectedRunId = $RunId
+                    ExpectedAction = $Action
+                }
+                if (Test-OwnPowerShellTaskDefinition @ownership) {
+                    $folder.DeleteTask($TaskName, 0)
+                }
+            }
         } catch { }
     }
 }
