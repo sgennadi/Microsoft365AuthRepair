@@ -102,8 +102,7 @@ internal static class LocalRepairHistory
 
     private static bool OwnLimitedAccount()
     {
-        Identity.RequireInteractiveUser();
-        return !Identity.IsElevated() && UserScopeSupport.Resolve().SameAsProcess;
+        return UserProfileHealth.IsLimitedCurrentUser();
     }
 
     private static RepairComparison? ReadEntry(RegistryKey key, string name)

@@ -248,12 +248,9 @@ internal static class AppOperationHistory
 
     private static bool OwnLimitedUser(string? expectedSid = null)
     {
-        Identity.RequireInteractiveUser();
-        if (Identity.IsElevated()) return false;
-        var sid = Identity.CurrentSid();
-        var desktop = UserScopeSupport.Resolve();
-        return desktop.SameAsProcess &&
-            (expectedSid is null || string.Equals(sid, expectedSid, StringComparison.OrdinalIgnoreCase));
+        if (!UserProfileHealth.IsLimitedCurrentUser()) return false;
+        return expectedSid is null ||
+            string.Equals(Identity.CurrentSid(), expectedSid, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string Encode(AppOperationEntry entry)

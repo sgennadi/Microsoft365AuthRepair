@@ -81,6 +81,18 @@ internal static class UserProfileHealth
         return "LOCAL";
     }
 
+    // Distinguish a missing Explorer observation (custom shell/RDS) from
+    // conflicting observations. The latter must never fall back to the
+    // process account, even for a non-elevated user.
+    internal static string ClassifyContext(string sid, bool elevated, IReadOnlyCollection<string>? owners)
+    {
+        if (string.IsNullOrWhiteSpace(sid)) return "UNVERIFIED";
+        if (owners is { Count: > 0 })
+            return owners.Count == 1 && owners.Contains(sid, StringComparer.OrdinalIgnoreCase)
+                ? "CURRENT_USER" : "WRONG_USER";
+        return elevated ? "UNVERIFIED" : "CURRENT_USER";
+    }
+
     internal static string CurrentContext()
     {
         try
@@ -88,13 +100,24 @@ internal static class UserProfileHealth
             Identity.RequireInteractiveUser();
             var sid = Identity.CurrentSid();
             var sessions = Native.FindExplorerSessions();
-            if (sessions.TryGetValue(Identity.SessionId(), out var owners) && owners.Count > 0)
-                return owners.Count == 1 && owners.Contains(sid) ? "CURRENT_USER" : "WRONG_USER";
-            // Non-elevated interactive tokens can be legitimate on RDS or
-            // custom shells. Do not accept an elevated unknown desktop.
-            return Identity.IsElevated() ? "UNVERIFIED" : "CURRENT_USER";
+            sessions.TryGetValue(Identity.SessionId(), out var owners);
+            return ClassifyContext(sid, Identity.IsElevated(), owners);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return "UNVERIFIED"; }
+    }
+
+    internal static bool LimitedUserContextAllowed(bool elevated, string context) =>
+        !elevated && context == "CURRENT_USER";
+
+    internal static bool IsLimitedCurrentUser()
+    {
+        try
+        {
+            Identity.RequireInteractiveUser();
+            if (Identity.IsElevated()) return false;
+            return LimitedUserContextAllowed(false, CurrentContext());
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
     }
 
     private static string ReadHive()
@@ -267,7 +290,22 @@ internal static class UserProfileHealth
         var ready = new UserProfileHealthSnapshot("CURRENT_USER", "LOCAL", "LOADED",
             "ACCESSIBLE", "ACCESSIBLE", "MISSING", "ACCESSIBLE", "MISSING", "ACCESSIBLE", "MISSING");
         var denied = ready with { Broker = "DENIED" };
-        return ClassifyProfile(0) == "LOCAL" && ClassifyProfile(1) == "TEMPORARY" &&
+        const string own = "S-1-5-21-1-2-3-1001";
+        const string other = "S-1-5-21-1-2-3-1002";
+        return ClassifyContext(own, false, [own]) == "CURRENT_USER" &&
+            ClassifyContext(own, true, [own]) == "CURRENT_USER" &&
+            ClassifyContext(own, false, [other]) == "WRONG_USER" &&
+            ClassifyContext(own, false, [own, other]) == "WRONG_USER" &&
+            ClassifyContext(own, true, [own, other]) == "WRONG_USER" &&
+            ClassifyContext(own, false, null) == "CURRENT_USER" &&
+            ClassifyContext(own, true, []) == "UNVERIFIED" &&
+            ClassifyContext("", false, []) == "UNVERIFIED" &&
+            LimitedUserContextAllowed(false, "CURRENT_USER") &&
+            !LimitedUserContextAllowed(true, "CURRENT_USER") &&
+            !LimitedUserContextAllowed(false, "WRONG_USER") &&
+            !LimitedUserContextAllowed(false, "UNVERIFIED") &&
+            !LimitedUserContextAllowed(false, "UNKNOWN") &&
+            ClassifyProfile(0) == "LOCAL" && ClassifyProfile(1) == "TEMPORARY" &&
             ClassifyProfile(2) == "ROAMING" && ClassifyProfile(4) == "MANDATORY" &&
             ClassifyProfile(8) == "ROAMING" && ClassifyProfile(16) == "UNKNOWN" &&
             ready.ReadyForCleanup && (ready with { ProfileType = "ROAMING" }).ReadyForCleanup &&

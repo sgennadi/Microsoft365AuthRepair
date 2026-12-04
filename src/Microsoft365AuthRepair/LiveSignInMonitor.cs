@@ -62,13 +62,15 @@ internal static class LiveSignInProbe
             "'] and Security[@UserID='" + sid + "']]]";
     }
 
-    internal static bool ContextAllowed(bool elevated, bool sameUser) => !elevated && sameUser;
+    internal static bool ContextAllowed(bool elevated, bool sameUser, string profileContext) =>
+        sameUser && UserProfileHealth.LimitedUserContextAllowed(elevated, profileContext);
 
     private static void RequireContext(string expectedSid, int session)
     {
         Identity.RequireInteractiveUser();
-        if (Identity.IsElevated() || Identity.SessionId() != session ||
-            !string.Equals(expectedSid, Identity.CurrentSid(), StringComparison.OrdinalIgnoreCase))
+        if (Identity.SessionId() != session ||
+            !string.Equals(expectedSid, Identity.CurrentSid(), StringComparison.OrdinalIgnoreCase) ||
+            !UserProfileHealth.IsLimitedCurrentUser())
             throw new UnauthorizedAccessException("Current user required.");
     }
 
@@ -184,8 +186,13 @@ internal static class LiveSignInProbe
             !ValidWindow(start, end, DateTimeOffset.UtcNow)) return 2;
         try
         {
-            RequireContext(Identity.CurrentSid(), Identity.SessionId());
+            var sid = Identity.CurrentSid();
+            int session = Identity.SessionId();
+            RequireContext(sid, session);
             var result = ReadNative(channel, start, end);
+            // Do not publish previously captured rows if the desktop changed
+            // while the Windows event provider was reading or formatting.
+            RequireContext(sid, session);
             using var writer = new StreamWriter(Console.OpenStandardOutput(),
                 new UTF8Encoding(false), 1024, leaveOpen: true);
             writer.Write(Encode(result));
@@ -319,7 +326,11 @@ internal static class LiveSignInProbe
             !ValidWindow(start, start.AddMinutes(2).AddTicks(1), start.AddMinutes(3)) &&
             !ValidWindow(start, end, start) && !ValidWindow(end, start, now) &&
             !ValidWindow(start, end, start.AddMinutes(5)) &&
-            ContextAllowed(false, true) && !ContextAllowed(true, true) && !ContextAllowed(false, false) &&
+            ContextAllowed(false, true, "CURRENT_USER") &&
+            !ContextAllowed(true, true, "CURRENT_USER") &&
+            !ContextAllowed(false, false, "CURRENT_USER") &&
+            !ContextAllowed(false, true, "WRONG_USER") &&
+            !ContextAllowed(false, true, "UNVERIFIED") &&
             BuildQuery(Channels[0], sid, start, end, now).Contains("Security[@UserID='" + sid + "']", StringComparison.Ordinal) &&
             BuildQuery(Channels[0], sid, start, end, now).Contains("2026-12-03T12:00:00.0000000Z", StringComparison.Ordinal) &&
             ReadProviderCorrelation(Xml(named)) == id &&
@@ -376,7 +387,8 @@ internal sealed class LiveSignInMonitorForm : Form
     {
         this.target = target;
         session = Identity.SessionId();
-        allowed = LiveSignInProbe.ContextAllowed(elevated, target.SameAsProcess) && session != 0;
+        allowed = !elevated && target.SameAsProcess && session != 0 &&
+            UserProfileHealth.IsLimitedCurrentUser();
         AppToolsLayout.Configure(this, "Live Sign-in Monitor");
         description.Text = allowed
             ? T("Select the affected app, start monitoring, then reproduce the sign-in problem. Reads current-user warnings and errors for up to two minutes; no raw logs, account names, passwords or tokens are exported. Events are not proven to belong to the selected app.",
@@ -446,8 +458,17 @@ internal sealed class LiveSignInMonitorForm : Form
 
     private async Task MonitorAsync()
     {
-        if (running || !start.Enabled || Identity.IsElevated() || !target.SameAsProcess ||
-            Identity.SessionId() != session) return;
+        if (running || !start.Enabled) return;
+        if (!target.SameAsProcess || Identity.SessionId() != session ||
+            !UserProfileHealth.IsLimitedCurrentUser())
+        {
+            output.Clear();
+            status.Text = T("Current-user context changed or is unverified. Reopen this tool.",
+                "Контекст пользователя изменился или не подтверждён. Откройте инструмент заново.",
+                "הקשר המשתמש השתנה או אינו מאומת. פתח את הכלי מחדש.");
+            start.Enabled = copy.Enabled = false;
+            return;
+        }
         var app = choices[apps.SelectedIndex];
         if (!AppSignInAttribution.IsSpecific(app)) return;
         running = true;
