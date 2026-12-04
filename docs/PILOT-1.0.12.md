@@ -27,6 +27,14 @@ The current branch was verified as a descendant of both main and the v1.0.11 dra
 - [Corrected binary + fixed script lab 47328166059](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47328166059): official MSIX installation, missing registration, reinstall, corrected RC native probe, exact ResetScript, post-reset PRESENT/OK and cleanup all PASS. ResetScript elapsed 6504 ms, exit 0, stderr classified PROGRESS_ONLY (no error stream).
 - Scope: package registration/reset evidence only. The laboratory compiles the exact ResetScript method from the pinned production source, executes it in Windows PowerShell 5.1 and uses the corrected packaged EXE as the independent native observer. Full GUI Execute action, actual mailbox sign-in, original indefinite-loading failure, genuine standard-user WebView2 controller and ARM64 hardware remain NOT RUN/BLOCKED. Do not claim cloud authentication recovery from these results.
 
+## WAM bounded observation and CI evidence (2026-12-04)
+
+- Source `43fde2ea3b8efb51a91829f90c060d3593b60ab1`: one native registration followed by up to seven read-only observations, two seconds apart; stop on unknown/error and preserve HRESULT. PowerShell fallback checks expected family and all main package statuses in both modes. No repeated registration or new identity-cleanup path.
+- [Exact PowerShell production-block fixtures](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47382306670): 10/10 Windows PowerShell 5.1 and 10/10 PowerShell 7 synthetic cases PASS. Tests do not execute AppX mutation or sign-in. Native observation fixtures included in GUI self-tests.
+- [Build 47377548119](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47377548119): compile and GUI PASS, artifact blocked by truncated OneDrive ARM64 fixture download (curl 18).
+- Source `1be9af6c429f8abe06b898ce4cbb94e7f08747d4`, [build 47382444614](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47382444614): full normal Windows job PASS, both official OneDrive fixture trust/tamper tests PASS, [verified RC artifact 15863269426](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47382444614/artifacts/15863269426). Separate controller job still BLOCKED (elevated token), overall workflow failed. The retry change affects CI fixture transport only, not runtime installer trust.
+- New permanent CI checks run the exact PowerShell verification-block fixtures on both shells. Exact current commit must build again. No demonstrated WAM registration latency or real WAM recovery on an interactive affected profile; the observation change is preventive.
+
 ## Acceptance gates
 
 | Gate | Current evidence | Remaining acceptance |
@@ -44,7 +52,7 @@ The current branch was verified as a descendant of both main and the v1.0.11 dra
 
 ## First field session
 
-1. Use an isolated Windows 11 VM with a real standard local user and a checkpoint. Download exact artifact 15838495173 for this corrected RC (or a later explicitly recorded candidate), verify its contained SHA256SUMS.txt against the ZIP and check native architecture. Do not substitute a different build.
+1. Use an isolated Windows 11 VM with a real standard local user and a checkpoint. Download exact artifact 15863269426 for the WAM-corrected RC (or a later explicitly recorded candidate), verify its contained SHA256SUMS.txt against the ZIP and check native architecture. Do not substitute a different build.
 2. Run the main Check, examine the Smart Repair recommendation, open Recovery Plan and compare local evidence without executing a repair. Repeat in EN/RU/HE and 200% display scaling.
 3. Exercise WebView2 Tools with the explicit isolated initialization test. Record categorical result, cleanup outcome and Windows build. Do not change loader overrides, UAC or shared Runtime merely to obtain a pass. On a genuinely missing-Runtime snapshot, separately test the approved installation path and post-check.
 4. With authorized test accounts, confirm the actual affected app's sign-in. Do not count successful web login as desktop recovery. For OneDrive also verify real sync.

@@ -242,6 +242,16 @@ jobs:
           }
           Write-Host 'Windows PowerShell 5.1 native helper compilation and pure selection test: PASS'
           Write-Host 'Existing task default compatibility: PASS'
+      - name: WAM verification fixtures (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/Test-WamPostRegistrationFixtures.ps1 -Source ./src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1
+      - name: WAM verification fixtures (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/Test-WamPostRegistrationFixtures.ps1 -Source ./src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1
       - name: Smoke-test x64 GUI initialization
         shell: pwsh
         run: |
