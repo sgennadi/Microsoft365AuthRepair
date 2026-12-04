@@ -26,6 +26,8 @@ internal static class Program
                 return NativeTaskScheduler.RunDeleteOwnWorker(args[1], args[2], args[3]);
             if (args.Length == 2 && args[0] == "--native-task-inventory")
                 return NativeTaskScheduler.RunInventoryWorker(args[1]);
+            if (args.Length == 2 && args[0] == "--history-fixture-read")
+                return HistoryRegistryFixture.ReadChild(args[1]);
             if (args.Length == 1 && args[0] == "--read-only-task-scheduler")
                 return NativeTaskScheduler.RunReadOnlyProbe();
             if (args.Length == 3 && args[0] == "--native-wam-deployment")
@@ -146,6 +148,7 @@ internal static class Program
                     ("Before/after typed evidence, timing and correlation", RepairComparison.SelfTest),
                     ("Before/after comparison viewer", RepairComparisonForm.SelfTest),
                     ("Local repair history schema, bounds and timeline validation", LocalRepairHistory.SelfTest),
+                    ("Isolated HKCU history persistence across processes, malformed rows, stale report refusal and cleanup", HistoryRegistryFixture.SelfTest),
                     ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Recent repair advisory scope, action and supersession", RecentRepairAdvice.SelfTest),
                     ("Recovery plan order, partial scan and reported sign-in", RecoveryPlan.SelfTest),

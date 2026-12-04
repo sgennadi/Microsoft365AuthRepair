@@ -103,7 +103,7 @@ internal static class LocalRepairHistory
     private static bool OwnLimitedAccount()
     {
         Identity.RequireInteractiveUser();
-        return !Identity.IsElevated();
+        return !Identity.IsElevated() && UserScopeSupport.Resolve().SameAsProcess;
     }
 
     private static RepairComparison? ReadEntry(RegistryKey key, string name)
@@ -129,17 +129,21 @@ internal static class LocalRepairHistory
         {
             if (!OwnLimitedAccount()) return new([], "LIMITED_USER_REQUIRED", 0);
             using var key = Registry.CurrentUser.OpenSubKey(KeyPath, writable: false);
-            if (key is null) return new([], "OK", 0);
-            // Refuse an anomalously large key rather than processing unlimited
-            // user-controlled records. Only fixed-name values are interpreted.
-            if (key.ValueCount > MaxValueNames) return new([], "LIMIT_EXCEEDED", 0);
-            var names = key.GetValueNames();
-            if (names.Length > MaxValueNames) return new([], "LIMIT_EXCEEDED", 0);
-            var rows = names.Select(name => ReadEntry(key, name)).OfType<RepairComparison>().ToArray();
-            return new(Order(rows).Take(MaxEntries).ToArray(), "OK", names.Length - rows.Length);
+            return key is null ? new([], "OK", 0) : ReadKey(key);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         { return new([], "UNAVAILABLE", 0); }
+    }
+
+    private static LocalRepairHistoryResult ReadKey(RegistryKey key)
+    {
+        // Refuse an anomalously large key rather than processing unlimited
+        // user-controlled records. Only fixed-name values are interpreted.
+        if (key.ValueCount > MaxValueNames) return new([], "LIMIT_EXCEEDED", 0);
+        var names = key.GetValueNames();
+        if (names.Length > MaxValueNames) return new([], "LIMIT_EXCEEDED", 0);
+        var rows = names.Select(name => ReadEntry(key, name)).OfType<RepairComparison>().ToArray();
+        return new(Order(rows).Take(MaxEntries).ToArray(), "OK", names.Length - rows.Length);
     }
 
     internal static bool TrySave(RepairComparison entry)
@@ -149,27 +153,59 @@ internal static class LocalRepairHistory
             if (!OwnLimitedAccount() || !Valid(entry)) return false;
             string encoded = Encode(entry);
             using var key = Registry.CurrentUser.CreateSubKey(KeyPath, writable: true);
-            if (key is null || key.ValueCount >= MaxValueNames) return false;
-            // One atomic value per Run ID; concurrent independent runs do
-            // not rewrite each other's history. No old record is executed.
-            key.SetValue(entry.RunId, encoded, RegistryValueKind.String);
-            if (key.ValueCount > MaxEntries)
-            {
-                var names = key.GetValueNames();
-                if (names.Length > MaxValueNames) return false;
-                var rows = Order(names.Select(name => ReadEntry(key, name)).OfType<RepairComparison>());
-                foreach (var old in rows.Skip(MaxEntries))
-                {
-                    // Do not delete another currently running session's record
-                    // or unrelated/invalid values. Normal completed history is
-                    // bounded; anomalous stores fail closed at MaxValueNames.
-                    if (old.RunId != entry.RunId && old.Result != RepairComparisonResult.Running)
-                        key.DeleteValue(old.RunId, throwOnMissingValue: false);
-                }
-            }
-            return true;
+            return key is not null && SaveKey(key, entry, encoded);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
+    }
+
+    private static bool SaveKey(RegistryKey key, RepairComparison entry, string encoded)
+    {
+        if (key.ValueCount >= MaxValueNames) return false;
+        // One atomic value per Run ID; concurrent independent runs do
+        // not rewrite each other's history. No old record is executed.
+        key.SetValue(entry.RunId, encoded, RegistryValueKind.String);
+        if (key.ValueCount > MaxEntries)
+        {
+            var names = key.GetValueNames();
+            if (names.Length > MaxValueNames) return false;
+            var rows = Order(names.Select(name => ReadEntry(key, name)).OfType<RepairComparison>());
+            foreach (var old in rows.Skip(MaxEntries))
+            {
+                // Do not delete another currently running session's record
+                // or unrelated/invalid values. Normal completed history is
+                // bounded; anomalous stores fail closed at MaxValueNames.
+                if (old.RunId != entry.RunId && old.Result != RepairComparisonResult.Running)
+                    key.DeleteValue(old.RunId, throwOnMissingValue: false);
+            }
+        }
+        return true;
+    }
+
+    // Explicit self-test data only. The caller supplies an isolated, newly
+    // created fixture key, never the production history key.
+    internal static bool WriteRegistryFixture(RegistryKey key)
+    {
+        var sample = RepairComparison.Sample();
+        var failed = sample.TryReportApplication(SignInApplication.Teams, SignInTrial.Fails);
+        var works = failed?.TryReportApplication(SignInApplication.Teams, SignInTrial.Works);
+        if (failed is null || works is null || !SaveKey(key, sample, Encode(sample)) ||
+            !SaveKey(key, failed, Encode(failed)) || !SaveKey(key, works, Encode(works))) return false;
+        key.SetValue("bad-name", "{invalid", RegistryValueKind.String);
+        key.SetValue("abcdefabcdefabcdefabcdefabcdefab", 17, RegistryValueKind.DWord);
+        return true;
+    }
+
+    internal static bool VerifyRegistryFixture(RegistryKey key)
+    {
+        var read = ReadKey(key);
+        return read is { State: "OK", Skipped: 2 } && read.Entries.Length == 1 &&
+            read.Entries[0] is { Result: RepairComparisonResult.Completed,
+                AppSignIn: SignInTrial.Works, ReportedApplication: SignInApplication.Teams } row &&
+            row.RunId == RepairComparison.Sample().RunId &&
+            row.Before?.Value("BrokerPlugin") == "MISSING" &&
+            row.After?.Value("BrokerPlugin") == "PRESENT" &&
+            key.GetValueKind("abcdefabcdefabcdefabcdefabcdefab") == RegistryValueKind.DWord &&
+            key.GetValue("bad-name") is string value && value == "{invalid";
     }
 
     internal static string CommandLabel(RepairComparison entry) => entry.Result switch

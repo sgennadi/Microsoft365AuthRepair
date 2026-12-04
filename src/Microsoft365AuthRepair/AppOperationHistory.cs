@@ -249,9 +249,10 @@ internal static class AppOperationHistory
     private static bool OwnLimitedUser(string? expectedSid = null)
     {
         Identity.RequireInteractiveUser();
+        if (Identity.IsElevated()) return false;
         var sid = Identity.CurrentSid();
         var desktop = UserScopeSupport.Resolve();
-        return !Identity.IsElevated() && desktop.SameAsProcess &&
+        return desktop.SameAsProcess &&
             (expectedSid is null || string.Equals(sid, expectedSid, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -298,14 +299,18 @@ internal static class AppOperationHistory
         {
             if (!OwnLimitedUser()) return new([], "LIMITED_USER_REQUIRED", 0);
             using var key = Registry.CurrentUser.OpenSubKey(KeyPath, writable: false);
-            if (key is null) return new([], "OK", 0);
-            if (key.ValueCount > MaxValues) return new([], "LIMIT_EXCEEDED", 0);
-            var names = key.GetValueNames();
-            if (names.Length > MaxValues) return new([], "LIMIT_EXCEEDED", 0);
-            var rows = names.Select(name => ReadEntry(key, name)).OfType<AppOperationEntry>().ToArray();
-            return new(Ordered(rows).Take(MaxEntries).ToArray(), "OK", names.Length - rows.Length);
+            return key is null ? new([], "OK", 0) : ReadKey(key);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return new([], "UNAVAILABLE", 0); }
+    }
+
+    private static AppOperationHistoryRead ReadKey(RegistryKey key)
+    {
+        if (key.ValueCount > MaxValues) return new([], "LIMIT_EXCEEDED", 0);
+        var names = key.GetValueNames();
+        if (names.Length > MaxValues) return new([], "LIMIT_EXCEEDED", 0);
+        var rows = names.Select(name => ReadEntry(key, name)).OfType<AppOperationEntry>().ToArray();
+        return new(Ordered(rows).Take(MaxEntries).ToArray(), "OK", names.Length - rows.Length);
     }
 
     // Serialize updates for the same account across application instances
@@ -335,24 +340,61 @@ internal static class AppOperationHistory
 
     private static bool SaveUnderLease(AppOperationEntry entry, AppOperationEntry? previous)
     {
-            using var key = Registry.CurrentUser.CreateSubKey(KeyPath, writable: true);
-            if (key is null || key.ValueCount > MaxValues) return false;
-            var existing = ReadEntry(key, entry.RunId);
-            if (previous is null)
-            {
-                if (key.ValueCount >= MaxValues || key.GetValue(entry.RunId) is not null) return false;
-            }
-            else if (existing != previous) return false;
-            key.SetValue(entry.RunId, Encode(entry), RegistryValueKind.String);
-            if (key.ValueCount > MaxEntries)
-            {
-                var names = key.GetValueNames();
-                if (names.Length <= MaxValues)
-                    foreach (var old in Ordered(names.Select(name => ReadEntry(key, name)).OfType<AppOperationEntry>()).Skip(MaxEntries))
-                        if (old.RunId != entry.RunId && old.Outcome != AppOperationOutcome.Started)
-                            key.DeleteValue(old.RunId, throwOnMissingValue: false);
-            }
-            return true;
+        using var key = Registry.CurrentUser.CreateSubKey(KeyPath, writable: true);
+        return key is not null && SaveKey(key, entry, previous);
+    }
+
+    private static bool SaveKey(RegistryKey key, AppOperationEntry entry, AppOperationEntry? previous)
+    {
+        if (key.ValueCount > MaxValues) return false;
+        var existing = ReadEntry(key, entry.RunId);
+        if (previous is null)
+        {
+            if (key.ValueCount >= MaxValues || key.GetValue(entry.RunId) is not null) return false;
+        }
+        else if (existing != previous) return false;
+        key.SetValue(entry.RunId, Encode(entry), RegistryValueKind.String);
+        if (key.ValueCount > MaxEntries)
+        {
+            var names = key.GetValueNames();
+            if (names.Length <= MaxValues)
+                foreach (var old in Ordered(names.Select(name => ReadEntry(key, name)).OfType<AppOperationEntry>()).Skip(MaxEntries))
+                    if (old.RunId != entry.RunId && old.Outcome != AppOperationOutcome.Started)
+                        key.DeleteValue(old.RunId, throwOnMissingValue: false);
+        }
+        return true;
+    }
+
+    internal static bool WriteRegistryFixture(RegistryKey key)
+    {
+        var now = new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero);
+        var evidence = AppOperationEvidence.FromPackage(new("PRESENT", "1.2.3.4", "OK", 0), "PRESENT");
+        var started = AppOperationEntry.Start(AppOperationKind.TeamsSettings, evidence, now)
+            with { RunId = "0123456789abcdef0123456789abcdef" };
+        var finished = started.Finish(AppOperationOutcome.SettingsRequested, now.AddMinutes(1));
+        var failed = finished.ReportSignIn(SignInTrial.Fails, now.AddMinutes(2));
+        var works = failed?.ReportSignIn(SignInTrial.Works, now.AddMinutes(3));
+        if (failed is null || works is null || !SaveKey(key, started, null) ||
+            SaveKey(key, started, null) || !SaveKey(key, finished, started) ||
+            !SaveKey(key, failed, finished) || !SaveKey(key, works, failed) ||
+            SaveKey(key, failed, finished)) return false;
+        key.SetValue("bad-name", "{invalid", RegistryValueKind.String);
+        key.SetValue("abcdefabcdefabcdefabcdefabcdefab", 17, RegistryValueKind.DWord);
+        return true;
+    }
+
+    internal static bool VerifyRegistryFixture(RegistryKey key)
+    {
+        var read = ReadKey(key);
+        var now = new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero);
+        return read is { State: "OK", Skipped: 2 } && read.Entries.Length == 1 &&
+            read.Entries[0] is { Kind: AppOperationKind.TeamsSettings,
+                Outcome: AppOperationOutcome.SettingsRequested, AppSignIn: SignInTrial.Works } row &&
+            row.RunId == "0123456789abcdef0123456789abcdef" &&
+            row.FirstFailureReportedUtc == now.AddMinutes(2) &&
+            row.ReportedUtc == now.AddMinutes(3) &&
+            key.GetValueKind("abcdefabcdefabcdefabcdefabcdefab") == RegistryValueKind.DWord &&
+            key.GetValue("bad-name") is string value && value == "{invalid";
     }
 
     internal static AppOperationEntry? TryStart(string sid, AppOperationKind kind, AppOperationEvidence evidence)
