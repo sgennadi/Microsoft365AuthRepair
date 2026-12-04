@@ -49,6 +49,10 @@ Exact candidate source: `d97148a8307efdb0e15a470e83c47b20a7ea964e`. [Build 47384
 
 All live tests used disposable Windows Server 2025 x64 hosted VMs with elevated interactive runner accounts. No actual tenant, mailbox, MFA, PRT, device join, real credential or affected cloud sign-in was tested. Do not infer recovery of a damaged broker or successful Microsoft 365 authentication from registration success. Native and PowerShell timings are separate single runs, not a benchmark.
 
+## Task Scheduler integration finding (2026-12-04)
+
+[Real COM laboratory 47421777928](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47421777928): create-only registration and duplicate rejection PASS. Both principal and logon trigger resolved to the exact intended SID, but neither COM field contained the literal SID string. The production own-task delete worker returned 2 because it compared the account name to the SID. The inventory code had the same literal comparison. The correction resolves Windows account identities to canonical SIDs at the native COM boundary for deletion and inventory (principal and trigger); unresolved or malformed identities remain unverified. Exact task name, expected SID, action, arguments, executable, run level and logon type checks remain unchanged. Positive corrected execution and cleanup require a new binary and repeat lab. No change to user permissions, policy or Stable.
+
 ## Acceptance gates
 
 | Gate | Current evidence | Remaining acceptance |

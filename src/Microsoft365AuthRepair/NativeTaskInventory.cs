@@ -86,7 +86,9 @@ internal static partial class NativeTaskScheduler
         if (count != 1) return null;
         dynamic action = scope.Own((object)actions.Item(1));
         if ((int)action.Type != 0) return null;
-        var plan = MatchInventoryPlan(name, (string)principal.UserId,
+        var ownerSid = ResolveTaskAccountSid((string?)principal.UserId);
+        if (ownerSid is null) return null;
+        var plan = MatchInventoryPlan(name, ownerSid,
             (int)principal.LogonType, (int)principal.RunLevel, count, (int)action.Type,
             (string)action.Path, (string)action.Arguments);
         if (plan is null) return null;
@@ -96,7 +98,7 @@ internal static partial class NativeTaskScheduler
         {
             dynamic trigger = scope.Own((object)triggers.Item(1));
             if ((int)trigger.Type == 9 && (bool)trigger.Enabled &&
-                string.Equals((string)trigger.UserId, plan.Sid, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(ResolveTaskAccountSid((string?)trigger.UserId), plan.Sid, StringComparison.OrdinalIgnoreCase) &&
                 DateTimeOffset.TryParse((string)trigger.EndBoundary, CultureInfo.InvariantCulture,
                     DateTimeStyles.AssumeLocal, out var end))
             {

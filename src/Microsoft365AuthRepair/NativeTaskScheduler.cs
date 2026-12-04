@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -91,6 +92,33 @@ internal static partial class NativeTaskScheduler
                 catch (Exception ex) when (ex is not OutOfMemoryException) { }
             }
         }
+    }
+
+    // Task Scheduler COM may return DOMAIN\\account (or another Windows
+    // account name) even when the registration was supplied a SID. Never
+    // compare an account name directly with an expected SID, and never
+    // authorize by display name, suffix or a failed lookup. Normalize only
+    // at the native COM boundary; all plans/protocols retain canonical SIDs.
+    internal static string? ResolveTaskAccountSid(string? account)
+    {
+        if (string.IsNullOrWhiteSpace(account) || account.Length > 512 ||
+            account.Any(char.IsControl) || account != account.Trim()) return null;
+        try
+        {
+            return new SecurityIdentifier(account).Value;
+        }
+        catch (ArgumentException)
+        {
+            // A malformed SID is not an account-name lookup candidate.
+            if (account.StartsWith("S-", StringComparison.OrdinalIgnoreCase)) return null;
+        }
+        try
+        {
+            return ((SecurityIdentifier)new NTAccount(account)
+                .Translate(typeof(SecurityIdentifier))).Value;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        { return null; }
     }
 
     private static uint Hr(Exception ex) => unchecked((uint)ex.HResult);
@@ -269,7 +297,8 @@ internal static partial class NativeTaskScheduler
             if ((int)entry.Type != 0) return 2;
             // Never remove a foreign task just because its name resembles
             // ours. Compare the exact worker, full run ID, SID and action.
-            if (!plan.MatchesOwnExe((string)task.Name, (string)principal.UserId,
+            var ownerSid = ResolveTaskAccountSid((string?)principal.UserId);
+            if (ownerSid is null || !plan.MatchesOwnExe((string)task.Name, ownerSid,
                 (int)principal.LogonType, (int)principal.RunLevel, count,
                 (int)entry.Type, (string)entry.Path, (string)entry.Arguments))
                 return 2;
@@ -321,6 +350,12 @@ internal static partial class NativeTaskScheduler
             plan.Arguments == "--worker " + run + " " + sid + " " + plan.Name + " reinstall" &&
             ps.Arguments.EndsWith(" -Action reregister", StringComparison.Ordinal) &&
             !ps.Arguments.Contains("ExecutionPolicy", StringComparison.OrdinalIgnoreCase) &&
+            ResolveTaskAccountSid(sid) == sid &&
+            ResolveTaskAccountSid(null) is null &&
+            ResolveTaskAccountSid(" ") is null &&
+            ResolveTaskAccountSid(sid + "\n") is null &&
+            ResolveTaskAccountSid("S-not-a-sid") is null &&
+            ResolveTaskAccountSid(new string('x', 513)) is null &&
             Own(plan.Name, sid, 3, 0, 1, 0, plan.Target, plan.Arguments) &&
             !Own(plan.Name, sid, 3, 1, 1, 0, plan.Target, plan.Arguments) &&
             !Own(plan.Name, sid, 3, 0, 2, 0, plan.Target, plan.Arguments) &&
