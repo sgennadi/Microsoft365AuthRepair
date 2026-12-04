@@ -43,8 +43,8 @@ jobs:
             [IO.Compression.ZipFileExtensions]::ExtractToFile($z.Entries[0], $exe)
           } finally { $z.Dispose() }
           Write-Host "Verified source commit 2c5009ea0aee49bf0168059b020465a74d14900d; EXE SHA256=$((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)"
-          "WEBVIEW2_TEST_EXE=$exe" >> $env:GITHUB_ENV
-          "WEBVIEW2_TEST_SOURCE_SHA=2c5009ea0aee49bf0168059b020465a74d14900d" >> $env:GITHUB_ENV
+          "M365AUTHREPAIR_VM_EXE=$exe" >> $env:GITHUB_ENV
+          "M365AUTHREPAIR_VM_SOURCE_SHA=2c5009ea0aee49bf0168059b020465a74d14900d" >> $env:GITHUB_ENV
       - name: Run production initialization worker using existing limited interactive context
         shell: pwsh
         run: ./tests/WebView2VmController.ps1

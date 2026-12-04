@@ -595,8 +595,8 @@ jobs:
             [IO.Compression.ZipFileExtensions]::ExtractToFile($z.Entries[0], $exe)
           } finally { $z.Dispose() }
           Write-Host "Source commit $env:GITHUB_SHA; EXE SHA256=$((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash)"
-          "WEBVIEW2_TEST_EXE=$exe" >> $env:GITHUB_ENV
-          "WEBVIEW2_TEST_SOURCE_SHA=$env:GITHUB_SHA" >> $env:GITHUB_ENV
+          "M365AUTHREPAIR_VM_EXE=$exe" >> $env:GITHUB_ENV
+          "M365AUTHREPAIR_VM_SOURCE_SHA=$env:GITHUB_SHA" >> $env:GITHUB_ENV
       - name: Actual production controller worker (unchanged safety requirements)
         shell: pwsh
         run: ./tests/WebView2VmController.ps1

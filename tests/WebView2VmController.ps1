@@ -1,6 +1,8 @@
 # Integration test on a disposable GitHub-hosted VM only.
 # Runs the packaged production worker with unchanged guards. Never creates
 # accounts, changes UAC, changes policy, or uses another user's desktop.
+# Keep harness variables outside WEBVIEW2_* / COREWEBVIEW2_*: the production
+# worker intentionally blocks those prefixes. Do not clear actual overrides.
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
@@ -8,8 +10,8 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     $env:GITHUB_REF -cne 'refs/heads/feature/v1.0.12-smart-repair') {
     throw 'Requires the dedicated GitHub-hosted x64 development VM.'
 }
-if ($env:WEBVIEW2_TEST_SOURCE_SHA -notmatch '^[a-f0-9]{40}$') { throw 'Source commit not specified.' }
-$exe = $env:WEBVIEW2_TEST_EXE
+if ($env:M365AUTHREPAIR_VM_SOURCE_SHA -notmatch '^[a-f0-9]{40}$') { throw 'Source commit not specified.' }
+$exe = $env:M365AUTHREPAIR_VM_EXE
 if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf) -or
     [IO.Path]::GetFileName($exe) -cne 'Microsoft365AuthRepair.exe') { throw 'Verified package not available.' }
 $exe = [IO.Path]::GetFullPath($exe)
@@ -111,7 +113,7 @@ try {
     @(
         '## Actual packaged controller - Windows Server 2025 x64 VM'
         ''
-        "- Source artifact commit: $env:WEBVIEW2_TEST_SOURCE_SHA"
+        "- Source artifact commit: $env:M365AUTHREPAIR_VM_SOURCE_SHA"
         "- Initial runner administrator: $elevated; session: $session"
         "- Execution mode: $mode"
         "- Production worker exit: $code"
