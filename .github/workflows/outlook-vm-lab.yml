@@ -53,7 +53,7 @@ jobs:
             if ($p.Count -gt 1 -or ($p.Count -eq 1 -and $p[0].PackageFamilyName -cne $family)) { throw 'Unexpected package identity.' }
             return $p
           }
-          function Probe([string]$expected) {
+          function Probe([string]$expected, [switch]$ObserveOnly) {
             # Use the original process handle, not Windows PowerShell 5.1
             # Start-Process/Refresh, which can lose the exited process's exit code.
             $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -79,6 +79,10 @@ jobs:
               $safe = if ($line -cmatch $protocol) { $line } else { 'INVALID_OR_EMPTY_PROTOCOL' }
               Note ("RC native result: {0}; exit={1}; stderr-length={2}" -f $safe,$exit,$stderr.Result.Length)
               $pattern = if ($expected -eq 'PRESENT') { '^PACKAGE\|PRESENT\|[0-9]+(\.[0-9]+){3}\|OK\|00000000$' } else { '^PACKAGE\|NOT_REGISTERED\|UNKNOWN\|UNKNOWN\|00000000$' }
+              if ($ObserveOnly) {
+                if ($exit -ne 0 -or $safe -eq 'INVALID_OR_EMPTY_PROTOCOL') { throw 'Invalid native protocol during reset observation.' }
+                return $line
+              }
               if ($exit -ne 0 -or $line -cnotmatch $pattern) { throw "Native RC probe did not confirm $expected." }
             } finally { $p.Dispose() }
             Note "Native RC probe ${expected}: PASS"
@@ -118,8 +122,48 @@ jobs:
             Note 'Missing registration detection and OS reinstall: PASS'
             if (-not (Get-Command Reset-AppxPackage -ErrorAction SilentlyContinue)) { throw 'BLOCKED: Reset-AppxPackage unavailable.' }
             $p = @(Package)
+            $watch = [Diagnostics.Stopwatch]::StartNew()
             Reset-AppxPackage -Package $p[0].PackageFullName -ErrorAction Stop
-            Probe 'PRESENT'
+            Note ('Reset-AppxPackage returned without a terminating error at ms=' + $watch.ElapsedMilliseconds)
+            # Compare native and cmdlet evidence without hiding a transient registration gap.
+            # Do not issue a second reset or automatically install to turn this assertion green.
+            $healthy = $false
+            $initialGap = $false
+            for ($i = 0; $i -lt 13; $i++) {
+              $q = @(Package)
+              $psState = if ($q.Count -eq 0) { 'NOT_REGISTERED' } elseif ([string]$q[0].Status -eq 'Ok') { 'PRESENT_OK' } else { 'PRESENT_ATTENTION' }
+              $line = Probe 'PRESENT' -ObserveOnly
+              $nativeOk = $line -cmatch '^PACKAGE\|PRESENT\|[0-9]{1,5}(\.[0-9]{1,5}){3}\|OK\|00000000
+          } finally {
+            try {
+              if ($owns) {
+                foreach ($p in @(Package)) { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop }
+                Probe 'NOT_REGISTERED'
+                Note 'Lab cleanup: PASS'
+              }
+            } finally { Remove-Item -LiteralPath $lab -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+      - name: Upload lab results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: outlook-package-lab-results
+          path: ${{ runner.temp }}/outlook-lab-results.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+              Note ('Reset observation: ms={0}; PowerShell={1}; native={2}' -f $watch.ElapsedMilliseconds,$psState,$line)
+              if ($i -eq 0 -and ($psState -ne 'PRESENT_OK' -or -not $nativeOk)) { $initialGap = $true; Note 'Immediate post-reset verification: NOT VERIFIED' }
+              if ($psState -eq 'PRESENT_OK' -and $nativeOk) { $healthy = $true; break }
+              if ($i -lt 12) { Start-Sleep -Seconds 5 }
+            }
+            if (-not $healthy) {
+              Note 'Post-reset verification: FAILED after bounded observation. No automatic retry/reinstall.'
+              throw 'Outlook package not healthy in both providers after reset observation.'
+            }
+            if ($initialGap) {
+              Note 'Post-reset registration recovered after a transient gap. Existing immediate product check may fail.'
+            }
             Note 'OS reset and post-reset detection: PASS (not product repair invocation)'
           } finally {
             try {
