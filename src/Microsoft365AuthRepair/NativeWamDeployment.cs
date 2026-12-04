@@ -21,6 +21,10 @@ internal static class NativeWamDeployment
     private const string OptionsType = "Windows.Management.Deployment.DeploymentOptions";
     private const int CapabilityTimeout = 20;
     private const int RegistrationTimeout = 180;
+    // Keep this read-only observation inside the existing 180-second parent
+    // deadline (RegisterPackageAsync has a separate 150-second budget).
+    private const int VerificationAttempts = 7;
+    private const int VerificationDelayMilliseconds = 2000;
     private const uint InvalidData = 0x8007000Du;
     private const uint NotSupported = 0x80070032u;
     private const uint TimedOut = 0x800705B4u;
@@ -123,6 +127,27 @@ internal static class NativeWamDeployment
     private static NativeWamResult Unverified(string stage, uint code) =>
         new("NOT_VERIFIED", stage, code == 0 ? InvalidData : code);
 
+    // A deployment completion is not necessarily immediate query visibility.
+    // The Outlook lab proved this for Reset-AppxPackage; it is not evidence
+    // that WAM has the same timing. Allow bounded observation here as well.
+    // Only confirmed transient-looking states are sampled again. An unknown
+    // query or provider failure stops immediately with its original HRESULT.
+    // This helper has no mutation callback and cannot register a second time.
+    private static NativeWamResult ObserveRegistration(Func<NativeAppxEvidence> query, Action wait)
+    {
+        for (int attempt = 0; attempt < VerificationAttempts; attempt++)
+        {
+            var post = query();
+            if (post is { State: "PRESENT", Status: "OK", HResult: 0 })
+                return new("VERIFIED", "VERIFY", 0);
+            if (post.HResult != 0 || post.State != "NOT_REGISTERED" &&
+                post is not { State: "PRESENT", Status: "ATTENTION" })
+                return Unverified("VERIFY", post.HResult);
+            if (attempt + 1 < VerificationAttempts) wait();
+        }
+        return Unverified("VERIFY", TimedOut);
+    }
+
     private static NativeWamResult RunNative(string mode, string sid)
     {
         string stage = "CONTEXT";
@@ -170,9 +195,10 @@ internal static class NativeWamDeployment
                 return Unverified(stage, extended);
 
             stage = "VERIFY";
-            var post = Query(mode);
-            return post is { State: "PRESENT", Status: "OK" }
-                ? new("VERIFIED", stage, 0) : Unverified(stage, post.HResult);
+            var observed = ObserveRegistration(() => Query(mode),
+                () => Thread.Sleep(VerificationDelayMilliseconds));
+            if (observed.State == "VERIFIED") RequireContext(sid);
+            return observed;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -258,12 +284,34 @@ internal static class NativeWamDeployment
     internal static void CheckBeforeDeepRepair(string manifest) => Execute("check", manifest);
     internal static void Register(string manifest, bool deep) => Execute(deep ? "deep" : "register", manifest);
 
+    private static bool ObservationSelfTest()
+    {
+        var healthy = new NativeAppxEvidence("PRESENT", "1.2.3.4", "OK", 0);
+        var missing = new NativeAppxEvidence("NOT_REGISTERED", "UNKNOWN", "UNKNOWN", 0);
+        var attention = healthy with { Status = "ATTENTION" };
+        var denied = new NativeAppxEvidence("UNKNOWN", "UNKNOWN", "UNKNOWN", 0x80070005u);
+        bool Test(NativeAppxEvidence[] samples, string state, uint hr, int expectedQueries, int expectedWaits)
+        {
+            int queries = 0, waits = 0;
+            var observed = ObserveRegistration(() => samples[Math.Min(queries++, samples.Length - 1)],
+                () => waits++);
+            return observed.State == state && observed.Stage == "VERIFY" &&
+                observed.HResult == hr && queries == expectedQueries && waits == expectedWaits;
+        }
+        return Test([healthy], "VERIFIED", 0, 1, 0) &&
+            Test([missing, attention, healthy], "VERIFIED", 0, 3, 2) &&
+            Test([missing], "NOT_VERIFIED", TimedOut, VerificationAttempts, VerificationAttempts - 1) &&
+            Test([attention], "NOT_VERIFIED", TimedOut, VerificationAttempts, VerificationAttempts - 1) &&
+            Test([denied, healthy], "NOT_VERIFIED", denied.HResult, 1, 0) &&
+            Test([missing, denied, healthy], "NOT_VERIFIED", denied.HResult, 2, 1);
+    }
+
     internal static bool SelfTest()
     {
         var ready = new NativeWamResult("READY", "QUERY", 0);
         var verified = new NativeWamResult("VERIFIED", "VERIFY", 0);
         var denied = Unverified("REGISTER", 0x80070005u);
-        return Options(true, true) == DeploymentOptions.ForceApplicationShutdown &&
+        return ObservationSelfTest() && Options(true, true) == DeploymentOptions.ForceApplicationShutdown &&
             Options(true, false) == DeploymentOptions.ForceApplicationShutdown &&
             Options(false, true) == DeploymentOptions.ForceTargetApplicationShutdown &&
             Options(false, false) == DeploymentOptions.ForceApplicationShutdown &&

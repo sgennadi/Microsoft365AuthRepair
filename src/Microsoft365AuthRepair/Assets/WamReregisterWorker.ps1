@@ -357,11 +357,27 @@ public static class AuthRepairFixedUserTargets
         # claim success when any stage failed.
         $stage = 'Final AppX registration'
         Add-AppxPackage @arguments | Out-Null
-        $package = Get-AppxPackage -Name 'Microsoft.AAD.BrokerPlugin' -ErrorAction Stop |
-            Sort-Object Version -Descending | Select-Object -First 1
-        if (-not $package) { throw 'AAD BrokerPlugin did not appear for this Windows user.' }
-        if ($Action -eq 'reinstall' -and [string]$package.Status -ne 'Ok') {
-            throw 'BrokerPlugin package status could not be verified as Ok.'
+        $stage = 'Final AppX verification'
+        # Registration is invoked once. A bounded read-only wait allows the
+        # AppX provider to publish its updated registration. Every returned
+        # current-user main package must match the expected family and be OK,
+        # for both ordinary re-registration and deep repair.
+        $verified = $false
+        for ($attempt = 0; $attempt -lt 7; $attempt++) {
+            $packages = @(Get-AppxPackage -Name 'Microsoft.AAD.BrokerPlugin' -PackageTypeFilter Main -ErrorAction Stop)
+            if ($packages.Count -gt 32 -or @($packages | Where-Object {
+                $_.PackageFamilyName -ine 'Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy'
+            }).Count -gt 0) { throw 'Unexpected BrokerPlugin package identity.' }
+            if ($packages.Count -gt 0 -and @($packages | Where-Object {
+                [string]$_.Status -ne 'Ok'
+            }).Count -eq 0) {
+                $verified = $true
+                break
+            }
+            if ($attempt -lt 6) { Start-Sleep -Seconds 2 }
+        }
+        if (-not $verified) {
+            throw 'BrokerPlugin registration/status not verified after bounded observation. No second registration was attempted.'
         }
         Write-Stage 'OK' 'BrokerPlugin registration verified. Actual Microsoft 365 sign-in is not verified.'
         if ($errors -ne 0) { throw ('Partial cleanup failure; failed stages=' + $errors) }
