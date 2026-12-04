@@ -2,10 +2,10 @@
 
 ## Verified baseline
 
-- Verified scheduler/WAM candidate source: `bcd97c363fceb649910aaed24dcf2d2686f444aa`, version 1.0.12-rc.1.
-- [Exact x64/ARM64 build artifact](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47424110729/artifacts/15887954047): normal Windows job PASS; separate WebView2 controller job BLOCKED by elevated runner token. See the current [RC acceptance matrix](https://github.com/sgennadi/Microsoft365AuthRepair/blob/feature/v1.0.12-smart-repair/docs/PILOT-1.0.12.md) for newer verified candidates.
+- Verified UI-corrected candidate source: `1625efab18682804b7cbbf616c29d587538ff352`, version 1.0.12-rc.1.
+- [Exact x64/ARM64 build artifact](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47438236751/artifacts/15893984432): normal Windows job PASS; separate WebView2 controller job BLOCKED by elevated runner token. See the current [RC acceptance matrix](https://github.com/sgennadi/Microsoft365AuthRepair/blob/feature/v1.0.12-smart-repair/docs/PILOT-1.0.12.md) for newer verified candidates.
 - [Real New Outlook package/reset laboratory](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47328166059): PASS, including fixed production ResetScript and corrected native AppX observer. This is not a verified GUI repair or mailbox sign-in.
-- [Unified interactive pilot validation](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47377070364): PASS for syntax, synthetic categorical evidence/privacy and actual elevated-context refusal. Positive interactive execution remains NOT RUN.
+- [Unified interactive pilot v2 validation](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47426831845): PASS for syntax, synthetic categorical evidence/privacy and actual elevated-context refusal. Positive interactive execution remains NOT RUN.
 
 ## Run on an authorized Windows 11 VM
 
@@ -24,13 +24,15 @@ $digest = [regex]::Match($matchesFound[0],$pattern).Groups[1].Value
 pwsh -NoProfile -File ./Test-M365InteractivePilot.ps1 -Package $zip -ExpectedSha256 $digest -TenantFree
 ```
 
-The command above runs the tenant-free automatic local-only pilot: package validation, current-user diagnostics, AppX probes, fixed read-only CloudExperienceHost preflight and isolated WebView2 controller initialization. Add `-Guided` only for operator-reviewed GUI cases; `-TenantFree` keeps cloud sign-in and sync outcomes NOT_RUN. Omit `-TenantFree` only for a separately authorized optional sign-in pilot. The harness does not automatically reset Outlook, repair WAM, change policies, or sign in. Follow the real application's confirmations for any approved manual repair. Do not bypass execution policy.
+The command above runs the tenant-free automatic local-only pilot: package validation, current-user diagnostics, AppX probes, fixed read-only CloudExperienceHost preflight, aggregate-only current-user event provider queries and isolated WebView2 controller initialization. Add `-Guided` only for operator-reviewed GUI cases; `-TenantFree` keeps cloud sign-in and sync outcomes NOT_RUN. Omit `-TenantFree` only for a separately authorized optional sign-in pilot. The harness does not automatically reset Outlook, repair WAM, change policies, or sign in. Follow the real application's confirmations for any approved manual repair. Do not bypass execution policy.
 
 ## Tenant-free acceptance
 
 - WebView2 exit 0 means initialization and scratch cleanup verified, not app recovery.
 - Cloud preflight READY_NOT_REPAIRED means the read-only prerequisites were verified; no CloudExperienceHost registration occurred. For a positive registration case, use the explicitly approved GUI action on the disposable standard-user profile only.
 - The guided local report can record operator-observed CloudExperienceHost registration, PowerShell Deep Repair, and history persistence. Do not mark scheduled Deep Repair PASS unless the actual ordinary-user token and completion receipt are verified. No automatic mutations, scheduled jobs or credential cleanup from the harness.
+- Guided mode records distinct operator observations at actual 100% and 200% Windows display scaling, EN/RU/HE including RTL, Live Sign-in Monitor start/stop, and read-only update-channel checks. Do not install an unpublished RC through Updates. No DPI or other system settings are changed by the harness.
+- Live-provider evidence contains only status and counts (no event rows, correlation IDs, timestamps or codes). EMPTY does not mean authenticated; ACCESS_DENIED or UNVERIFIED is not a pass.
 - All cloud sign-in and sync observations remain NOT_RUN in tenant-free mode. Restore the checkpoint after approved destructive test cases.
 
 ## Field acceptance

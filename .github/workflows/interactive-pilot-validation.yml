@@ -27,7 +27,7 @@ jobs:
           Write-Host 'PowerShell syntax: PASS'
           $parameters = @($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
           if (($parameters -join ',') -cne 'Package,ExpectedSha256,Guided,TenantFree') { throw 'Unexpected parameters.' }
-          foreach ($name in @('Enum-OrUnknown','Capture-ReadOnly','Capture-CloudPreflight','Read-Observation')) {
+          foreach ($name in @('Enum-OrUnknown','Capture-ReadOnly','Capture-CloudPreflight','Convert-LiveSummary','Read-Observation')) {
             $matches = @($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true))
             if ($matches.Count -ne 1) { throw "Expected one function: $name" }
             . ([scriptblock]::Create($matches[0].Extent.Text))
@@ -86,6 +86,30 @@ jobs:
           }
           if ((Capture-CloudPreflight 'invalid') -cne 'UNVERIFIED') { throw 'Invalid SID accepted.' }
           Write-Host 'Cloud read-only protocol and privacy fixtures: PASS (six cases).'
+          $end=[DateTimeOffset]::UtcNow
+          $start=$end.AddSeconds(-30)
+          $stamp=$end.AddSeconds(-1).ToString('O')
+          $id='12345678-1234-4234-8234-123456789abc'
+          $row="LIVE|$stamp|1098|2|0XCAA50021|$id|$id"
+          $good=[pscustomobject]@{Code=0;Text=($row+"`nSTATUS|OK|0|0");ErrorLength=0}
+          $summary=Convert-LiveSummary $good $start $end $true
+          if ($summary.state -cne 'OK' -or $summary.rows -ne 1 -or $summary.skipped -ne 0 -or $summary.capped -or
+              ($summary|ConvertTo-Json -Compress) -match '12345678|1098|CAA50021') {throw 'Live aggregate/privacy fixture failed.'}
+          $empty=[pscustomobject]@{Code=0;Text='STATUS|EMPTY|0|0';ErrorLength=0}
+          if ((Convert-LiveSummary $empty $start $end $false).state -cne 'EMPTY') {throw 'Empty event fixture failed.'}
+          $bad=@(
+            $good.Text.Replace('0XCAA50021','private@example.test')
+            $good.Text.Replace($stamp,$start.AddSeconds(-1).ToString('O'))
+            $good.Text.Replace('STATUS|OK|0|0','STATUS|OK|20|1')
+            $good.Text.Replace('STATUS|OK|0|0','STATUS|EMPTY|0|0')
+            $good.Text.Replace($id,'00000000-0000-0000-0000-000000000000')
+          )
+          foreach ($line in $bad) {
+            $inputResult=[pscustomobject]@{Code=0;Text=$line;ErrorLength=0}
+            if ((Convert-LiveSummary $inputResult $start $end $true).state -cne 'UNVERIFIED') {throw 'Invalid live row accepted.'}
+          }
+          if ((Convert-LiveSummary $good $start $end $false).state -cne 'UNVERIFIED') {throw 'Non-AAD correlation accepted.'}
+          Write-Host 'Live event aggregate and privacy fixtures: PASS (eight cases).'
           Write-Host 'Categorical evidence and privacy fixtures: PASS'
       - name: Verify elevated context refusal with no executable
         shell: pwsh
@@ -104,7 +128,17 @@ jobs:
           $line=@($out|Where-Object {$_ -like 'M365_FULL_PILOT_JSON=*'})
           if ($line.Count -ne 1) { throw 'Pilot report missing.' }
           $r=ConvertFrom-Json -InputObject $line[0].Substring('M365_FULL_PILOT_JSON='.Length)
-          if ($r.schema -cne 'm365-auth-repair-interactive-pilot/v2' -or $r.scope -cne 'TENANT_FREE' -or $r.cloud_preflight -cne 'NOT_RUN' -or $r.harness -cne 'BLOCKED_ADMIN_OR_NONINTERACTIVE' -or $r.webview2 -cne 'NOT_RUN' -or $r.guided.outlook_signin -cne 'NOT_RUN' -or $r.package_cleanup -cne 'NOT_CREATED') { throw 'Blocked result misreported.' }
+          if ($r.schema -cne 'm365-auth-repair-interactive-pilot/v3' -or $r.scope -cne 'TENANT_FREE' -or $r.cloud_preflight -cne 'NOT_RUN' -or $null -ne $r.live_event_providers -or $r.guided.ui_200_percent -cne 'NOT_RUN' -or $r.harness -cne 'BLOCKED_ADMIN_OR_NONINTERACTIVE' -or $r.webview2 -cne 'NOT_RUN' -or $r.guided.outlook_signin -cne 'NOT_RUN' -or $r.package_cleanup -cne 'NOT_CREATED') { throw 'Blocked result misreported.' }
           Write-Host 'Elevated context guard: PASS (positive interactive execution NOT TESTED)'
           # Exit 19 is the required child-process refusal. All assertions above passed.
           exit 0
+
+      - name: Package verified pilot harness and instructions
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: M365AuthRepair-TenantFree-Pilot
+          path: |
+            scripts/Test-M365InteractivePilot.ps1
+            docs/INTERACTIVE-M365-PILOT.md
+          if-no-files-found: error
+          retention-days: 14

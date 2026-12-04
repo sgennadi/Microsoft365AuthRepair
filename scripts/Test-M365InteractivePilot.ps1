@@ -27,7 +27,7 @@ $ownDirectory = $false
 $canClean = $true
 
 $report = [ordered]@{
-    schema = 'm365-auth-repair-interactive-pilot/v2'
+    schema = 'm365-auth-repair-interactive-pilot/v3'
     scope = if ($TenantFree) { 'TENANT_FREE' } else { 'APP_SIGNIN_OPTIONAL' }
     package_sha256 = 'NOT_VERIFIED'
     os_build = [Environment]::OSVersion.Version.ToString()
@@ -35,6 +35,7 @@ $report = [ordered]@{
     product_version = 'UNKNOWN'
     initial = $null
     cloud_preflight = 'NOT_RUN'
+    live_event_providers = $null
     webview2 = 'NOT_RUN'
     webview2_exit = $null
     guided = [ordered]@{
@@ -50,6 +51,10 @@ $report = [ordered]@{
         cloud_registration = 'NOT_RUN'
         powershell_deep_repair = 'NOT_RUN'
         history_restart = 'NOT_RUN'
+        ui_100_percent = 'NOT_RUN'
+        ui_200_percent = 'NOT_RUN'
+        live_monitor_start_stop = 'NOT_RUN'
+        updater_check_only = 'NOT_RUN'
     }
     final = $null
     package_cleanup = 'NOT_CREATED'
@@ -139,6 +144,63 @@ function Capture-CloudPreflight([string]$Sid) {
         }
     } catch {}
     return 'UNVERIFIED'
+}
+
+# Aggregate only. The production worker may return local Activity and
+# Correlation IDs; do not retain or expose any rows, GUIDs, timestamps or codes.
+function Convert-LiveSummary($Result, [DateTimeOffset]$Start, [DateTimeOffset]$End, [bool]$Aad) {
+    $unknown = [ordered]@{state='UNVERIFIED';rows=0;skipped=0;capped=$false}
+    if ($Result.Code -ne 0 -or $Result.ErrorLength -ne 0 -or $Result.Text.Length -gt 16000) { return $unknown }
+    $lines = @($Result.Text -split '\r?\n' | Where-Object { $_.Length -gt 0 })
+    if ($lines.Count -lt 1 -or $lines.Count -gt 21 -or
+        $lines[-1] -cnotmatch '\ASTATUS\|(OK|EMPTY|DISABLED|MISSING|ACCESS_DENIED|UNAVAILABLE|TIMEOUT)\|([0-9]{1,2})\|([01])\z') { return $unknown }
+    $state=$Matches[1]; $skipped=[int]$Matches[2]; $capped=$Matches[3] -ceq '1'
+    $count=$lines.Count-1
+    $total=$count+$skipped
+    if ($total -gt 20 -or ($state -ceq 'OK' -and ($total -eq 0 -or $capped -ne ($total -eq 20))) -or
+        ($state -cne 'OK' -and ($total -ne 0 -or $capped))) { return $unknown }
+    for ($i=0; $i -lt $count; $i++) {
+        $line=$lines[$i]
+        if ($line.Length -gt 240) { return $unknown }
+        $p=$line.Split('|')
+        if ($p.Count -ne 7 -or $p[0] -cne 'LIVE' -or $p[2] -cnotmatch '\A[0-9]{1,5}\z' -or
+            [int]$p[2] -gt 65535 -or $p[3] -cnotmatch '\A[123]\z' -or $p[4].Length -gt 48 -or
+            $p[4] -cnotmatch '\A(?:-|(?:AADSTS[0-9]{5,6}|0X(?:CAA[0-9A-F]{5}|8007[0-9A-F]{4}|8009[0-9A-F]{4}|801C[0-9A-F]{4}|8004[0-9A-F]{4}|80004005))(?:,(?:AADSTS[0-9]{5,6}|0X(?:CAA[0-9A-F]{5}|8007[0-9A-F]{4}|8009[0-9A-F]{4}|801C[0-9A-F]{4}|8004[0-9A-F]{4}|80004005))){0,2})\z') {
+            return $unknown
+        }
+        $stamp=[DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParseExact($p[1],'O',[Globalization.CultureInfo]::InvariantCulture,
+                [Globalization.DateTimeStyles]::None,[ref]$stamp) -or
+            $stamp.Offset -ne [TimeSpan]::Zero -or $stamp -lt $Start -or $stamp -gt $End) { return $unknown }
+        foreach ($id in @($p[5],$p[6])) {
+            if ($id -eq '-') { continue }
+            $guid=[guid]::Empty
+            if (-not [guid]::TryParseExact($id,'D',[ref]$guid) -or $guid -eq [guid]::Empty -or $guid.ToString('D') -cne $id) { return $unknown }
+        }
+        if (-not $Aad -and $p[6] -cne '-') { return $unknown }
+    }
+    return [ordered]@{state=$state;rows=$count;skipped=$skipped;capped=$capped}
+}
+
+function Capture-LiveProviders {
+    $result=[ordered]@{}
+    $channels=[ordered]@{
+        aad='Microsoft-Windows-AAD/Operational'
+        appx='Microsoft-Windows-AppXDeploymentServer/Operational'
+        runtime='Microsoft-Windows-AppModel-Runtime/Admin'
+        registration='Microsoft-Windows-User Device Registration/Admin'
+    }
+    foreach ($key in $channels.Keys) {
+        $result[$key]=[ordered]@{state='UNVERIFIED';rows=0;skipped=0;capped=$false}
+        try {
+            $end=[DateTimeOffset]::UtcNow
+            $start=$end.AddSeconds(-30)
+            $r=Invoke-PilotProbe @('--read-only-live-signin',$channels[$key],$start.ToString('O'),$end.ToString('O')) 25
+            $result[$key]=Convert-LiveSummary $r $start $end ($key -ceq 'aad')
+        } catch {}
+        if (-not $canClean) { break }
+    }
+    return $result
 }
 
 function Read-Observation([string]$question) {
@@ -254,6 +316,11 @@ try {
     finally { $identity.Dispose() }
     if (-not $canClean) { throw 'Cloud preflight process shutdown unverified.' }
 
+    $stage = 'LIVE_PROVIDERS'
+    Write-Host 'Bounded current-user event queries (aggregate counts only)...'
+    $report.live_event_providers = Capture-LiveProviders
+    if (-not $canClean) { throw 'Live event worker shutdown unverified.' }
+
     $stage = 'WORKER'
     $info = [Diagnostics.ProcessStartInfo]::new($exe)
     $info.UseShellExecute = $false
@@ -313,6 +380,9 @@ try {
             } else {
                 Write-Host 'Separately verify real sign-in in each installed app.'
             }
+            Write-Host 'Review Simple, Advanced, Update Center in EN/RU/HE at 100% and 200% using normal Windows Display Settings. Restore the original display settings afterwards.'
+            Write-Host 'For Live Sign-in Monitor, verify Start/Stop and current-user-only evidence. Do not export the raw monitor.'
+            Write-Host 'In Updates, check Stable and Preview channels only. Do not install from this disposable RC test: the RC is not published.'
             Write-Host 'Close Auth Repair when done.'
             $guiInfo = [Diagnostics.ProcessStartInfo]::new($exe)
             $guiInfo.UseShellExecute = $false
@@ -330,6 +400,10 @@ try {
             $report.guided.cloud_registration = Read-Observation 'Was explicitly approved CloudExperienceHost registration locally verified? READY preflight alone is NOT a pass.'
             $report.guided.powershell_deep_repair = Read-Observation 'Did an approved PowerShell Deep Repair execute with a verified ordinary-user token and verified completion receipt? A queued task alone is NOT a pass.'
             $report.guided.history_restart = Read-Observation 'Did local Repair History persist across app restarts while keeping local outcomes distinct from unverified sign-in?'
+            $report.guided.ui_100_percent = Read-Observation 'At actual Windows display scale 100%, did EN/RU/HE Simple, Advanced and Updates remain readable, including RTL, scrolling and maximization?'
+            $report.guided.ui_200_percent = Read-Observation 'At actual Windows display scale 200%, did the same windows remain readable, including RTL, scrolling and maximization?'
+            $report.guided.live_monitor_start_stop = Read-Observation 'Did Live Sign-in Monitor start and stop in this ordinary-user desktop and preserve categorical evidence? Empty results do not prove successful sign-in.'
+            $report.guided.updater_check_only = Read-Observation 'Did both update channels finish the read-only check without offering an older version? Installation and restart are NOT covered.'
             if (-not $TenantFree) {
                 $report.guided.outlook_signin = Read-Observation 'Was New Outlook mailbox access actually verified after the action (not merely app launch)?'
                 $report.guided.classic_outlook_signin = Read-Observation 'Was Classic Outlook mailbox access actually verified?'
