@@ -24,9 +24,13 @@ internal static class OneDriveInstallerTrust
         CorrectName(original) && product is not null &&
         product.Contains("OneDrive", StringComparison.OrdinalIgnoreCase);
 
-    internal static bool LocalFile(string path)
+    internal static bool LocalFile(string path) => LocalInstallerFile(path, false);
+
+    private static bool LocalInstallerFile(string path, bool webView)
     {
-        if (!Path.IsPathFullyQualified(path) || !CorrectName(Path.GetFileName(path))) return false;
+        if (!Path.IsPathFullyQualified(path) || !(webView
+            ? WebView2InstallerTrust.KnownName(Path.GetFileName(path))
+            : CorrectName(Path.GetFileName(path)))) return false;
         var full = Path.GetFullPath(path);
         var root = Path.GetPathRoot(full);
         if (root is null || root.Length != 3 || root[1] != ':' ||
@@ -165,7 +169,7 @@ internal static class OneDriveInstallerTrust
         return count > 1 && count < 256 ? buffer.ToString() : "";
     }
 
-    private static Result Verify(FileStream file, string path)
+    private static Result Verify(FileStream file, string path, bool webView = false)
     {
         var action = new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
         var info = new FileInfoNative { Size = (uint)Marshal.SizeOf<FileInfoNative>(),
@@ -201,8 +205,10 @@ internal static class OneDriveInstallerTrust
                                   SubjectAttribute(prefix.Certificate, "2.5.4.10")))
                 return Result.PublisherUnverified;
             var version = FileVersionInfo.GetVersionInfo(path);
-            return ProductMatches(version.OriginalFilename, version.ProductName)
-                ? Result.Verified : Result.ProductUnverified;
+            bool productMatches = webView
+                ? WebView2InstallerTrust.ProductMatches(Path.GetFileName(path), version.OriginalFilename, version.ProductName)
+                : ProductMatches(version.OriginalFilename, version.ProductName);
+            return productMatches ? Result.Verified : Result.ProductUnverified;
         }
         finally
         {
@@ -222,24 +228,27 @@ internal static class OneDriveInstallerTrust
         }
     }
 
-    private static Result VerifyLocalFile(string path)
+    private static Result VerifyLocalFile(string path, bool webView = false)
     {
         try
         {
-            if (!LocalFile(path)) return Result.InvalidFile;
+            if (!LocalInstallerFile(path, webView)) return Result.InvalidFile;
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (!Native.IsExpectedLocalFile(file.SafeFileHandle, path) ||
                 file.Length < 1024 || file.Length > MaxBytes ||
                 file.ReadByte() != 'M' || file.ReadByte() != 'Z')
                 return Result.InvalidFile;
             file.Position = 0;
-            return Verify(file, path);
+            return Verify(file, path, webView);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return Result.Unverified; }
     }
 
     internal static int RunWorker(string path) =>
         !WamTokenSample.CorrectContext() ? (int)Result.InvalidFile : (int)VerifyLocalFile(path);
+
+    internal static int RunWebViewWorker(string path) =>
+        !WamTokenSample.CorrectContext() ? (int)Result.InvalidFile : (int)VerifyLocalFile(path, webView: true);
 
     // Actual native rejection, not just enum/predicate tests. Run only on the
     // app's own temporary fixtures; no elevation, downloads, account changes
@@ -324,14 +333,14 @@ internal static class OneDriveInstallerTrust
         }
     }
 
-    internal static async Task<Result> CaptureAsync(string path)
+    internal static async Task<Result> CaptureAsync(string path, bool webView = false)
     {
         try
         {
             if (!WamTokenSample.CorrectContext() || Environment.ProcessPath is not { } exe)
                 return Result.Unverified;
             var info = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true };
-            info.ArgumentList.Add("--read-only-onedrive-installer");
+            info.ArgumentList.Add(webView ? "--read-only-webview2-installer" : "--read-only-onedrive-installer");
             info.ArgumentList.Add(path);
             using var process = Process.Start(info);
             if (process is null) return Result.Unverified;

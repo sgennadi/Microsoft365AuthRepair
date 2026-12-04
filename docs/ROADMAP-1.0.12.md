@@ -13,7 +13,7 @@ Branch based on the validated v1.0.11-rc.1 commit `1aebd52f4ee5fd5b43a6640ffa3e1
 ## Next increments
 
 1. Live Sign-in Monitor: first implementation in Advanced > Diagnostics & reports. Explicit application selection and Start/Stop; up to 120 seconds, current process-user SID filter before event cap, four fixed warning/error channels, periodic bounded isolated reads. Display time, codes, Windows Activity ID and provider-named CorrelationId when available, with distinct labels. No attribution to an app or session from timing alone, no persisted/exported data except explicit local clipboard copy. CI and live workstation validation pending.
-2. WebView2: bounded local runtime inspection; later verified official installer and confirmed repair, no security bypass.
+2. WebView2: first increment in Diagnostics & reports: separate documented HKLM/HKCU registration, standard fixed local Runtime file/PE evidence, WebView2-specific EdgeUpdate policy hints, official recovery/settings links, and bounded read-only selected installer verification using the existing native Microsoft signature verifier. The verifier is conservative about signed product metadata; no installer execution, cache deletion, policy edits or elevation. Launch/initialization testing, safely staged confirmed installation and positive official installer fixtures remain outstanding.
 3. Teams: safe app-specific restart and scoped package repair; any cache deletion or reinstall requires reviewed prerequisites and consent.
 4. Later: Service Health (opt-in Graph permission), network details, observation-only recovery verification, RDS/VDI/FSLogix, licensing and enterprise scan extensions.
 

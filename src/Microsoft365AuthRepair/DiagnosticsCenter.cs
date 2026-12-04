@@ -42,6 +42,12 @@ internal sealed class DiagnosticsCenter : Form
         Text = UpdateUiText.T("Live Sign-in Monitor", "Монитор входа", "ניטור כניסה בזמן אמת"),
         Margin = new Padding(0, 7, 8, 5)
     };
+    private readonly LinkLabel webView2 = new()
+    {
+        AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
+        Text = UpdateUiText.T("WebView2 Tools", "Инструменты WebView2", "כלי WebView2"),
+        Margin = new Padding(0, 7, 8, 5)
+    };
     private readonly LinkLabel wamServices = new()
     {
         AutoSize = true, TabStop = true, LinkBehavior = LinkBehavior.HoverUnderline,
@@ -151,6 +157,14 @@ internal sealed class DiagnosticsCenter : Form
             using var viewer = new LiveSignInMonitorForm(UserScopeSupport.Resolve(), Identity.IsElevated());
             viewer.ShowDialog(this);
         };
+        links.Controls.Add(webView2);
+        webView2.Enabled = !Identity.IsElevated();
+        webView2.LinkClicked += (_, _) =>
+        {
+            if (collecting || !webView2.Enabled || Identity.IsElevated()) return;
+            using var viewer = new WebView2ToolsForm(UserScopeSupport.Resolve(), Identity.IsElevated());
+            viewer.ShowDialog(this);
+        };
         links.Controls.Add(wamServices);
         links.Controls.Add(networkDiagnostics);
         links.Controls.Add(subscriptionCheck);
@@ -252,6 +266,7 @@ internal sealed class DiagnosticsCenter : Form
         open.Parent is FlowLayoutPanel &&
         repairLogs.Parent == open.Parent && windowsEvents.Parent == open.Parent &&
         liveSignIn.Parent == open.Parent && !string.IsNullOrWhiteSpace(liveSignIn.Text) &&
+        webView2.Parent == open.Parent && !string.IsNullOrWhiteSpace(webView2.Text) &&
         repairHistory.Parent == open.Parent && !string.IsNullOrWhiteSpace(repairHistory.Text) &&
         wamServices.Parent == open.Parent && !string.IsNullOrWhiteSpace(wamServices.Text) &&
         networkDiagnostics.Parent == open.Parent && !string.IsNullOrWhiteSpace(networkDiagnostics.Text) &&
