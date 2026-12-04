@@ -1,0 +1,32 @@
+name: WAM post-registration verification lab
+on:
+  push:
+    branches: [lab/outlook-vm-recovery]
+    paths:
+      - 'tests/Test-WamPostRegistrationFixtures.ps1'
+      - '.github/workflows/wam-registration-verification-lab.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          ref: 43fde2ea3b8efb51a91829f90c060d3593b60ab1
+          path: fixed-source
+          persist-credentials: false
+      - name: Production verifier fixtures on Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/Test-WamPostRegistrationFixtures.ps1 -Source ./fixed-source/src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1
+      - name: Production verifier fixtures on PowerShell 7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/Test-WamPostRegistrationFixtures.ps1 -Source ./fixed-source/src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1
