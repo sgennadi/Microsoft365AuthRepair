@@ -199,9 +199,15 @@ internal static class OutlookToolsService
         "$p=@(Get-AppxPackage -Name Microsoft.OutlookForWindows -PackageTypeFilter Main -ErrorAction Stop);" +
         "if($p.Count -ne 1 -or $p[0].PackageFamilyName -cne '" + Family + "'){throw 'Expected a single current-user New Outlook package.'};" +
         "Reset-AppxPackage -Package $p[0].PackageFullName -ErrorAction Stop;" +
+        // Reset can return while the package is temporarily unregistered.
+        // Observed on Windows Server 2025 with Outlook 1.2026.1026.100.
+        // Wait for evidence only; never repeat the destructive reset.
+        "for($i=0;$i -lt 13;$i++){" +
         "$q=@(Get-AppxPackage -Name Microsoft.OutlookForWindows -PackageTypeFilter Main -ErrorAction Stop);" +
-        "if($q.Count -ne 1 -or $q[0].PackageFamilyName -cne '" + Family + "' -or [string]$q[0].Status -ne 'Ok'){throw 'Post-reset registration/status could not be verified.'};" +
-        "'OUTLOOK_RESET_VERIFIED'}catch{[Console]::Error.WriteLine(('{0} (0x{1:X8}): {2}; ErrorId={3}' -f $_.Exception.GetType().Name,$_.Exception.HResult,$_.Exception.Message,$_.FullyQualifiedErrorId));exit 2}";
+        "if($q.Count -gt 1 -or ($q.Count -eq 1 -and $q[0].PackageFamilyName -cne '" + Family + "')){throw 'Unexpected post-reset package identity.'};" +
+        "if($q.Count -eq 1 -and [string]$q[0].Status -eq 'Ok'){'OUTLOOK_RESET_VERIFIED';exit 0};" +
+        "if($i -lt 12){Start-Sleep -Seconds 5}};" +
+        "throw 'Post-reset registration/status not verified after bounded observation. No second reset was attempted.'}catch{[Console]::Error.WriteLine(('{0} (0x{1:X8}): {2}; ErrorId={3}' -f $_.Exception.GetType().Name,$_.Exception.HResult,$_.Exception.Message,$_.FullyQualifiedErrorId));exit 2}";
 
     internal static (string Message, AppOperationEntry? History) Execute(string expectedSid, OutlookAction action)
     {
@@ -227,7 +233,12 @@ internal static class OutlookToolsService
                     !result.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         .Contains("OUTLOOK_RESET_VERIFIED", StringComparer.Ordinal))
                     throw new IOException($"New Outlook reset not verified (exit {result.ExitCode}, 0x{result.ExitCode:X8}): {result.StdErr.Trim()} {result.StdOut.Trim()}");
-                log.Ok("New Outlook reset command and post-reset package status verified. App authentication still requires a fresh sign-in.");
+                RequireTarget(expectedSid);
+                var native = NativeAppxProbe.Capture("outlook", 15);
+                if (native.State != "PRESENT" || native.Status != "OK")
+                    throw new IOException("New Outlook reset returned, but native package health could not be verified: " +
+                        native.State + "/" + native.Status + "; " + native.Detail);
+                log.Ok("New Outlook reset and post-reset package status verified by PowerShell and Windows Deployment API. App authentication still requires a fresh sign-in.");
             }
             else
             {
@@ -276,6 +287,12 @@ internal static class OutlookToolsService
             PreferencePlan(OutlookAction.StopLocalMigration) == (General, "DoNewOutlookAutoMigration", 0) &&
             reset.Contains("Reset-AppxPackage -Package $p[0].PackageFullName", StringComparison.Ordinal) &&
             reset.Contains("OUTLOOK_RESET_VERIFIED", StringComparison.Ordinal) &&
+            reset.Contains("for($i=0;$i -lt 13;$i++)", StringComparison.Ordinal) &&
+            reset.Contains("if($i -lt 12){Start-Sleep -Seconds 5}", StringComparison.Ordinal) &&
+            reset.Contains("Unexpected post-reset package identity.", StringComparison.Ordinal) &&
+            reset.Contains("No second reset was attempted.", StringComparison.Ordinal) &&
+            reset.Split("Reset-AppxPackage -Package ", StringSplitOptions.None).Length == 2 &&
+            !reset.Contains("Add-AppxPackage", StringComparison.OrdinalIgnoreCase) &&
             reset.Contains(Family, StringComparison.Ordinal) &&
             !reset.Contains("-AllUsers", StringComparison.OrdinalIgnoreCase) &&
             !reset.Contains("Remove-AppxPackage", StringComparison.OrdinalIgnoreCase);
@@ -487,7 +504,9 @@ internal sealed class OutlookToolsForm : Form
             Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
         working = true;
         UpdateButtons();
-        status.Text = T("Applying confirmed action...", "Выполнение подтверждённого действия...", "מבצע פעולה שאושרה...");
+        status.Text = action == OutlookAction.ResetNew
+            ? T("Resetting and verifying package registration...", "Сброс и проверка регистрации приложения...", "מאפס ומאמת את רישום היישום...")
+            : T("Applying confirmed action...", "Выполнение подтверждённого действия...", "מבצע פעולה שאושרה...");
         string result;
         pendingHistoryObservation = null;
         try
