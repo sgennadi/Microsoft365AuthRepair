@@ -33,13 +33,27 @@ The current branch was verified as a descendant of both main and the v1.0.11 dra
 - [Exact PowerShell production-block fixtures](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47382306670): 10/10 Windows PowerShell 5.1 and 10/10 PowerShell 7 synthetic cases PASS. Tests do not execute AppX mutation or sign-in. Native observation fixtures included in GUI self-tests.
 - [Build 47377548119](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47377548119): compile and GUI PASS, artifact blocked by truncated OneDrive ARM64 fixture download (curl 18).
 - Source `1be9af6c429f8abe06b898ce4cbb94e7f08747d4`, [build 47382444614](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47382444614): full normal Windows job PASS, both official OneDrive fixture trust/tamper tests PASS, [verified RC artifact 15863269426](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47382444614/artifacts/15863269426). Separate controller job still BLOCKED (elevated token), overall workflow failed. The retry change affects CI fixture transport only, not runtime installer trust.
-- New permanent CI checks run the exact PowerShell verification-block fixtures on both shells. Exact current commit must build again. No demonstrated WAM registration latency or real WAM recovery on an interactive affected profile; the observation change is preventive.
+- New permanent CI checks run the exact PowerShell verification-block fixtures on both shells. The exact current candidate build and tenant-free live evidence are recorded below. Delayed WAM query visibility itself has not been reproduced; the bounded observation change remains preventive.
+
+## Tenant-free Windows laboratory evidence (2026-12-04)
+
+Exact candidate source: `d97148a8307efdb0e15a470e83c47b20a7ea964e`. [Build 47384511503](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47384511503): normal Windows job PASS, x64/ARM64 packages and both PowerShell fixture suites PASS; WebView2 controller job BLOCKED by elevated token (overall workflow failed). [Exact RC artifact 15865339573](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47384511503/artifacts/15865339573). This is not a published release.
+
+| Lab | Actual observed result | Scope limitation |
+| --- | --- | --- |
+| [Native WAM 47384997887](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47384997887) | PASS, registration 903 ms, HRESULT 0, native and PS package PRESENT/OK | Earlier RC source 1be9af6c; healthy existing BrokerPlugin, elevated same-user context |
+| [Deep WAM 47385518647](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47385518647) | PASS, 2069 ms, synthetic caches and HKCU markers removed; unrelated file preserved; success receipt and replay guard | Elevated disposable local profile; zero matching credentials in this run |
+| [Credential Manager 47387109722](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47387109722) | PASS, 2/2 matching generic entries removed, 4/4 unrelated/protected entries preserved, cleanup and replay verified, 1799 ms | Six real synthetic entries. Domain:target generic fixture rejected by Windows (Win32 87 in run 47386843964); predicate self-test only. Earlier two-entry fixture run 47386468353 did not cover all planned cases. |
+| [CloudExperienceHost 47402503217](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47402503217) | PASS for read-only observation, wrong SID rejection, elevated refusal 0x80070005; before/after package unchanged | No registration was performed. Positive standard-user repair NOT RUN. |
+| [PowerShell WAM 47402705890](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47402705890) | Exact pinned worker on Windows PowerShell 5.1: ordinary registration PASS, 6127 ms, exit 0, verified receipt and replay, elevated deep refusal | No positive PowerShell Deep Repair, actual standard-user run or scheduler dispatch. |
+
+All live tests used disposable Windows Server 2025 x64 hosted VMs with elevated interactive runner accounts. No actual tenant, mailbox, MFA, PRT, device join, real credential or affected cloud sign-in was tested. Do not infer recovery of a damaged broker or successful Microsoft 365 authentication from registration success. Native and PowerShell timings are separate single runs, not a benchmark.
 
 ## Acceptance gates
 
 | Gate | Current evidence | Remaining acceptance |
 | --- | --- | --- |
-| Build and package | Corrected RC 1867753: normal Windows job PASS; separate controller job BLOCKED | Genuine standard-user integration, field verification, independent publisher signing |
+| Build and package | RC d97148a: normal Windows job PASS; separate controller job BLOCKED | Genuine standard-user integration, field verification, independent publisher signing |
 | Root Cause Analyzer / Smart Repair | Synthetic ranking, scope and unknown-evidence tests passed | Workstation scenarios with affected app and actual account; no cross-account assumptions |
 | Live Sign-in Monitor | Implemented and covered by automated checks | Real user-scoped events, bounded start/stop, no disclosure of unrelated user events or false app attribution |
 | WebView2 official x64 installer | Real vendor update on hosted Windows Server 2025; existing machine Runtime updated, not clean installation | Clean missing-Runtime standard-user installation through app on disposable authorized Windows VM; no unrequested UAC, no unsafe retries |
@@ -52,7 +66,7 @@ The current branch was verified as a descendant of both main and the v1.0.11 dra
 
 ## First field session
 
-1. Use an isolated Windows 11 VM with a real standard local user and a checkpoint. Download exact artifact 15863269426 for the WAM-corrected RC (or a later explicitly recorded candidate), verify its contained SHA256SUMS.txt against the ZIP and check native architecture. Do not substitute a different build.
+1. Use an isolated Windows 11 VM with a real standard local user and a checkpoint. Download exact artifact 15865339573 for the WAM-corrected RC (or a later explicitly recorded candidate), verify its contained SHA256SUMS.txt against the ZIP and check native architecture. Do not substitute a different build.
 2. Run the main Check, examine the Smart Repair recommendation, open Recovery Plan and compare local evidence without executing a repair. Repeat in EN/RU/HE and 200% display scaling.
 3. Exercise WebView2 Tools with the explicit isolated initialization test. Record categorical result, cleanup outcome and Windows build. Do not change loader overrides, UAC or shared Runtime merely to obtain a pass. On a genuinely missing-Runtime snapshot, separately test the approved installation path and post-check.
 4. With authorized test accounts, confirm the actual affected app's sign-in. Do not count successful web login as desktop recovery. For OneDrive also verify real sync.
