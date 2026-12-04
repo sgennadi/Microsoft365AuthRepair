@@ -166,24 +166,33 @@ internal static class UpdateUiText
     }
 
     internal static string CurrentChangelog() => T(
-        "1. OneDrive installation and account-slot evidence.\n2. Fixed OneDrive HTTPS endpoint sample.\n3. WAM event 1098 filters by process SID before the cap.\n4. Ambiguous client installations no longer abort other diagnostics.\n5. Guided OneDrive symptoms from Check / Repair.\n6. Persistent operation history and delayed recovery reports.",
-        "1. Диагностика установки и признаков аккаунтов OneDrive.\n2. Проверка HTTPS узлов OneDrive.\n3. Фильтрация событий WAM 1098 по SID до ограничения выборки.\n4. Неоднозначная установка не прерывает остальные проверки.\n5. Сценарии OneDrive через Check / Repair.\n6. История операции и восстановление входа с задержкой.",
-        "1. אבחון התקנה וחשבונות OneDrive.\n2. בדיקת HTTPS ל-OneDrive.\n3. סינון אירועי WAM 1098 לפי SID לפני מגבלת הדגימה.\n4. התקנה לא חד-משמעית אינה מבטלת את שאר הבדיקות.\n5. תסמיני OneDrive דרך Check / Repair.\n6. היסטוריית פעולה ודיווח התאוששות מאוחרת.");
+        "1. Smart Repair: root causes, guided Recovery Plan and separate sign-in results.\n2. WAM and New Outlook: bounded package verification after repair.\n3. Outlook, Teams, OneDrive and WebView2: application-specific tools.\n4. Task Scheduler: verified ownership and safe expired-task cleanup.\n5. Local repair history and bounded current-user sign-in events.\n6. Enterprise CLI: read-only machine diagnostics, including SYSTEM.\n7. Adaptive EN/RU/HE windows, verified update packages and rollback.",
+        "1. Smart Repair: причины ошибок, план восстановления и отдельный результат входа.\n2. WAM и New Outlook: проверка регистрации пакетов после ремонта с ограниченным ожиданием.\n3. Outlook, Teams, OneDrive и WebView2: отдельные инструменты приложений.\n4. Планировщик: проверка принадлежности и безопасная очистка просроченных задач.\n5. Локальная история ремонта и ограниченная выборка событий входа пользователя.\n6. Enterprise CLI: диагностика компьютера без изменений, включая SYSTEM.\n7. Адаптивный интерфейс EN/RU/HE, проверка пакетов обновления и откат.",
+        "1. Smart Repair: גורמי תקלות, תוכנית התאוששות ותוצאת כניסה נפרדת.\n2. WAM ו-New Outlook: אימות רישום החבילות לאחר תיקון בהמתנה מוגבלת.\n3. Outlook, Teams, OneDrive ו-WebView2: כלים ייעודיים ליישומים.\n4. מתזמן משימות: אימות בעלות וניקוי בטוח של משימות שפג תוקפן.\n5. היסטוריית תיקון מקומית ודגימה מוגבלת של אירועי כניסה למשתמש.\n6. Enterprise CLI: אבחון מחשב לקריאה בלבד, כולל SYSTEM.\n7. ממשק מותאם EN/RU/HE, אימות חבילות עדכון ושחזור גרסה.");
 
     internal static string ForMultilineBox(string text) => text.ReplaceLineEndings(Environment.NewLine);
 
     internal static bool SelfTest()
     {
-        var currentItems = ForMultilineBox(CurrentChangelog()).Split(
-            Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        string savedLanguage = UiStrings.Language;
+        try
+        {
+            foreach (string language in new[] { "en", "ru", "he" })
+            {
+                UiStrings.Language = language;
+                var items = ForMultilineBox(CurrentChangelog()).Split(
+                    Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+                if (items.Length != 7 || !items.Select((text, index) =>
+                    text.StartsWith($"{index + 1}. ", StringComparison.Ordinal) &&
+                    text.Length > 8).All(valid => valid)) return false;
+            }
+        }
+        finally { UiStrings.Language = savedLanguage; }
         return FormatWhatsNew(
                 "## What's new\n1. Alpha\n2. Beta\n## Limitations\n- Private") ==
             $"1. Alpha{Environment.NewLine}2. Beta" &&
             ForMultilineBox("1. Alpha\n2. Beta") ==
-            $"1. Alpha{Environment.NewLine}2. Beta" &&
-            currentItems.Length is >= 2 and <= 7 &&
-            currentItems.Select((text, index) =>
-                text.StartsWith($"{index + 1}. ", StringComparison.Ordinal)).All(valid => valid);
+            $"1. Alpha{Environment.NewLine}2. Beta";
     }
 }
 
