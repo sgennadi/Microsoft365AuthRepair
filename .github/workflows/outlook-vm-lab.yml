@@ -11,11 +11,11 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
-      - name: Download verified RC from build 47321342575
+      - name: Download verified RC from build 47327364143
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: Microsoft365AuthRepair-v1.0.12-rc.1-x64-arm64
-          run-id: 47321342575
+          run-id: 47327364143
           github-token: ${{ github.token }}
           path: rc-package
       - name: Verify and extract RC
@@ -69,6 +69,31 @@ jobs:
           function Note([string]$message) {
             Write-Host $message
             Add-Content -LiteralPath $report -Value $message -Encoding UTF8
+          }
+          # Never publish raw diagnostic text. Classify only the CLIXML stream labels.
+          function StderrKind([string]$raw) {
+            if ([string]::IsNullOrWhiteSpace($raw)) { return 'EMPTY' }
+            if ($raw.Length -gt 65536 -or -not $raw.StartsWith('#< CLIXML')) { return 'UNCLASSIFIED' }
+            $text = $raw.Substring(9).Trim()
+            $settings = New-Object System.Xml.XmlReaderSettings
+            $settings.DtdProcessing = [System.Xml.DtdProcessing]::Prohibit
+            $settings.XmlResolver = $null
+            $settings.MaxCharactersInDocument = 65536
+            $inputText = New-Object System.IO.StringReader($text)
+            $xmlReader = $null
+            try {
+              $xmlReader = [System.Xml.XmlReader]::Create($inputText,$settings)
+              $xml = New-Object System.Xml.XmlDocument
+              $xml.XmlResolver = $null
+              $xml.Load($xmlReader)
+              if ($xml.DocumentElement.LocalName -cne 'Objs') { return 'UNCLASSIFIED' }
+              $streams = @($xml.DocumentElement.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element } | ForEach-Object { $_.GetAttribute('S').ToLowerInvariant() })
+              if ($streams.Count -eq 0) { return 'UNCLASSIFIED' }
+              if ($streams -contains 'error') { return 'ERROR_STREAM' }
+              if (@($streams | Where-Object { $_ -ne 'progress' }).Count -eq 0) { return 'PROGRESS_ONLY' }
+              return 'OTHER_STREAMS'
+            } catch { return 'UNCLASSIFIED' }
+            finally { if ($null -ne $xmlReader) { $xmlReader.Dispose() }; $inputText.Dispose() }
           }
           function Package {
             $p = @(Get-AppxPackage -Name $name -PackageTypeFilter Main -ErrorAction Stop)
@@ -144,7 +169,7 @@ jobs:
             Note 'Missing registration detection and OS reinstall: PASS'
             if (-not (Get-Command Reset-AppxPackage -ErrorAction SilentlyContinue)) { throw 'BLOCKED: Reset-AppxPackage unavailable.' }
             # Exercise the actual script generated from the fixed C# method.
-            # The earlier RC binary is used ONLY as an independent native observer.
+            # The corrected RC binary is used as an independent native observer.
             $script = [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'outlook-fixed-reset.txt'))
             $tokens = $null; $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseInput($script,[ref]$tokens,[ref]$errors)
@@ -167,14 +192,16 @@ jobs:
               if (-not $stdout.Wait(5000) -or -not $stderr.Wait(5000)) { throw 'Production output deadline exceeded.' }
               $exit = $process.ExitCode
               $verified = $stdout.Result.Trim() -ceq 'OUTLOOK_RESET_VERIFIED'
-              Note ('Exact production script: exit={0}; verified={1}; ms={2}; stderr-length={3}' -f $exit,$verified,$watch.ElapsedMilliseconds,$stderr.Result.Length)
-              if ($exit -ne 0 -or -not $verified) { throw 'Fixed production reset script did not verify registration.' }
+              $streamKind = StderrKind $stderr.Result
+              Note ('Exact production script: exit={0}; verified={1}; ms={2}; stderr-length={3}; stderr-kind={4}' -f $exit,$verified,$watch.ElapsedMilliseconds,$stderr.Result.Length,$streamKind)
+              if ($exit -ne 0 -or -not $verified -or $streamKind -eq 'ERROR_STREAM') { throw 'Fixed production reset script did not verify registration without errors.' }
+              if ($streamKind -notin @('EMPTY','PROGRESS_ONLY')) { throw 'Reset returned success but stderr is not confirmed harmless.' }
             } finally { $process.Dispose() }
             $q = @(Package)
             if ($q.Count -ne 1 -or [string]$q[0].Status -ne 'Ok') { throw 'PowerShell package health check failed.' }
             Probe 'PRESENT'
             Note 'Fixed production ResetScript and independent native probe: PASS'
-            Note 'Full GUI Execute path, new RC binary and mailbox sign-in: NOT TESTED in this run.'
+            Note 'Corrected RC native AppX worker tested; full GUI Execute path and mailbox sign-in NOT TESTED.'
           } finally {
             try {
               if ($owns) {
