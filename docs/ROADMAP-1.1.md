@@ -1,0 +1,20 @@
+# Roadmap after v1.0.12 — targeted recovery and enterprise readiness
+
+The v1.0.12 build is a feature freeze. Version names below are proposed milestones, not promises of release dates. Use a single consolidated change set per reviewed release. Keep Check / Repair as the main two actions and place specialist workflows in Advanced. Preserve least privilege, explicit confirmations, categorical evidence and fail-closed handling of unknown results.
+
+| Priority | Milestone | Scope | Acceptance |
+| --- | --- | --- | --- |
+| P0 | 1.0.12 field acceptance | Genuine standard-user Windows 11, WebView2, EN/RU/HE 200% DPI, live monitor, real Outlook/Teams/OneDrive sign-in, ARM64 and GUI updater | Exact binary and recorded local versus cloud outcomes; no bypass of UAC, policy or missing tenant |
+| P1 | 1.0.13 servicing | Field regressions and error knowledge base; classify indefinite Loading, sign-in loop, WAM error, account mismatch, policy/MFA and unavailable evidence; map known codes to relevant app and safe next step | Reproduce each issue or explicitly retain unknown status; no new automatic destructive path |
+| P2 | 1.1.0 application recovery | New/Classic Outlook profiles and Autodiscover, Teams local session and repair/restart, OneDrive account-slot/sync status, WebView2 prerequisites | Read-only baseline, supported app-specific action with approval, verified local post-check, separate operator-confirmed sign-in. Never kill unrelated apps or remove unsynced user data. |
+| P3 | 1.1.x enterprise diagnostics | RDS/VDI/FSLogix profile and session isolation; proxy, DNS, TLS, time, device registration, Conditional Access hints | Distinguish policy/identity/network/installation causes; no proxy/policy edits or tenant-wide inference from local evidence |
+| P4 | 1.2.x optional tenant integration | Service Health and sign-in correlation review using an independently approved least-privilege Graph app; support-case workflow | Explicit consent, tenant/admin permissions where necessary, no ROPC, no automatic account changes, privacy-reviewed categorical export |
+| Cross-cutting | Each reviewed release | Native-first C# paths, signed packages, hardened UniversalUpdater, CLI/report compatibility, simple multilingual UI | Use documented Windows APIs; keep explicit PowerShell fallback where a safe native equivalent is unavailable; signed publisher verification requires appropriate signing infrastructure |
+
+## Design decisions
+
+- First complete real field validation and fix reproducible cases instead of endlessly adding synthetic tests. Distinguish missing infrastructure from defects.
+- Avoid a second full-reset button or a generic repair-all feature. Extend the existing recovery plan and show the expected effect, reason, and stop conditions before any action.
+- Add a small opt-in support-report workflow with automatic redaction, exact version, local before/after evidence and user-selected app outcome. Keep receiver deployment separate; no automatic upload.
+- Use the existing read-only enterprise CLI as the deployment interface. A future managed workflow must not impersonate interactive users or invoke identity repair from SYSTEM.
+- Independent publisher signing and physical architecture/OS coverage are release-quality infrastructure priorities, not user-visible features that require exposing more buttons.

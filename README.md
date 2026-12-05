@@ -1,12 +1,14 @@
 # Microsoft 365 Auth Repair
 
-**Stable v1.0.10** · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
+**v1.0.12 Stable build source** · Published Stable v1.0.10 · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
 
 A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM), Office sign-in and Office licensing**. It explains what needs attention before offering a repair. Read-only checks do not change account, TPM or BitLocker settings.
 
 > Stable v1.0.10 was published on 2026-12-02 after successful Windows CI and release package checks. It adds guided OneDrive symptoms, persistent repair outcomes, verified interactive installer repair and hardened same-user updates. See [v1.0.10 release notes](docs/releases/v1.0.10.md), [OneDrive Repair](docs/ONEDRIVE-REPAIR.md), [existing pilot checklist (v1.0.9)](docs/PILOT-1.0.9.md) and [previous Stable v1.0.9](https://github.com/sgennadi/Microsoft365AuthRepair/releases/tag/v1.0.9) for rollback.
 
-## Download
+The v1.0.12 final-version build is prepared from the frozen RC. Its exact CI packages are separate from the public release below. See [v1.0.12 build notes](docs/releases/v1.0.12.md) and [next roadmap](docs/ROADMAP-1.1.md) for remaining acceptance and plans.
+
+## Download (published Stable)
 
 | Platform | Download |
 | --- | --- |
@@ -21,7 +23,7 @@ Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separa
 
 - **Native First:** ordinary Check, native WAM/Office identity repair, Task Scheduler and event-log inspection no longer require PowerShell. Explicit optional PowerShell subscription checks, Outlook reset and legacy scheduled-worker mode remain available in Advanced. No policy bypass or silent fallback.
 - **Simple mode:** Check and Repair are the only main action buttons; the installed version and Updates link remain visible. Advanced opens all other tools without starting another repair.
-- **Smart Repair 4.0:** Symptom and previous-attempt evidence; read-only Windows event logs, native WAM services and network/time probes; before/after comparison and local repair history. Optional case metadata keeps the existing anonymous report schema.
+- **Smart Repair 6.0:** Symptom and previous-attempt evidence; read-only Windows event logs, native WAM services and network/time probes; before/after comparison and local repair history. Optional case metadata keeps the existing anonymous report schema.
 
 - **Check & Diagnose:** Entra device trust/PRT, WAM/BrokerPlugin, Office sign-in prerequisites, network and policy hints, with a recommended next action. The offline error guide recognizes `4o6fs`, `2147942405` and `0x80070005` as access-denied variants; if browser Office works but desktop sign-in fails, it prioritizes local WAM/profile diagnosis.
 - **Repair:** Confirmed WAM re-registration, Office sign-in reset and separate **Deep WAM Repair**. Current-user operations use the affected account; administrator wizard supports EXE and independent PowerShell workers for existing profiles. Full Office sign-in reset requires EXE.
