@@ -30,6 +30,23 @@ Use a clean/checkpointed Windows 11 VM, a local standard account, the exact nati
 | A11 | Use EN/RU/HE at 100% and 200% display scale | Check/Repair remain accessible, Advanced tools use consistent layout, no clipping or hidden confirmation. |
 | A12 | Run read-only check from an elevated session | Affected-user-only worker refuses the elevated context; no cross-user evidence or policy bypass. |
 
+### Automated local Outlook worker check (A03–A05)
+
+From the ordinary user's non-elevated PowerShell 7.2+ console, with a trusted matching ZIP and SHA-256:
+
+```powershell
+pwsh -NoProfile -File .\Test-OutlookInteractivePilot.ps1 -Package .\Microsoft365AuthRepair-win-x64.zip -ExpectedSha256 '<64-character ZIP digest>'
+```
+
+Use [the pilot script](../scripts/Test-OutlookInteractivePilot.ps1). First run with both Outlook clients closed; then open the desired installed client yourself and repeat. The script runs the exact packaged production worker, validates the bounded categorical protocol, prints only the two client states, worker exit, package hash/architecture and cleanup status. It never opens or closes Outlook, signs in, resets identity or modifies policy.
+
+- Exit 0: valid observation and package scratch cleanup; `NO_MATCHING_PROCESS_OBSERVED` is a negative observation, not proof of installation or recovery.
+- Exit 15: valid observation, package scratch cleanup unverified.
+- Exit 16: worker timed out; exit 17: worker refused, partial/unverified observation or invalid output. Other nonzero exits: preflight failure or blocked context.
+- A `Responsive` state confirms only the bounded window response; `RepeatedTimeout` does not prove the Loading symptom or an authentication loop.
+
+Script added as an opt-in field tool; Windows execution and PowerShell parsing of this new file are not yet verified. The current CI was left undisturbed.
+
 Record missing application/runtime as NOT AVAILABLE; do not count absence as a successful reproduction. A deliberately hanging fixture window is not a genuine Outlook hang. No positive standard-user field results are claimed here.
 
 ## Stage B — authorized tenant and affected application
