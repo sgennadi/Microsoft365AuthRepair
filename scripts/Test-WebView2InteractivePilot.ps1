@@ -35,6 +35,23 @@ function Test-LocalDirectory([string]$Path) {
     return $true
 }
 
+# Worker success does not certify cleanup of the outer package workspace.
+# Preserve earlier worker failures; only downgrade a claimed full success.
+function Get-WebView2PilotCompletion([int]$Code, [string]$Outcome, [string]$Cleanup) {
+    if ($Code -eq 0) {
+        if ($Outcome -cne 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED') {
+            return [pscustomobject]@{ Code = 17; Outcome = 'WORKER_RESULT_UNVERIFIED' }
+        }
+        if ($Cleanup -ceq 'UNVERIFIED') {
+            return [pscustomobject]@{ Code = 15; Outcome = 'CONTROLLER_INITIALIZED_PACKAGE_CLEANUP_UNVERIFIED' }
+        }
+        if ($Cleanup -cne 'REMOVED') {
+            return [pscustomobject]@{ Code = 17; Outcome = 'WORKER_RESULT_UNVERIFIED' }
+        }
+    }
+    return [pscustomobject]@{ Code = $Code; Outcome = $Outcome }
+}
+
 try {
     if (-not $IsWindows -or -not [Environment]::UserInteractive) { throw 'Requires interactive Windows.' }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -162,6 +179,9 @@ try {
             }
         } catch { }
     }
+    $completion = Get-WebView2PilotCompletion $code $outcome $packageCleanup
+    $code = $completion.Code
+    $outcome = $completion.Outcome
     Write-Output "M365_PILOT_RESULT=$outcome"
     Write-Output "M365_PILOT_EXIT=$code"
     Write-Output "PILOT_PACKAGE_CLEANUP=$packageCleanup"

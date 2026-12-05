@@ -69,6 +69,8 @@ For ARM64, use the native ARM64 ZIP and its own digest. Run once with Outlook cl
 | 17 | One or both pilots incomplete, unavailable, blocked, or invalid; inspect each categorical outcome. |
 | 19 | Elevated or inappropriate user context; no child pilot run. |
 
+The standalone WebView2 pilot requires both worker profile cleanup and outer package scratch removal for exit 0. Unverified outer scratch cleanup after worker success is exit 15, and combined acceptance is incomplete (17). Older contradictory success/cleanup combinations are refused by the corrected combined parser. Test this only with the matching corrected kit; earlier verified EXE artifacts are unchanged.
+
 The ZIP checksum confirms equality to the selected build, not publisher identity. Keep the ZIP and scripts from trusted sources. No positive standard-user field result has been recorded. Do not count missing Outlook or cleanup uncertainty as a full pass.
 
 ## Stage A — no tenant, ordinary desktop user

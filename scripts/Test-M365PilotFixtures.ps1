@@ -16,6 +16,38 @@ foreach ($name in @('New-Unverified','Read-PilotResult','Get-PilotSummary')) {
     . ([scriptblock]::Create($functions[0].Extent.Text))
 }
 
+# Exercise the standalone pilot's real completion function without running
+# a controller, creating files, or weakening production context guards.
+$webPilot = Join-Path $PSScriptRoot 'Test-WebView2InteractivePilot.ps1'
+$tokens = $null; $errors = $null
+$webAst = [System.Management.Automation.Language.Parser]::ParseFile(
+    (Resolve-Path -LiteralPath $webPilot).Path, [ref]$tokens, [ref]$errors)
+if ($errors.Count -ne 0) { throw 'WebView2 pilot syntax invalid.' }
+$functions = @($webAst.FindAll({
+    param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -ceq 'Get-WebView2PilotCompletion'
+}, $false))
+if ($functions.Count -ne 1) { throw 'Missing production WebView2 completion function.' }
+. ([scriptblock]::Create($functions[0].Extent.Text))
+function Assert-WebCompletion([int]$Code, [string]$Outcome, [string]$Cleanup,
+    [int]$ExpectedCode, [string]$ExpectedOutcome) {
+    $r = Get-WebView2PilotCompletion $Code $Outcome $Cleanup
+    if ($r.Code -ne $ExpectedCode -or $r.Outcome -cne $ExpectedOutcome) {
+        throw 'Standalone WebView2 completion fixture failed.'
+    }
+    Write-Host "PASS: WebView2 completion $Code / $Cleanup -> $ExpectedCode"
+}
+$completeLabel = 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED'
+$packagePartial = 'CONTROLLER_INITIALIZED_PACKAGE_CLEANUP_UNVERIFIED'
+Assert-WebCompletion 0 $completeLabel 'REMOVED' 0 $completeLabel
+Assert-WebCompletion 0 $completeLabel 'UNVERIFIED' 15 $packagePartial
+Assert-WebCompletion 0 $completeLabel 'NOT_CREATED' 17 'WORKER_RESULT_UNVERIFIED'
+Assert-WebCompletion 0 'UNVERIFIED' 'REMOVED' 17 'WORKER_RESULT_UNVERIFIED'
+Assert-WebCompletion 15 'CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED' 'UNVERIFIED' 15 'CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED'
+Assert-WebCompletion 16 'WORKER_TIMEOUT' 'UNVERIFIED' 16 'WORKER_TIMEOUT'
+Assert-WebCompletion 19 'BLOCKED_ADMIN_OR_NONINTERACTIVE' 'NOT_CREATED' 19 'BLOCKED_ADMIN_OR_NONINTERACTIVE'
+
 $hash = 'A' * 64
 $verified = @("ZIP_SHA256=$hash", 'OS_ARCHITECTURE=X64', 'PILOT_PACKAGE_CLEANUP=REMOVED')
 $outlook = $verified + @('OUTLOOK_PILOT_RESULT=CATEGORICAL_WINDOW_OBSERVATION_RECORDED',
@@ -40,7 +72,12 @@ if (-not $o.package_verified -or -not $w.package_verified -or $o.classic_outlook
     $o.new_outlook -cne 'NotObserved') { throw 'Valid fields lost.' }
 $absentLines = Change-Line (Change-Line $outlook 'CLASSIC_OUTLOOK_WINDOW' 'NotObserved') 'OUTLOOK_PILOT_RESULT' 'NO_MATCHING_PROCESS_OBSERVED'
 $a = Assert-Result 'both Outlook clients absent' 'Outlook' $absentLines 0 'NO_MATCHING_PROCESS_OBSERVED' $true
-$p = Assert-Result 'controller package cleanup unknown' 'WebView2' (Change-Line $web 'PILOT_PACKAGE_CLEANUP' 'UNVERIFIED') 0 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' $false
+$null = Assert-Result 'old contradictory controller success refused' 'WebView2' (Change-Line $web 'PILOT_PACKAGE_CLEANUP' 'UNVERIFIED') 0 $invalid $false
+$packagePartialLines = Change-Line (Change-Line (Change-Line $web 'M365_PILOT_EXIT' '15') 'M365_PILOT_RESULT' $packagePartial) 'PILOT_PACKAGE_CLEANUP' 'UNVERIFIED'
+$p = Assert-Result 'controller package cleanup unknown' 'WebView2' $packagePartialLines 15 $packagePartial $false
+$null = Assert-Result 'package partial with removed scratch rejected' 'WebView2' (Change-Line $packagePartialLines 'PILOT_PACKAGE_CLEANUP' 'REMOVED') 15 $invalid $false
+$null = Assert-Result 'package partial with success exit rejected' 'WebView2' (Change-Line $packagePartialLines 'M365_PILOT_EXIT' '0') 0 $invalid $false
+$null = Assert-Result 'nonpartial label with partial exit rejected' 'WebView2' (Change-Line (Change-Line $web 'M365_PILOT_EXIT' '15') 'M365_PILOT_RESULT' 'UNVERIFIED') 15 $invalid $false
 $partialWeb = Change-Line (Change-Line $web 'M365_PILOT_EXIT' '15') 'M365_PILOT_RESULT' 'CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED'
 $null = Assert-Result 'controller incomplete runtime cleanup' 'WebView2' $partialWeb 15 'CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED' $false
 $partialOl = Change-Line (Change-Line (Change-Line $outlook 'OUTLOOK_PILOT_EXIT' '17') 'OUTLOOK_PILOT_RESULT' 'PARTIAL_OR_UNVERIFIED_OBSERVATION') 'CLASSIC_OUTLOOK_WINDOW' 'Unverified'
@@ -93,6 +130,14 @@ if ($IsWindows -and [Environment]::UserInteractive) {
             throw 'Combined elevated-context refusal failed.'
         }
         Write-Host 'PASS: real combined elevated-context refusal'
+        $webLines = @(& $shell -NoProfile -NonInteractive -File $webPilot -Package $missing -ExpectedSha256 $hash)
+        $webExit = $LASTEXITCODE
+        $webResult = Read-PilotResult 'WebView2' $webLines $webExit $hash ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString())
+        if ($webExit -ne 19 -or $webResult.outcome -cne 'BLOCKED_ADMIN_OR_NONINTERACTIVE' -or
+            $webResult.package_verified -or $webResult.complete -or $webResult.package_cleanup -cne 'NOT_CREATED') {
+            throw 'Standalone WebView2 elevated-context refusal failed.'
+        }
+        Write-Host 'PASS: real standalone WebView2 elevated-context refusal'
     } else { Write-Host 'SKIP: elevated context unavailable' }
 } else { Write-Host 'SKIP: interactive Windows context unavailable' }
 Write-Host 'Combined pilot protocol and summary fixtures complete.'

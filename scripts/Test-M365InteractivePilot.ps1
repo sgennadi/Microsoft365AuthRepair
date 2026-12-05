@@ -70,7 +70,8 @@ function Read-PilotResult([string]$Name, [string[]]$Lines, [int]$ChildExit,
     } else {
         $valid = $shared + @('CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED',
             'RUNTIME_NOT_FOUND','BLOCKED_CONTEXT_OR_OVERRIDE','LOADER_UNAVAILABLE','ENVIRONMENT_FAILED',
-            'CONTROLLER_FAILED','CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED','UNVERIFIED','PROFILE_MISMATCH',
+            'CONTROLLER_FAILED','CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED',
+            'CONTROLLER_INITIALIZED_PACKAGE_CLEANUP_UNVERIFIED','UNVERIFIED','PROFILE_MISMATCH',
             'BLOCKED_ELEVATED_TOKEN','BLOCKED_NONINTERACTIVE_SESSION','BLOCKED_USER_CONTEXT_UNVERIFIED',
             'BLOCKED_ENVIRONMENT_OVERRIDE','BLOCKED_REGISTRY_OVERRIDE','BLOCKED_OVERRIDE_CHECK_UNAVAILABLE',
             'BLOCKED_SCRATCH_FOLDER','WORKER_RESULT_UNVERIFIED')
@@ -88,10 +89,14 @@ function Read-PilotResult([string]$Name, [string[]]$Lines, [int]$ChildExit,
     $successLabels = @('NO_MATCHING_PROCESS_OBSERVED','CATEGORICAL_WINDOW_OBSERVATION_RECORDED',
         'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED')
     if (($successLabels -ccontains $outcome) -ne ($ChildExit -eq 0)) { return $result }
-    if ($outcome -cin @('CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED','OBSERVATION_RECORDED_CLEANUP_UNVERIFIED') -and
-        ($ChildExit -ne 15 -or -not $result.package_verified)) { return $result }
+    $partialLabels = @('CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED',
+        'CONTROLLER_INITIALIZED_PACKAGE_CLEANUP_UNVERIFIED','OBSERVATION_RECORDED_CLEANUP_UNVERIFIED')
+    if (($partialLabels -ccontains $outcome) -ne ($ChildExit -eq 15)) { return $result }
+    if ($ChildExit -eq 15 -and (-not $result.package_verified -or $cleanup -ceq 'NOT_CREATED')) { return $result }
+    if ($outcome -cin @('CONTROLLER_INITIALIZED_PACKAGE_CLEANUP_UNVERIFIED','OBSERVATION_RECORDED_CLEANUP_UNVERIFIED') -and
+        $cleanup -cne 'UNVERIFIED') { return $result }
     if ($ChildExit -eq 0) {
-        if (-not $result.package_verified -or $cleanup -ceq 'NOT_CREATED') { return $result }
+        if (-not $result.package_verified -or $cleanup -cne 'REMOVED') { return $result }
         if ($isOutlook) {
             if ($outcome -cnotin @('NO_MATCHING_PROCESS_OBSERVED','CATEGORICAL_WINDOW_OBSERVATION_RECORDED') -or
                 $workerExit -cne '0' -or $fields['CLASSIC_OUTLOOK_WINDOW'] -ceq 'Unverified' -or

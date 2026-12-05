@@ -16,8 +16,9 @@ The harness verifies the ZIP, permits exactly one EXE, checks PE architecture, i
 
 ## Acceptance
 
-- Exit 0: isolated controller creation/closure and worker profile cleanup verified. The package scratch cleanup is reported separately.
-- Exit 15: controller initialization and closure succeeded, but worker profile cleanup was not verified. This is partial evidence, not a full pass.
+- Exit 0: isolated controller creation/closure, worker profile cleanup, and outer package scratch removal verified.
+- Exit 15: controller initialization succeeded but at least one cleanup remains unverified. CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED identifies the worker's profile cleanup; CONTROLLER_INITIALIZED_PACKAGE_CLEANUP_UNVERIFIED identifies a successful worker with unverified outer scratch removal. Read PILOT_PACKAGE_CLEANUP separately. Neither is a full pass.
+- Older standalone pilot versions could return 0 despite unverified outer scratch cleanup. Such evidence is incomplete; use the corrected same-commit kit and do not reinterpret an older result as accepted.
 - Any other exit: failure, blocked context, or unavailable evidence. Do not treat it as a pass.
 - Retain source commit, ZIP digest, OS build and architecture, and the categorical harness result. Do not attach raw user profile paths, SID, credentials or event messages.
 
