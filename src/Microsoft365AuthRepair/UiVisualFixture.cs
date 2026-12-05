@@ -65,6 +65,15 @@ internal static class UiVisualFixture
                 if (!Capture(update, "updates-maximized") || !update.ChangeListStartsUnselected) return 4;
                 update.Close();
             }
+            // Synthetic UI only. Neither fixture can execute the active
+            // probe: no test click, no actual target SID, no confirmation.
+            foreach (bool allowed in new[] { true, false })
+            {
+                using var dpapi = new DpapiProbeForm("", allowed) { ShowInTaskbar = false };
+                dpapi.Show();
+                if (!Capture(dpapi, allowed ? "dpapi-ready" : "dpapi-blocked")) return 4;
+                dpapi.Close();
+            }
             File.WriteAllLines(Path.Combine(root, "geometry.txt"), report);
             return 0;
         }

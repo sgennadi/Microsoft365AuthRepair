@@ -12,6 +12,13 @@ Evidence checkpoint: 2026-12-05. This is a test plan and record, not a release c
 - Follow-up source `e34b9fe1e9513deec5bf683dc042c3370c01f204` changes the VM test harness only. [Build 47560437051](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051): all 39 normal Windows job steps succeeded; [newest verified candidate packages and SHA256SUMS](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051/artifacts/15949942875). [Controller job](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051/job/145801526828) reported UAC policy ENABLED, built-in administrator filter policy UNKNOWN, administrator=True, session=2, exactly one same-account Explorer session, worker exit 19 / BLOCKED_ELEVATED_TOKEN. Overall workflow failed; no actual controller initialization or Stable publication.
 - Outlook pilot protocol fixtures: [47561341095](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561341095) logged all 20 protocol cases and actual elevated-context refusal PASS; workflow step failed because the expected native child exit 19 propagated through the PowerShell runner. Corrected in `1fbdd92778b09b3b54d2cb35cd33c401ec6f9b0a`. [47561412459](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561412459) now reports the Outlook pilot step SUCCESS. Its full normal Windows job subsequently passed 40 steps, with [verified candidate packages](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561412459/artifacts/15949204784). The separate controller job failed; no Stable publication.
 
+### Latest completed normal Windows evidence (before DPAPI)
+
+- Source `f5790972de6b52db9c06669c2f5a3573d21bd93a`: [run 47573143342](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573143342), all 42 steps of the normal Windows job passed. [Native packages and pilot kit](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573143342/artifacts/15955212340), [UI fixtures](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573143342/artifacts/15955700400). Artifacts expire 2026-12-19 UTC.
+- Covers the post-app-tool scan, history-based repeat deferral, mixed symptom handling, WAM sample reporting, full Entra catalog grouping and profile diagnostics. Does not contain DPAPI Test or the later Entra/Hello/TPM changes.
+- The separate WebView2 controller integration job failed at the actual production worker step; no positive limited-user controller result. The workflow is not a full PASS.
+- Later commits must be verified against their own exact artifacts. Do not substitute this older package for a newer candidate.
+
 ### Combined interactive pilot
 
 Use the three scripts from the same reviewed repository commit, placed together in a local folder:
@@ -56,6 +63,13 @@ Use a clean/checkpointed Windows 11 VM, a local standard account, the exact nati
 | A10 | Inspect existing repair history; close and reopen | Local observations persist only if actually recorded; no fabricated successful sign-in. |
 | A11 | Use EN/RU/HE at 100% and 200% display scale | Check/Repair remain accessible, Advanced tools use consistent layout, no clipping or hidden confirmation. |
 | A12 | Run read-only check from an elevated session | Affected-user-only worker refuses the elevated context; no cross-user evidence or policy bypass. |
+| A13 | In a checkpointed standard-user Windows VM, open Advanced / Support / DPAPI test; first cancel confirmation, then explicitly accept if authorized | Cancel does not execute the probe. On acceptance, the 32-byte current-user round trip returns a bounded categorical result. Windows may provision/back up a master key. Record actual Passed, ProtectFailed, UnprotectFailed, DataMismatch or Unverified, never infer existing-data or cloud sign-in recovery. |
+| A14 | Open Advanced / Support as an elevated user and in All users scope | The DPAPI entry point is unavailable, no active test occurs. No token impersonation or policy relaxation. |
+| A15 | Open both synthetic and actual ordinary-user DPAPI UI in EN/RU/HE at 100% and actual 200% display scale | The warning, test status, Copy details and Close are accessible; blocked context cannot run. UI fixture alone is not positive native execution. |
+
+### Release-candidate acceptance
+
+Keep the version at preview.1 until the exact final candidate passes the normal Windows build, all regression fixtures, package hashes and UI renders. Record the candidate commit and exact artifact, native x64 and ARM64 execution, positive limited-user WebView2 controller and explicit DPAPI round trip, actual display scale and remaining authorized tenant cases. Missing applications, blocked or unverified results cannot be counted as passed. The existing public Stable and publication gate remain unchanged; this section is not a release authorization.
 
 ### Automated local Outlook worker check (A03–A05)
 

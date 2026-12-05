@@ -303,8 +303,11 @@ jobs:
               if ($p.ExitCode -ne 0) { throw "Visual fixture failed: $language ($($p.ExitCode))" }
               $dir = Join-Path $env:TEMP "M365AuthRepair-UiVisual-$language"
               $pngs = @(Get-ChildItem -LiteralPath $dir -Filter '*.png' -File)
-              if ($pngs.Count -ne 5 -or -not (Test-Path -LiteralPath (Join-Path $dir 'geometry.txt'))) {
-                throw 'Incomplete window render artifact.'
+              $expected = @('simple.png','advanced.png','advanced-maximized.png','updates.png','updates-maximized.png','dpapi-ready.png','dpapi-blocked.png')
+              if ($pngs.Count -ne $expected.Count -or
+                  @(Compare-Object -ReferenceObject $expected -DifferenceObject @($pngs.Name) -CaseSensitive).Count -ne 0 -or
+                  -not (Test-Path -LiteralPath (Join-Path $dir 'geometry.txt'))) {
+                throw 'Incomplete or unexpected window render artifact.'
               }
               Write-Host "Visual fixture: $language (actual window DPI; not a physical 200% test)"
               Get-Content -LiteralPath (Join-Path $dir 'geometry.txt') | Write-Host
@@ -689,6 +692,14 @@ jobs:
             'Exit 17: incomplete, blocked, unavailable or invalid evidence.'
             'Exit 19: elevated context refused; no child pilot run.'
             'Review JSON before sharing. No automatic report upload or repair.'
+            ''
+            'DPAPI is a separate optional active diagnostic, not part of the combined pilot.'
+            'Verify and extract the native EXE ZIP locally, run as the ordinary affected user.'
+            'Open Advanced / Support / DPAPI test. Read the warning and explicitly confirm.'
+            'Windows may provision or back up a DPAPI master key. Do not run without consent.'
+            'Copy the categorical result only. PASSED does not verify old protected data or sign-in.'
+            'A failure, timeout or blocked context is not a positive result.'
+            'Check the ready and blocked UI in EN/RU/HE, including actual 200% display scale.'
             'Do not weaken UAC, execution policy or production guards to run a pilot.'
           ) | Set-Content -LiteralPath (Join-Path $kit 'README.txt') -Encoding utf8
           if (@(Get-ChildItem -LiteralPath $kit -File).Count -ne 6) { throw 'Incomplete pilot kit.' }
