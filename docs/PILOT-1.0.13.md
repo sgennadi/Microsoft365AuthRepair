@@ -9,7 +9,8 @@ Evidence checkpoint: 2026-12-05. This is a test plan and record, not a release c
 - [Verified candidate packages and SHA256SUMS](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47555069307/artifacts/15948025740) (Actions artifact, expires 2026-12-19 UTC; not a Stable release).
 - [Synthetic UI renders](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47555069307/artifacts/15948045464).
 - Separate actual WebView2 controller job: BLOCKED_ELEVATED_TOKEN, worker exit 19; overall workflow failed. The package hash check and extraction succeeded; the controller was never created.
-- Follow-up source `e34b9fe1e9513deec5bf683dc042c3370c01f204` changes the VM test harness only: read-only UAC policy evidence, explicit timeout/unverified classifications, fail on unverified cleanup. [Build 47560437051](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051) was in progress when this record was written; verify its actual result before replacing the artifact reference.
+- Follow-up source `e34b9fe1e9513deec5bf683dc042c3370c01f204` changes the VM test harness only. [Build 47560437051](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051): all 39 normal Windows job steps succeeded; [newest verified candidate packages and SHA256SUMS](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051/artifacts/15949942875). [Controller job](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051/job/145801526828) reported UAC policy ENABLED, built-in administrator filter policy UNKNOWN, administrator=True, session=2, exactly one same-account Explorer session, worker exit 19 / BLOCKED_ELEVATED_TOKEN. Overall workflow failed; no actual controller initialization or Stable publication.
+- Outlook pilot protocol fixtures: [47561341095](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561341095) logged all 20 protocol cases and actual elevated-context refusal PASS; workflow step failed because the expected native child exit 19 propagated through the PowerShell runner. Corrected in `1fbdd92778b09b3b54d2cb35cd33c401ec6f9b0a`. [47561412459](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561412459) now reports the Outlook pilot step SUCCESS. Its full build was still running when recorded.
 
 ## Stage A — no tenant, ordinary desktop user
 
@@ -45,7 +46,7 @@ Use [the pilot script](../scripts/Test-OutlookInteractivePilot.ps1). First run w
 - Exit 16: worker timed out; exit 17: worker refused, partial/unverified observation or invalid output. Other nonzero exits: preflight failure or blocked context.
 - A `Responsive` state confirms only the bounded window response; `RepeatedTimeout` does not prove the Loading symptom or an authentication loop.
 
-Script added as an opt-in field tool; Windows execution and PowerShell parsing of this new file are not yet verified. The current CI was left undisturbed.
+PowerShell parsing, 20 production-classifier fixtures, and actual elevated-context refusal are verified by Windows CI. Positive limited-user Outlook observation, actual Loading reproduction, and cloud sign-in are still NOT RUN.
 
 Record missing application/runtime as NOT AVAILABLE; do not count absence as a successful reproduction. A deliberately hanging fixture window is not a genuine Outlook hang. No positive standard-user field results are claimed here.
 
