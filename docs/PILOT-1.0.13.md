@@ -10,7 +10,33 @@ Evidence checkpoint: 2026-12-05. This is a test plan and record, not a release c
 - [Synthetic UI renders](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47555069307/artifacts/15948045464).
 - Separate actual WebView2 controller job: BLOCKED_ELEVATED_TOKEN, worker exit 19; overall workflow failed. The package hash check and extraction succeeded; the controller was never created.
 - Follow-up source `e34b9fe1e9513deec5bf683dc042c3370c01f204` changes the VM test harness only. [Build 47560437051](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051): all 39 normal Windows job steps succeeded; [newest verified candidate packages and SHA256SUMS](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051/artifacts/15949942875). [Controller job](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051/job/145801526828) reported UAC policy ENABLED, built-in administrator filter policy UNKNOWN, administrator=True, session=2, exactly one same-account Explorer session, worker exit 19 / BLOCKED_ELEVATED_TOKEN. Overall workflow failed; no actual controller initialization or Stable publication.
-- Outlook pilot protocol fixtures: [47561341095](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561341095) logged all 20 protocol cases and actual elevated-context refusal PASS; workflow step failed because the expected native child exit 19 propagated through the PowerShell runner. Corrected in `1fbdd92778b09b3b54d2cb35cd33c401ec6f9b0a`. [47561412459](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561412459) now reports the Outlook pilot step SUCCESS. Its full build was still running when recorded.
+- Outlook pilot protocol fixtures: [47561341095](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561341095) logged all 20 protocol cases and actual elevated-context refusal PASS; workflow step failed because the expected native child exit 19 propagated through the PowerShell runner. Corrected in `1fbdd92778b09b3b54d2cb35cd33c401ec6f9b0a`. [47561412459](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561412459) now reports the Outlook pilot step SUCCESS. Its full normal Windows job subsequently passed 40 steps, with [verified candidate packages](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561412459/artifacts/15949204784). The separate controller job failed; no Stable publication.
+
+### Combined interactive pilot
+
+Use the three scripts from the same reviewed repository commit, placed together in a local folder:
+
+- [Test-M365InteractivePilot.ps1](../scripts/Test-M365InteractivePilot.ps1)
+- [Test-OutlookInteractivePilot.ps1](../scripts/Test-OutlookInteractivePilot.ps1)
+- [Test-WebView2InteractivePilot.ps1](../scripts/Test-WebView2InteractivePilot.ps1)
+
+Obtain the native ZIP and matching SHA256SUMS independently from the exact verified CI artifact. In the ordinary affected user's non-elevated PowerShell 7.2+ console, run the combined launcher. It verifies the package separately in each child, runs the original production workers sequentially, and writes categorical JSON to the console. To retain the report locally, redirect stdout to a new file; review it before sharing. No upload, app launch, sign-in, repair, elevation, or execution-policy change is performed.
+
+```powershell
+pwsh -NoProfile -File .\Test-M365InteractivePilot.ps1 -Package .\Microsoft365AuthRepair-win-x64.zip -ExpectedSha256 '<64-character ZIP digest>' > .\PilotResult.json
+$LASTEXITCODE
+```
+
+For ARM64, use the native ARM64 ZIP and its own digest. Run once with Outlook closed, then manually open the affected client and repeat. The output records each client independently; it cannot establish that a particular Outlook symptom was reproduced.
+
+| Combined exit | Interpretation |
+| --- | --- |
+| 0 | Both local pilot observations complete; at least one Outlook process observed. Not cloud sign-in or repair verification. |
+| 15 | WebView2 controller verified, neither Outlook client observed. Repeat with the intended client open. |
+| 17 | One or both pilots incomplete, unavailable, blocked, or invalid; inspect each categorical outcome. |
+| 19 | Elevated or inappropriate user context; no child pilot run. |
+
+The ZIP checksum confirms equality to the selected build, not publisher identity. Keep the ZIP and scripts from trusted sources. No positive standard-user field result has been recorded. Do not count missing Outlook or cleanup uncertainty as a full pass.
 
 ## Stage A — no tenant, ordinary desktop user
 
