@@ -13,7 +13,7 @@ $runnerSession=[Diagnostics.Process]::GetCurrentProcess().SessionId
 $admin=([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $root=Join-Path $env:ProgramData ('M365AuthRepair-CI-Lab-'+[guid]::NewGuid().ToString('N'))
 $task='M365AuthRepair-CI-Lab-'+[guid]::NewGuid().ToString('N')
-$user=$null; $testSid=$null; $session=0; $registered=$false; $form=$null; $client=$null
+$user=$null; $testSid=$null; $session=0; $registered=$false; $rdpProcess=$null; $rdpStdout=$null; $rdpStderr=$null; $name=$null
 $cleanup=$true; $outcome='NOT_VERIFIED'; $stage='PREFLIGHT'; $secret=$null; $password=$null
 $ps51=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 function Owners {
@@ -50,42 +50,48 @@ function Verify-Receipt {
                 $r.worker_exit -ne 0 -or $r.outcome -cne 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED') { throw 'Production worker or context not verified.' }
             return
         }
-        if ($form) { [Windows.Forms.Application]::DoEvents() }
         Start-Sleep -Milliseconds 500
     }
     throw 'No bounded worker receipt.'
 }
-# Use the locally installed Microsoft COM type library for vtable-only members.
-function InteropProperty([string]$Interface,[string]$Name) {
-    $type=$interop.GetType('LabRdpInterop.'+$Interface,$true)
-    foreach ($candidate in @($type)+@($type.GetInterfaces())) {
-        $property=$candidate.GetProperty($Name)
-        if ($null -ne $property) { return $property }
-    }
-    throw "Required COM property unavailable: $Interface.$Name"
-}
-function Read-Rdp([object]$Target,[string]$Interface,[string]$Name) {
-    $script:stage='RDP_GET_'+$Name
-    $p=InteropProperty $Interface $Name
-    return ,($p.GetValue($Target,$null))
-}
-function Set-Rdp([object]$Target,[string]$Interface,[string]$Name,[object]$Value) {
-    $script:stage='RDP_SET_'+$Name
-    $p=InteropProperty $Interface $Name
-    if (-not $p.CanWrite) { throw 'Required COM setter unavailable.' }
-    $converted=[Convert]::ChangeType($Value,$p.PropertyType,[Globalization.CultureInfo]::InvariantCulture)
-    $p.SetValue($Target,$converted,$null)
-    Write-Host "LAB_RDP_PROPERTY_SET=$Name"
-}
-function Invoke-Rdp([object]$Target,[string]$Name) {
-    $script:stage='RDP_CALL_'+$Name
-    $type=$interop.GetType('LabRdpInterop.IMsTscAx',$true)
-    [void]$type.GetMethod($Name).Invoke($Target,[object[]]@())
-}
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+using System.Collections.Generic;
 public static class LabShell {
+ [StructLayout(LayoutKind.Sequential)] struct WtsSession { public int Id; public IntPtr Station; public int State; }
+ [DllImport("wtsapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+ static extern bool WTSEnumerateSessions(IntPtr server,int reserved,int version,out IntPtr sessions,out int count);
+ [DllImport("wtsapi32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+ static extern bool WTSQuerySessionInformation(IntPtr server,int session,int field,out IntPtr buffer,out int bytes);
+ [DllImport("wtsapi32.dll")] static extern void WTSFreeMemory(IntPtr p);
+ [DllImport("wtsapi32.dll",SetLastError=true)] static extern bool WTSLogoffSession(IntPtr server,int session,bool wait);
+ static string Query(int id,int field) {
+  IntPtr buffer=IntPtr.Zero;int size;
+  try {
+   if(!WTSQuerySessionInformation(IntPtr.Zero,id,field,out buffer,out size)) throw new System.ComponentModel.Win32Exception();
+   return buffer==IntPtr.Zero?"":(Marshal.PtrToStringUni(buffer)??"");
+  } finally { if(buffer!=IntPtr.Zero)WTSFreeMemory(buffer); }
+ }
+ public static int[] OwnedSessions(string name,string domain,int runner) {
+  if(String.IsNullOrEmpty(name)||String.IsNullOrEmpty(domain))throw new ArgumentException();
+  IntPtr p=IntPtr.Zero; int n;
+  try {
+   if(!WTSEnumerateSessions(IntPtr.Zero,0,1,out p,out n))throw new System.ComponentModel.Win32Exception();
+   List<int> result=new List<int>();int size=Marshal.SizeOf(typeof(WtsSession));
+   for(int i=0;i<n;i++) {
+    WtsSession s=(WtsSession)Marshal.PtrToStructure(IntPtr.Add(p,i*size),typeof(WtsSession));
+    if(s.Id<=0||s.Id==runner||s.Id==65536||s.State==6||s.State==9)continue;
+    string user=Query(s.Id,5);
+    if(String.Equals(user,name,StringComparison.OrdinalIgnoreCase)&&String.Equals(Query(s.Id,7),domain,StringComparison.OrdinalIgnoreCase))result.Add(s.Id);
+   }
+   return result.ToArray();
+  } finally { if(p!=IntPtr.Zero)WTSFreeMemory(p); }
+ }
+ public static bool EndOwnedSession(int session,string name,string domain,int runner) {
+  if(session<=0||session==runner||Array.IndexOf(OwnedSessions(name,domain,runner),session)<0)return false;
+  return WTSLogoffSession(IntPtr.Zero,session,false);
+ }
  [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w,out int p);
  [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr OpenProcess(uint r,bool i,int p);
@@ -152,44 +158,7 @@ try {
         $interopPath=Join-Path $root 'LabRdpInterop.dll'
         & $importer[0].FullName (Join-Path $env:WINDIR 'System32\mstscax.dll') "/out:$interopPath" '/namespace:LabRdpInterop' '/machine:x64' '/nologo' '/silent'
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $interopPath -PathType Leaf)) { throw 'RDP type library import failed.' }
-        $interop=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($interopPath))
         Write-Host 'LAB_RDP_TYPELIB_IMPORTED=true'
-        $stage='RDP_CLIENT'
-        Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-        Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
-using System.Windows.Forms;
-public sealed class LabRdpHost : AxHost {
- public LabRdpHost():base("8B918B82-7985-4C24-89DF-C33AD2BBFBCD") {}
- public object Client() { return GetOcx(); }
-}
-'@
-        $form=New-Object Windows.Forms.Form
-        $form.Text='Disposable local RDP lab'; $form.Width=800; $form.Height=600
-        $ax=New-Object LabRdpHost
-        $ax.Dock=[Windows.Forms.DockStyle]::Fill
-        ([ComponentModel.ISupportInitialize]$ax).BeginInit()
-        $form.Controls.Add($ax)
-        ([ComponentModel.ISupportInitialize]$ax).EndInit()
-        $form.Show(); $ax.CreateControl()
-        [Windows.Forms.Application]::DoEvents()
-        $client=$ax.Client()
-        Set-Rdp $client 'IMsTscAx' 'Server' '127.0.0.1'
-        Set-Rdp $client 'IMsTscAx' 'Domain' $env:COMPUTERNAME
-        Set-Rdp $client 'IMsRdpClientNonScriptable4' 'AllowCredentialSaving' $false
-        Set-Rdp $client 'IMsRdpClientNonScriptable5' 'AllowPromptingForCredentials' $false
-        $adv=Read-Rdp $client 'IMsRdpClient8' 'AdvancedSettings9'
-        Set-Rdp $adv 'IMsRdpClientAdvancedSettings' 'RDPPort' $port
-        Set-Rdp $adv 'IMsRdpClientAdvancedSettings4' 'AuthenticationLevel' ([uint32]1)
-        Set-Rdp $adv 'IMsRdpClientAdvancedSettings6' 'EnableCredSspSupport' $true
-        Set-Rdp $adv 'IMsRdpClientAdvancedSettings6' 'ConnectToAdministerServer' $false
-        Set-Rdp $adv 'IMsRdpClientAdvancedSettings' 'RedirectDrives' $false
-        Set-Rdp $adv 'IMsRdpClientAdvancedSettings' 'RedirectPrinters' $false
-        Set-Rdp $adv 'IMsRdpClientAdvancedSettings' 'RedirectPorts' $false
-        Set-Rdp $adv 'IMsRdpClientAdvancedSettings' 'RedirectSmartCards' $false
-        Set-Rdp $adv 'IMsRdpClientAdvancedSettings5' 'RedirectClipboard' $false
-        $auth=Read-Rdp $adv 'IMsRdpClientAdvancedSettings4' 'AuthenticationLevel'
-        $nla=Read-Rdp $adv 'IMsRdpClientAdvancedSettings6' 'EnableCredSspSupport'
-        if ($auth -ne 1 -or $nla -ne $true) { throw 'Strict server authentication or CredSSP not verified.' }
         $stage='TEMP_ACCOUNT'
         $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
         try { $bytes=New-Object byte[] 32; $rng.GetBytes($bytes); $password='Aa1!'+[Convert]::ToBase64String($bytes); [Array]::Clear($bytes,0,$bytes.Length) } finally { $rng.Dispose() }
@@ -203,15 +172,26 @@ public sealed class LabRdpHost : AxHost {
         Add-LocalGroupMember -Group $remote -Member $user
         if (@(Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object {$_.SID.Value -eq $testSid}).Count) { throw 'Unexpected admin membership.' }
         LabAcl $root $testSid $false; LabAcl (Join-Path $root 'result') $testSid $true
-        $stage='RDP_LOGON'
-        Set-Rdp $client 'IMsTscAx' 'UserName' $name
-        Set-Rdp $client 'IMsTscNonScriptable' 'ClearTextPassword' $password
-        $password=$null
-        Invoke-Rdp $client 'Connect'
+        $stage='RDP_CHILD_START'
+        $helper=Join-Path $PSScriptRoot 'WebView2DesktopLabRdp.ps1'
+        $psi=[Diagnostics.ProcessStartInfo]::new($ps51)
+        $psi.Arguments='-NoProfile -NonInteractive -STA -File "'+$helper+'" -InteropPath "'+$interopPath+'"'
+        $psi.UseShellExecute=$false
+        $psi.RedirectStandardInput=$true
+        $psi.RedirectStandardOutput=$true
+        $psi.RedirectStandardError=$true
+        $rdpProcess=[Diagnostics.Process]::Start($psi)
+        if ($null -eq $rdpProcess) { throw 'RDP helper could not start.' }
+        $rdpStdout=$rdpProcess.StandardOutput.ReadToEndAsync()
+        $rdpStderr=$rdpProcess.StandardError.ReadToEndAsync()
+        $request=@{name=$name;password=$password;port=$port} | ConvertTo-Json -Compress
+        try { $rdpProcess.StandardInput.WriteLine($request); $rdpProcess.StandardInput.Close() }
+        finally { $request=$null; $password=$null }
         $stage='RDP_LOGON_WAIT'
+        Write-Host 'LAB_RDP_CHILD_STARTED=true'
         $clock=[Diagnostics.Stopwatch]::StartNew()
         while ($clock.Elapsed.TotalSeconds -lt 90) {
-            [Windows.Forms.Application]::DoEvents()
+            if ($rdpProcess.HasExited) { $outcome='RDP_HELPER_EXITED_BEFORE_LOGON'; throw 'RDP helper ended without a verified desktop.' }
             $all=@(Owners)
             $matches=@($all | Where-Object {$_.Sid -eq $testSid -and $_.Session -ne $runnerSession})
             $sessions=@($matches.Session | Sort-Object -Unique)
@@ -243,6 +223,26 @@ public sealed class LabRdpHost : AxHost {
 } finally {
     $password=$null
     if ($secret) {$secret.Dispose()}
+    # Stop the owned client before disabling/logging off the temporary account.
+    # No waiting on a hung COM call, and no termination of shared RDP processes.
+    if ($rdpProcess) {
+        try {
+            if (-not $rdpProcess.HasExited) {
+                $rdpProcess.Kill()
+                if (-not $rdpProcess.WaitForExit(5000)) { $cleanup=$false }
+            }
+            if ($rdpStdout -and $rdpStdout.Wait(3000)) {
+                # Forward only known categorical records. Never print raw COM
+                # exception text, request fields or redirected stderr.
+                foreach ($line in ($rdpStdout.Result -split '\r?\n')) {
+                    if ($line -cmatch '^LAB_RDP_(PROPERTY_SET=[A-Za-z0-9]+|CONNECT_BEGIN=true|CONNECT_RETURNED=true|CONNECTION_STATE=[0-9]+)$' -or
+                        $line -cmatch '^LAB_FAILURE_STAGE=[A-Za-z0-9_]+; EXCEPTIONS=[A-Za-z0-9_:,]+$') { Write-Host $line }
+                }
+            }
+            if ($rdpStderr -and $rdpStderr.Wait(3000)) { Write-Host "LAB_RDP_STDERR_PRESENT=$([bool]$rdpStderr.Result.Length)" }
+        } catch { $cleanup=$false }
+        finally { $rdpProcess.Dispose() }
+    }
     if ($registered) {
         try {
             if ((Get-ScheduledTask -TaskName $task).State -in @('Running','Queued')) { Stop-ScheduledTask -TaskName $task }
@@ -252,22 +252,21 @@ public sealed class LabRdpHost : AxHost {
     if ($testSid) {
         try {
             Disable-LocalUser -SID $user.SID
-            $sessions=@(Owners | Where-Object {$_.Sid -eq $testSid -and $_.Session -ne $runnerSession} | Select-Object -ExpandProperty Session -Unique)
-            foreach ($s in $sessions) { & "$env:WINDIR\System32\logoff.exe" $s | Out-Null; if ($LASTEXITCODE -ne 0) {$cleanup=$false} }
+            # Include a partially initialized logon even if Explorer never
+            # appeared. Identify only the exact new account in WTS.
+            $sessions=@([LabShell]::OwnedSessions($name,$env:COMPUTERNAME,$runnerSession))
+            foreach ($s in $sessions) { if (-not [LabShell]::EndOwnedSession($s,$name,$env:COMPUTERNAME,$runnerSession)) {$cleanup=$false} }
         } catch { $cleanup=$false }
     }
-    if ($client) {
-        try {
-            if ((Read-Rdp $client 'IMsTscAx' 'Connected') -ne 0) { Invoke-Rdp $client 'Disconnect' }
-        } catch { $cleanup=$false }
-    }
-    if ($form) { try {$form.Close();$form.Dispose()} catch {$cleanup=$false} }
     if ($testSid) {
         try {
             $clock=[Diagnostics.Stopwatch]::StartNew()
             do { $profiles=@(Get-CimInstance Win32_UserProfile -Filter "SID = '$testSid'"); if (-not @($profiles | Where-Object Loaded).Count) {break}; Start-Sleep -Seconds 2 } while ($clock.Elapsed.TotalSeconds -lt 20)
             foreach ($p in $profiles) {if ($p.Loaded) {$cleanup=$false} else {Remove-CimInstance -InputObject $p}}
+            if (@([LabShell]::OwnedSessions($name,$env:COMPUTERNAME,$runnerSession)).Count -ne 0) {$cleanup=$false}
             Remove-LocalUser -SID $user.SID
+            if (Get-LocalUser -SID $user.SID -ErrorAction SilentlyContinue) {$cleanup=$false}
+            if (@(Get-CimInstance Win32_UserProfile -Filter "SID = '$testSid'").Count -ne 0) {$cleanup=$false}
         } catch { $cleanup=$false }
     }
     if (Test-Path -LiteralPath $root) { try {Remove-Item -LiteralPath $root -Recurse -Force} catch {$cleanup=$false} }

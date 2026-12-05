@@ -41,7 +41,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($file in @('tests/WebView2DesktopLab.ps1','tests/WebView2DesktopLabWorker.ps1')) {
+          foreach ($file in @('tests/WebView2DesktopLab.ps1','tests/WebView2DesktopLabWorker.ps1','tests/WebView2DesktopLabRdp.ps1')) {
             $tokens = $null; $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $file).Path,[ref]$tokens,[ref]$errors)
             if ($errors.Count -ne 0) { throw "Invalid test harness syntax: $file" }
