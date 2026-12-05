@@ -15,6 +15,8 @@ on:
       - 'scripts/Test-WebView2InteractivePilot.ps1'
       - 'scripts/Test-OutlookInteractivePilot.ps1'
       - 'scripts/Test-OutlookPilotFixtures.ps1'
+      - 'scripts/Test-M365InteractivePilot.ps1'
+      - 'scripts/Test-M365PilotFixtures.ps1'
       - 'MODULES.lock'
       - 'docs/releases/**'
       - '.github/workflows/build.yml'
@@ -25,6 +27,8 @@ on:
       - 'scripts/Test-WebView2InteractivePilot.ps1'
       - 'scripts/Test-OutlookInteractivePilot.ps1'
       - 'scripts/Test-OutlookPilotFixtures.ps1'
+      - 'scripts/Test-M365InteractivePilot.ps1'
+      - 'scripts/Test-M365PilotFixtures.ps1'
       - 'MODULES.lock'
       - 'docs/releases/**'
       - '.github/workflows/build.yml'
@@ -56,6 +60,9 @@ jobs:
       - name: Verify Outlook pilot syntax, protocol and context refusal
         shell: pwsh
         run: ./scripts/Test-OutlookPilotFixtures.ps1
+      - name: Verify combined interactive pilot protocol, summary and context refusal
+        shell: pwsh
+        run: ./scripts/Test-M365PilotFixtures.ps1
       - name: Checkout canonical UniversalUpdater
         if: ${{ env.MODULES_READ_TOKEN != '' }}
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (Node 24)
