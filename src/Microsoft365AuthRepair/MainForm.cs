@@ -964,7 +964,7 @@ internal sealed partial class MainForm : Form
         var plan = RecoveryPlan.Build(decision, signInScenario, own, lastDiagnosticComplete,
             appSignInReportedWorking, lastReportedApplication, lastReportedTrial, awaitingAppSignInCheck,
             post, diagnosticStartedUtc, own ? RecentRepairAdvice.ForDecision(lastRecentHistory,
-                decision.Action, DateTimeOffset.UtcNow) : null);
+                decision.Action, DateTimeOffset.UtcNow, AppSignInAttribution.Target(signInScenario)) : null);
         using var viewer = new RecoveryPlanForm(plan);
         viewer.ShowDialog(this);
     }
@@ -1153,7 +1153,8 @@ internal sealed partial class MainForm : Form
             lastSmartDecision.NextAction;
         if (scope.SelectedIndex == 0 && !elevated && desktopUser.SameAsProcess &&
             !appSignInReportedWorking &&
-            RecentRepairAdvice.ForDecision(lastRecentHistory, lastSmartDecision.Action, DateTimeOffset.UtcNow) is { } historyHint)
+            RecentRepairAdvice.ForDecision(lastRecentHistory, lastSmartDecision.Action, DateTimeOffset.UtcNow,
+                AppSignInAttribution.Target(signInScenario)) is { } historyHint)
             smartExplanation.Text += Environment.NewLine + Environment.NewLine + historyHint.Format();
         preflightSummary.Text = FormatPreflight(lastPreflight);
         if (lastPreflight?.Services is { } services)

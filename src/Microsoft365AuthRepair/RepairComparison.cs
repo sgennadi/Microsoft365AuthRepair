@@ -119,15 +119,29 @@ internal sealed record RepairComparison(GuidedRepairKind Kind, string RunId,
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public SignInApplication ReportedApplication { get; init; }
 
-    internal RepairComparison? TryReportApplication(SignInApplication app, SignInTrial trial)
+    // Optional fields: legacy sign-in observations remain undated.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? ReportedUtc { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? FirstFailureReportedUtc { get; init; }
+
+    internal RepairComparison? TryReportApplication(SignInApplication app, SignInTrial trial, DateTimeOffset? reportedAt = null)
     {
-        if (FinishedUtc is null || Result == RepairComparisonResult.Running ||
+        var now = reportedAt ?? DateTimeOffset.UtcNow;
+        if (FinishedUtc is not { } finished || Result == RepairComparisonResult.Running ||
+            now.Offset != TimeSpan.Zero || now < finished ||
+            (ReportedUtc is { } previous && (now < previous || now == previous && trial != AppSignIn)) ||
             trial is not (SignInTrial.Works or SignInTrial.Fails) ||
             !AppSignInAttribution.IsSpecific(app) ||
             (TargetApplication != SignInApplication.Unspecified && TargetApplication != app) ||
             (ReportedApplication != SignInApplication.Unspecified && ReportedApplication != app))
             return null;
-        return this with { AppSignIn = trial, ReportedApplication = app };
+        return this with
+        {
+            AppSignIn = trial, ReportedApplication = app, ReportedUtc = now,
+            FirstFailureReportedUtc = FirstFailureReportedUtc ??
+                (trial == SignInTrial.Fails ? now : (DateTimeOffset?)null)
+        };
     }
 
     internal static RepairComparison Start(GuidedRepairKind kind, string runId,
@@ -179,6 +193,14 @@ internal sealed record RepairComparison(GuidedRepairKind Kind, string RunId,
         sb.AppendLine("Affected application at repair start: " + TargetApplication);
         sb.AppendLine("App sign-in (user reported): " + (AppSignIn == SignInTrial.Unknown ? "NOT CHECKED" : AppSignIn.ToString()) +
             " | Application: " + (ReportedApplication == SignInApplication.Unspecified ? "UNSPECIFIED" : ReportedApplication.ToString()));
+        if (AppSignIn is SignInTrial.Works or SignInTrial.Fails)
+        {
+            sb.AppendLine("Reported UTC: " + (ReportedUtc?.ToUniversalTime().ToString("u") ?? "NOT RECORDED (legacy)"));
+            if (FirstFailureReportedUtc is { } failure)
+                sb.AppendLine("First failure reported UTC: " + failure.ToUniversalTime().ToString("u"));
+            if (RecoveryObservation.Describe(AppSignIn, FinishedUtc, FirstFailureReportedUtc, ReportedUtc) is { } timing)
+                sb.AppendLine(timing);
+        }
         sb.AppendLine();
         sb.AppendLine("Field                         Before -> After | Comparison");
         foreach (var field in RepairComparisonSnapshot.Fields)

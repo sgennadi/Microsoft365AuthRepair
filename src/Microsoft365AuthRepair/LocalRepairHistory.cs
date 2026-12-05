@@ -70,7 +70,8 @@ internal static class LocalRepairHistory
                  (entry.TargetApplication != SignInApplication.Unspecified &&
                   entry.TargetApplication != entry.ReportedApplication))) ||
             entry.AppSignIn is not (SignInTrial.Unknown or SignInTrial.Works or SignInTrial.Fails) ||
-            entry.StartedUtc == default || !ValidSnapshot(entry.Before) || !ValidSnapshot(entry.After))
+            entry.StartedUtc == default || !ValidSnapshot(entry.Before) || !ValidSnapshot(entry.After) ||
+            !RecoveryObservation.ValidWam(entry))
             return false;
         if (entry.Before is { } before && !before.CanUseBefore(entry.StartedUtc)) return false;
         if (entry.Result == RepairComparisonResult.Running)
@@ -185,8 +186,8 @@ internal static class LocalRepairHistory
     internal static bool WriteRegistryFixture(RegistryKey key)
     {
         var sample = RepairComparison.Sample();
-        var failed = sample.TryReportApplication(SignInApplication.Teams, SignInTrial.Fails);
-        var works = failed?.TryReportApplication(SignInApplication.Teams, SignInTrial.Works);
+        var failed = sample.TryReportApplication(SignInApplication.Teams, SignInTrial.Fails, sample.FinishedUtc!.Value.AddMinutes(5));
+        var works = failed?.TryReportApplication(SignInApplication.Teams, SignInTrial.Works, sample.FinishedUtc!.Value.AddHours(2));
         if (failed is null || works is null || !SaveKey(key, sample, Encode(sample)) ||
             !SaveKey(key, failed, Encode(failed)) || !SaveKey(key, works, Encode(works))) return false;
         key.SetValue("bad-name", "{invalid", RegistryValueKind.String);
@@ -201,6 +202,8 @@ internal static class LocalRepairHistory
             read.Entries[0] is { Result: RepairComparisonResult.Completed,
                 AppSignIn: SignInTrial.Works, ReportedApplication: SignInApplication.Teams } row &&
             row.RunId == RepairComparison.Sample().RunId &&
+            row.FirstFailureReportedUtc == row.FinishedUtc!.Value.AddMinutes(5) &&
+            row.ReportedUtc == row.FinishedUtc!.Value.AddHours(2) &&
             row.Before?.Value("BrokerPlugin") == "MISSING" &&
             row.After?.Value("BrokerPlugin") == "PRESENT" &&
             key.GetValueKind("abcdefabcdefabcdefabcdefabcdefab") == RegistryValueKind.DWord &&

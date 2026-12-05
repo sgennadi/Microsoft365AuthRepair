@@ -174,6 +174,7 @@ internal static class Program
                     ("WAM services viewer", WamServiceForm.SelfTest),
                     ("Microsoft network classification and fixed destinations", MicrosoftNetworkProbe.SelfTest),
                     ("Network Diagnostics 2.0 interpretation, privacy and Smart Repair guard", NetworkAssessment.SelfTest),
+                    ("Delayed recovery observation chronology and legacy history", RecoveryObservation.SelfTest),
                     ("Network and time viewer", MicrosoftNetworkForm.SelfTest),
                     ("Office subscription activation parser and native-only default", OfficeActivationProbe.SelfTest),
                     ("Explicit optional subscription tool UI", OfficeSubscriptionCheckForm.SelfTest),

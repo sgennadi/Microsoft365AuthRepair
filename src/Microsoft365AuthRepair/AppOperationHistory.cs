@@ -137,7 +137,8 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
     internal AppOperationEntry? ReportSignIn(SignInTrial trial, DateTimeOffset now)
     {
         if (!CanReportSignIn || trial is not (SignInTrial.Works or SignInTrial.Fails) ||
-            now < FinishedUtc!.Value || (ReportedUtc is { } previous && now < previous))
+            now < FinishedUtc!.Value ||
+            (ReportedUtc is { } previous && (now < previous || now == previous && trial != AppSignIn)))
             return null;
         return this with
         {
@@ -216,8 +217,10 @@ internal sealed record AppOperationEntry(string RunId, AppOperationKind Kind, Da
             Environment.NewLine + "Reported UTC: " + ReportedUtc!.Value.ToUniversalTime().ToString("u") +
             (FirstFailureReportedUtc is { } failure
                 ? Environment.NewLine + "First failure reported UTC: " + failure.ToUniversalTime().ToString("u") +
-                  (AppSignIn == SignInTrial.Works ? " | Later sign-in reported working; exact recovery time unknown." : "")
-                : "")) + Environment.NewLine +
+                  (AppSignIn == SignInTrial.Works && failure < ReportedUtc ? " | Later sign-in reported working; exact recovery time unknown." : "")
+                : "") +
+            (RecoveryObservation.Describe(AppSignIn, FinishedUtc, FirstFailureReportedUtc, ReportedUtc) is { } timing
+                ? Environment.NewLine + timing : "")) + Environment.NewLine +
         (IsRuntime
             ? "RuntimeAttemptReturned records a categorical result only. Installer exit, registration, controller initialization or pending acknowledgement do not prove actual app sign-in, recovery or causation."
             : "SettingsRequested means only that Windows Settings was requested, not that Repair or Reset was performed. Local evidence is not proof of recovery or causation.");

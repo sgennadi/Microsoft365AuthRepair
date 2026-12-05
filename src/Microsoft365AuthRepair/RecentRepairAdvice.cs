@@ -53,7 +53,7 @@ internal static class RecentRepairAdvice
         var row = history.Entries.Where(x => LocalRepairHistory.Valid(x) && x.Kind == kind &&
             Recent(x.StartedUtc, x.FinishedUtc, now))
             .OrderByDescending(x => x.StartedUtc).ThenByDescending(x => x.RunId, StringComparer.Ordinal).FirstOrDefault();
-        if (row is null) return null;
+        if (row is null || row.ReportedUtc > now) return null;
         RecentRepairState? state = row.Result switch
         {
             RepairComparisonResult.Running => RecentRepairState.CompletionUnverified,
@@ -101,7 +101,8 @@ internal static class RecentRepairAdvice
             RecentRepairState.SignInUnverified);
     }
 
-    internal static RecentRepairHint? ForDecision(RecentRepairSnapshot? history, SmartRepairAction action, DateTimeOffset now)
+    internal static RecentRepairHint? ForDecision(RecentRepairSnapshot? history, SmartRepairAction action, DateTimeOffset now,
+        SignInApplication target = SignInApplication.Unspecified)
     {
         if (history is null) return null;
         return action switch
@@ -109,7 +110,8 @@ internal static class RecentRepairAdvice
             SmartRepairAction.ReRegisterWam => ForWam(history.Wam, GuidedRepairKind.Reregister, now),
             SmartRepairAction.ConsiderDeepWamRepair => ForWam(history.Wam, GuidedRepairKind.Deep, now),
             SmartRepairAction.ReviewTeams => ForApp(history.Apps, SignInApplication.Teams, false, now),
-            SmartRepairAction.ReviewOutlook => ForApp(history.Apps, SignInApplication.NewOutlook, false, now),
+            SmartRepairAction.ReviewOutlook when target is SignInApplication.ClassicOutlook or SignInApplication.NewOutlook =>
+                ForApp(history.Apps, target, false, now),
             SmartRepairAction.ReviewWebView2 => ForApp(history.Apps, SignInApplication.Unspecified, true, now),
             SmartRepairAction.ReviewOneDrive => ForOneDrive(history.OneDrive, now),
             _ => null
@@ -123,7 +125,7 @@ internal static class RecentRepairAdvice
         var failed = start.Finish(true, now.AddHours(-1));
         var done = start.Finish(false, now.AddHours(-1));
         var recovered = RepairComparison.Start(GuidedRepairKind.Reregister, Guid.NewGuid().ToString("N"), null, now.AddMinutes(-30))
-            .Finish(false, now.AddMinutes(-20)).TryReportApplication(SignInApplication.Teams, SignInTrial.Works)!;
+            .Finish(false, now.AddMinutes(-20)).TryReportApplication(SignInApplication.Teams, SignInTrial.Works, now.AddMinutes(-10))!;
         LocalRepairHistoryResult Wam(params RepairComparison[] rows) => new(rows, "OK", 0);
         var stale = RepairComparison.Start(GuidedRepairKind.Reregister, Guid.NewGuid().ToString("N"), null, now.AddDays(-8));
         var future = RepairComparison.Start(GuidedRepairKind.Reregister, Guid.NewGuid().ToString("N"), null, now.AddMinutes(1));
@@ -139,7 +141,11 @@ internal static class RecentRepairAdvice
         var one = OneDriveRecoveryEntry.Start(OneDriveAction.Reset, now.AddHours(-2), new WamTokenSample("EMPTY", false, now, []))
             with { BeforeTokenState = "NO_MATCH_OBSERVED" };
         one = one.Complete("RESET_CLIENT_RUNNING", now.AddHours(-1));
-        var snapshot = new RecentRepairSnapshot(Wam(failed), Apps(teamFail, runtime), new("PRESENT", one));
+        var classic = AppOperationEntry.Start(AppOperationKind.OutlookClassic, evidence, now.AddHours(-2))
+            .Finish(AppOperationOutcome.LocalCommandVerified, now.AddHours(-1))
+            .ReportSignIn(SignInTrial.Fails, now.AddMinutes(-30))!;
+        var futureReport = done.TryReportApplication(SignInApplication.NewOutlook, SignInTrial.Works, now.AddMinutes(1))!;
+        var snapshot = new RecentRepairSnapshot(Wam(failed), Apps(teamFail, runtime, classic), new("PRESENT", one));
         return ForWam(Wam(start), GuidedRepairKind.Reregister, now)?.State == RecentRepairState.CompletionUnverified &&
             ForWam(Wam(failed), GuidedRepairKind.Reregister, now)?.State == RecentRepairState.CommandFailed &&
             ForWam(Wam(done), GuidedRepairKind.Reregister, now)?.State == RecentRepairState.SignInUnverified &&
@@ -155,6 +161,10 @@ internal static class RecentRepairAdvice
             ForOneDrive(new("PRESENT", one.WithReport(OneDriveReportedResult.DelayedRecovery, now)), now) is null &&
             ForDecision(snapshot, SmartRepairAction.ReviewTeams, now)?.State == RecentRepairState.SignInStillFails &&
             ForDecision(snapshot, SmartRepairAction.ReRegisterWam, now)?.State == RecentRepairState.CommandFailed &&
+            ForDecision(snapshot, SmartRepairAction.ReviewOutlook, now, SignInApplication.ClassicOutlook)?.State == RecentRepairState.SignInStillFails &&
+            ForDecision(snapshot, SmartRepairAction.ReviewOutlook, now, SignInApplication.NewOutlook) is null &&
+            ForDecision(snapshot, SmartRepairAction.ReviewOutlook, now, SignInApplication.Multiple) is null &&
+            ForWam(Wam(futureReport), GuidedRepairKind.Reregister, now) is null &&
             ForDecision(snapshot, SmartRepairAction.ReviewPolicy, now) is null &&
             ForDecision(null, SmartRepairAction.ReRegisterWam, now) is null;
     }
