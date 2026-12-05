@@ -84,8 +84,14 @@ function Read-PilotResult([string]$Name, [string[]]$Lines, [int]$ChildExit,
             $fields['ZIP_SHA256'] -ine $Expected -or $fields['OS_ARCHITECTURE'] -cne $Architecture) { return $result }
         $result.package_verified = $true
     }
+    # Never retain a successful outcome label alongside an incompatible exit.
+    $successLabels = @('NO_MATCHING_PROCESS_OBSERVED','CATEGORICAL_WINDOW_OBSERVATION_RECORDED',
+        'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED')
+    if (($successLabels -ccontains $outcome) -ne ($ChildExit -eq 0)) { return $result }
+    if ($outcome -cin @('CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED','OBSERVATION_RECORDED_CLEANUP_UNVERIFIED') -and
+        ($ChildExit -ne 15 -or -not $result.package_verified)) { return $result }
     if ($ChildExit -eq 0) {
-        if (-not $result.package_verified) { return $result }
+        if (-not $result.package_verified -or $cleanup -ceq 'NOT_CREATED') { return $result }
         if ($isOutlook) {
             if ($outcome -cnotin @('NO_MATCHING_PROCESS_OBSERVED','CATEGORICAL_WINDOW_OBSERVATION_RECORDED') -or
                 $workerExit -cne '0' -or $fields['CLASSIC_OUTLOOK_WINDOW'] -ceq 'Unverified' -or
@@ -120,6 +126,16 @@ function Invoke-LocalPilot([string]$Name, [string]$File, [string]$Path, [string]
     }
 }
 
+function Get-PilotSummary($Outlook, $WebView2) {
+    if (-not $Outlook.complete -or -not $WebView2.complete) {
+        return [pscustomobject]@{ Outcome = 'INCOMPLETE_OR_BLOCKED'; Code = 17 }
+    }
+    if ($Outlook.outcome -ceq 'NO_MATCHING_PROCESS_OBSERVED') {
+        return [pscustomobject]@{ Outcome = 'WEBVIEW2_VERIFIED_OUTLOOK_NOT_OBSERVED'; Code = 15 }
+    }
+    return [pscustomobject]@{ Outcome = 'LOCAL_OBSERVATIONS_COMPLETE'; Code = 0 }
+}
+
 $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
 $report = [ordered]@{
     schema = 'm365-auth-repair-local-pilot/v1'
@@ -150,17 +166,9 @@ try {
             $path = (Resolve-Path -LiteralPath $Package).ProviderPath
             $report.outlook = Invoke-LocalPilot 'Outlook' (Join-Path $PSScriptRoot 'Test-OutlookInteractivePilot.ps1') $path $ExpectedSha256 $arch
             $report.webview2 = Invoke-LocalPilot 'WebView2' (Join-Path $PSScriptRoot 'Test-WebView2InteractivePilot.ps1') $path $ExpectedSha256 $arch
-            if ($report.outlook.complete -and $report.webview2.complete) {
-                if ($report.outlook.outcome -ceq 'NO_MATCHING_PROCESS_OBSERVED') {
-                    $report.overall = 'WEBVIEW2_VERIFIED_OUTLOOK_NOT_OBSERVED'
-                    $exitCode = 15
-                } else {
-                    $report.overall = 'LOCAL_OBSERVATIONS_COMPLETE'
-                    $exitCode = 0
-                }
-            } else {
-                $report.overall = 'INCOMPLETE_OR_BLOCKED'
-            }
+            $summary = Get-PilotSummary $report.outlook $report.webview2
+            $report.overall = $summary.Outcome
+            $exitCode = $summary.Code
         }
     }
 } catch {
