@@ -126,6 +126,7 @@ internal sealed class TeamsToolsForm : Form
     private TeamsLocalSnapshot? snapshot;
     private AppOperationEntry? pendingHistoryObservation;
     private bool working;
+    internal bool LocalChangeAttempted { get; private set; }
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
     private readonly Label description = UiTheme.Caption(string.Empty);
     private readonly Label status = UiTheme.Caption(string.Empty);
@@ -270,8 +271,12 @@ internal sealed class TeamsToolsForm : Form
             });
             if (openSettings)
             {
+                LocalChangeAttempted = true;
                 pendingHistoryObservation = await Task.Run(() =>
                     TeamsToolsService.OpenSettings(target.Sid, scenario, snapshot, scenarioCheckedUtc));
+                // External Settings can change package state. Require a new
+                // local check before enabling another settings request.
+                snapshot = null;
                 status.Text = T("Settings requested. No repair or sign-in has been verified.",
                     "Запрошены настройки. Ремонт и вход не подтверждены.",
                     "נשלחה בקשה לפתיחת הגדרות. לא אומתו תיקון או כניסה.");
@@ -317,7 +322,7 @@ internal sealed class TeamsToolsForm : Form
             true, SignInScenarioEvidence.Empty);
         form.CreateControl();
         return AppToolsLayout.Verify(form, form.check, form.copy, form.close, form.output) &&
-            !form.check.Enabled && !form.settings.Enabled && !form.reportSignIn.Enabled && !form.copy.Enabled && form.close.Enabled &&
+            !form.LocalChangeAttempted && !form.check.Enabled && !form.settings.Enabled && !form.reportSignIn.Enabled && !form.copy.Enabled && form.close.Enabled &&
             form.output.ReadOnly && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 5);
     }
 }

@@ -761,6 +761,8 @@ internal sealed class OneDriveRepairForm : Form
     private readonly Button refresh = UiTheme.CreateActionButton(T("Refresh sign-in", "Обновить данные входа", "רענן נתוני כניסה"));
     private readonly Button close = AppToolsLayout.CloseButton();
     private bool busy;
+    internal bool LocalChangeAttempted { get; private set; }
+    internal bool SharedAccountReviewAttempted { get; private set; }
     private OneDriveSnapshot? snapshot;
 
     private readonly SignInScenarioEvidence scenario;
@@ -822,6 +824,11 @@ internal sealed class OneDriveRepairForm : Form
             {
                 beforeAccountReview = await WamTokenSample.CaptureAsync();
                 accountReviewStarted = DateTimeOffset.UtcNow;
+                // Opening Windows Accounts can affect more than OneDrive.
+                // It is a request for user review, not a repair receipt.
+                LocalChangeAttempted = true;
+                SharedAccountReviewAttempted = true;
+                snapshot = null;
                 status.Text = WamAccountEvidence.OpenWindowsAccounts()
                     ? T("Review the intended account; try interactive sign-in, then Check.", "Проверьте нужный аккаунт, войдите интерактивно, затем Check.", "בדוק את החשבון, היכנס ובדוק שוב.")
                     : T("Could not open Windows Accounts.", "Не удалось открыть учётные записи Windows.", "לא ניתן לפתוח חשבונות Windows.");
@@ -856,6 +863,7 @@ internal sealed class OneDriveRepairForm : Form
                     "אשר שהאיפוס הסתיים ואינו פועל עוד. להמשיך לבדיקה?");
             if (MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            LocalChangeAttempted = true;
             SetBusy(true);
             try
             {
@@ -946,6 +954,7 @@ internal sealed class OneDriveRepairForm : Form
             "להפעיל את מתקין Microsoft המאומת מעל ההתקנה של המשתמש הנוכחי? לא מתבקשת הסרה או מחיקת מטמון. שמור קבצים שלא סונכרנו. המתקין עשוי לעדכן קבצים, להפעיל מחדש את OneDrive או לדרוש כניסה. התיקון אינו מובטח. אשר סיום התקנה.");
         if (MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo,
             MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        LocalChangeAttempted = true;
         SetBusy(true);
         lastOutcome = "";
         try
@@ -1186,7 +1195,8 @@ internal sealed class OneDriveRepairForm : Form
     internal static bool SelfTest()
     {
         using var form = new OneDriveRepairForm();
-        if (!AppToolsLayout.Verify(form, form.check, form.copy, form.close, form.output) ||
+        if (form.LocalChangeAttempted || form.SharedAccountReviewAttempted ||
+            !AppToolsLayout.Verify(form, form.check, form.copy, form.close, form.output) ||
             !UiIcons.Verify(form) || !UiTheme.VerifyButtons(form, 8) ||
             form.reset is not ModernButton { Role: ModernButton.Kind.Destructive } ||
             !form.check.Enabled || form.restart.Enabled || form.reset.Enabled || form.refresh.Enabled)
@@ -1297,6 +1307,7 @@ internal sealed class OneDriveRepairForm : Form
                   "אירועי WAM לא נבדקו במלואם. הפעולה עלולה לא לתקן שגיאות חשבון.");
         if (MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
             MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        LocalChangeAttempted = true;
         SetBusy(true);
         lastOutcome = "";
         var progress = new Progress<OneDriveStage>(stage =>

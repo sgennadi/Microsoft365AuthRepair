@@ -597,12 +597,12 @@ internal sealed partial class MainForm : Form
                 }
                 if (lastSmartDecision.Action == SmartRepairAction.ReviewOneDrive)
                 {
-                    OpenGuidedOneDrive();
+                    await OpenOneDriveToolsAsync(requireGuided: true);
                     return;
                 }
                 if (lastSmartDecision.Action == SmartRepairAction.ReviewTeams)
                 {
-                    OpenGuidedTeams();
+                    await OpenTeamsToolsAsync(requireGuided: true);
                     return;
                 }
                 if (lastSmartDecision.Action == SmartRepairAction.ReviewWebView2)
@@ -675,13 +675,8 @@ internal sealed partial class MainForm : Form
                     await RunDiagnoseAsync();
             };
             outlookTools.Click += async (_, _) => await OpenOutlookToolsAsync();
-            oneDriveTools.Click += (_, _) =>
-            {
-                if (busy || scope.SelectedIndex != 0 || elevated) return;
-                using var viewer = new OneDriveRepairForm();
-                viewer.ShowDialog(this);
-            };
-            teamsTools.Click += (_, _) => OpenTeamsTools();
+            oneDriveTools.Click += async (_, _) => await OpenOneDriveToolsAsync();
+            teamsTools.Click += async (_, _) => await OpenTeamsToolsAsync();
             diagnostics.Click += (_, _) =>
             {
                 if (busy) return;
@@ -918,45 +913,80 @@ internal sealed partial class MainForm : Form
         if (busy || scope.SelectedIndex != 0) return;
         using var viewer = new OutlookToolsForm(desktopUser, elevated);
         viewer.ShowDialog(this);
+        await RefreshAfterAppToolsAsync(SignInApplication.ClassicOutlook, viewer.LocalChangeAttempted);
+    }
+
+    private static bool ShouldRecheckAfterAppTools(bool attempted, bool elevated, bool ownContext, bool currentScope) =>
+        attempted && !elevated && ownContext && currentScope;
+
+    private static bool IsOutlookApp(SignInApplication app) =>
+        app is SignInApplication.ClassicOutlook or SignInApplication.NewOutlook;
+
+    private static bool InvalidatesReportedSuccess(SignInApplication changed, bool sharedAccountReview,
+        SignInApplication reported, SignInTrial trial) =>
+        trial == SignInTrial.Works && AppSignInAttribution.IsSpecific(reported) &&
+        (sharedAccountReview || changed == reported || (IsOutlookApp(changed) && IsOutlookApp(reported)));
+
+    private static SignInScenarioEvidence InvalidateAppToolSuccess(SignInScenarioEvidence evidence,
+        SignInApplication changed, bool sharedAccountReview)
+    {
+        static SignInTrial WithoutSuccess(SignInTrial trial) =>
+            trial == SignInTrial.Works ? SignInTrial.Unknown : trial;
+        // Preserve symptoms, failures, error codes and pending repair commands.
+        // Browser evidence is only invalidated for a shared-account review;
+        // an app-local repair does not change an earlier web observation.
+        if (sharedAccountReview)
+            return evidence with
+            {
+                Browser = WithoutSuccess(evidence.Browser),
+                ClassicOutlook = WithoutSuccess(evidence.ClassicOutlook),
+                NewOutlook = WithoutSuccess(evidence.NewOutlook),
+                TeamsWeb = WithoutSuccess(evidence.TeamsWeb),
+                OneDriveWeb = WithoutSuccess(evidence.OneDriveWeb)
+            };
+        return IsOutlookApp(changed) ? evidence with
+        {
+            ClassicOutlook = WithoutSuccess(evidence.ClassicOutlook),
+            NewOutlook = WithoutSuccess(evidence.NewOutlook)
+        } : evidence;
+    }
+
+    private async Task RefreshAfterAppToolsAsync(SignInApplication changed, bool attempted,
+        bool sharedAccountReview = false)
+    {
         if (IsDisposed || Disposing) return;
-        // Both entry points must invalidate the same local advisory evidence.
-        lastOutlookProcesses = null;
+        // Both Advanced and guided entry points use the same invalidation.
         lastRecentHistory = null;
-        if (ShouldRecheckAfterOutlookTools(viewer.LocalChangeAttempted, elevated,
+        if (IsOutlookApp(changed) || sharedAccountReview) lastOutlookProcesses = null;
+        if (ShouldRecheckAfterAppTools(attempted, elevated,
                 desktopUser.Verified && desktopUser.SameAsProcess, scope.SelectedIndex == 0))
         {
-            // An earlier successful Outlook sign-in is historical after a
-            // potentially changing operation. Preserve its saved history and
-            // unresolved failure/pending-repair evidence for other apps.
-            if (lastReportedTrial == SignInTrial.Works &&
-                lastReportedApplication is SignInApplication.ClassicOutlook or SignInApplication.NewOutlook)
+            signInScenario = InvalidateAppToolSuccess(signInScenario, changed, sharedAccountReview);
+            if (InvalidatesReportedSuccess(changed, sharedAccountReview, lastReportedApplication, lastReportedTrial))
             {
                 appSignInReportedWorking = false;
                 lastReportedApplication = SignInApplication.Unspecified;
                 lastReportedTrial = SignInTrial.Unknown;
             }
-            // Read-only post-check, even after a failed or uncertain attempt.
-            // Opening Settings is not proof of repair or a completed Reset.
+            // Read-only check even after an unsuccessful or uncertain change.
+            // No external Settings or local command proves a cloud sign-in.
             await RunDiagnoseAsync();
             return;
         }
         if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
     }
 
-    private static bool ShouldRecheckAfterOutlookTools(bool attempted, bool elevated, bool ownContext, bool currentScope) =>
-        attempted && !elevated && ownContext && currentScope;
-
-    private void OpenGuidedOneDrive()
+    private async Task OpenOneDriveToolsAsync(bool requireGuided = false)
     {
-        if (busy || elevated || scope.SelectedIndex != 0 || !lastDiagnosticComplete ||
-            appSignInReportedWorking || lastSmartDecision?.Action != SmartRepairAction.ReviewOneDrive ||
-            !signInScenario.HasOneDriveScenario) return;
-        // The dialog always starts its own fresh read-only check; no repair
-        // is launched by selecting the scenario or opening the window.
-        using var viewer = new OneDriveRepairForm(signInScenario);
+        if (busy || elevated || scope.SelectedIndex != 0) return;
+        if (requireGuided && (!lastDiagnosticComplete || appSignInReportedWorking ||
+            lastSmartDecision?.Action != SmartRepairAction.ReviewOneDrive || !signInScenario.HasOneDriveScenario))
+            return;
+        // Preserve existing guided versus direct access and all service gates.
+        using var viewer = new OneDriveRepairForm(requireGuided ? signInScenario : null);
         viewer.ShowDialog(this);
-        lastRecentHistory = null;
-        if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+        await RefreshAfterAppToolsAsync(SignInApplication.OneDrive, viewer.LocalChangeAttempted,
+            viewer.SharedAccountReviewAttempted);
     }
 
     private static bool CanUseTeamsScenario(SmartRepairDecision? decision, SignInScenarioEvidence scenario,
@@ -965,9 +995,7 @@ internal sealed partial class MainForm : Form
         scenario.HasTeamsScenario && !scenario.HasOneDriveScenario &&
         TeamsToolsService.ScenarioFresh(started, now);
 
-    private void OpenGuidedTeams() => OpenTeamsTools(requireGuided: true);
-
-    private void OpenTeamsTools(bool requireGuided = false)
+    private async Task OpenTeamsToolsAsync(bool requireGuided = false)
     {
         if (busy || elevated || scope.SelectedIndex != 0 || !desktopUser.SameAsProcess) return;
         bool eligible = CanUseTeamsScenario(lastSmartDecision, signInScenario,
@@ -979,8 +1007,7 @@ internal sealed partial class MainForm : Form
             eligible ? signInScenario : SignInScenarioEvidence.Empty,
             eligible ? diagnosticStartedUtc : null);
         viewer.ShowDialog(this);
-        lastRecentHistory = null;
-        if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+        await RefreshAfterAppToolsAsync(SignInApplication.Teams, viewer.LocalChangeAttempted);
     }
 
     private void OpenRecoveryPlan()
@@ -1676,11 +1703,36 @@ internal sealed partial class MainForm : Form
         !ShouldRecheckAfterRepair(true, false, false) &&
         !ShouldRecheckAfterRepair(false, true, false) &&
         !ShouldRecheckAfterRepair(false, false, true) &&
-        ShouldRecheckAfterOutlookTools(true, false, true, true) &&
-        !ShouldRecheckAfterOutlookTools(false, false, true, true) &&
-        !ShouldRecheckAfterOutlookTools(true, true, true, true) &&
-        !ShouldRecheckAfterOutlookTools(true, false, false, true) &&
-        !ShouldRecheckAfterOutlookTools(true, false, true, false);
+        ShouldRecheckAfterAppTools(true, false, true, true) &&
+        !ShouldRecheckAfterAppTools(false, false, true, true) &&
+        !ShouldRecheckAfterAppTools(true, true, true, true) &&
+        !ShouldRecheckAfterAppTools(true, false, false, true) &&
+        !ShouldRecheckAfterAppTools(true, false, true, false) &&
+        AppToolEvidenceSelfTest();
+
+    private static bool AppToolEvidenceSelfTest()
+    {
+        var scenario = SignInScenarioEvidence.Empty with
+        {
+            Browser = SignInTrial.Works, ClassicOutlook = SignInTrial.Fails,
+            NewOutlook = SignInTrial.Works, TeamsWeb = SignInTrial.Works,
+            OneDriveWeb = SignInTrial.Fails, Outlook = OutlookSymptom.ClassicLoading,
+            ErrorCode = "CAA20003", Reset = RepairAttempt.AwaitingSignIn
+        };
+        var local = InvalidateAppToolSuccess(scenario, SignInApplication.NewOutlook, false);
+        var shared = InvalidateAppToolSuccess(scenario, SignInApplication.OneDrive, true);
+        return local == (scenario with { NewOutlook = SignInTrial.Unknown }) &&
+            shared == (scenario with { NewOutlook = SignInTrial.Unknown, Browser = SignInTrial.Unknown,
+                TeamsWeb = SignInTrial.Unknown }) &&
+            InvalidateAppToolSuccess(scenario, SignInApplication.Teams, false) == scenario &&
+            InvalidateAppToolSuccess(scenario, SignInApplication.OneDrive, false) == scenario &&
+            InvalidatesReportedSuccess(SignInApplication.Teams, false, SignInApplication.Teams, SignInTrial.Works) &&
+            InvalidatesReportedSuccess(SignInApplication.ClassicOutlook, false, SignInApplication.NewOutlook, SignInTrial.Works) &&
+            InvalidatesReportedSuccess(SignInApplication.OneDrive, true, SignInApplication.Word, SignInTrial.Works) &&
+            !InvalidatesReportedSuccess(SignInApplication.OneDrive, false, SignInApplication.Teams, SignInTrial.Works) &&
+            !InvalidatesReportedSuccess(SignInApplication.Teams, false, SignInApplication.Teams, SignInTrial.Fails) &&
+            !InvalidatesReportedSuccess(SignInApplication.OneDrive, true, SignInApplication.Unspecified, SignInTrial.Works);
+    }
 
     private bool GuidedContextReady()
     {
