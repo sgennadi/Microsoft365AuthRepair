@@ -28,11 +28,22 @@ $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$uac = 'UNKNOWN'
+$adminFilter = 'UNKNOWN'
 try {
+    # Read-only, categorical environment evidence. Never alter UAC or log identities.
+    try {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction Stop
+        if ($policy.EnableLUA -eq 0 -and $null -ne $policy.EnableLUA) { $uac = 'DISABLED' }
+        elseif ($policy.EnableLUA -eq 1) { $uac = 'ENABLED' }
+        if ($policy.FilterAdministratorToken -eq 0 -and $null -ne $policy.FilterAdministratorToken) { $adminFilter = 'DISABLED' }
+        elseif ($policy.FilterAdministratorToken -eq 1) { $adminFilter = 'ENABLED' }
+    } catch { }
+    Write-Host "RUNNER_UAC_POLICY=$uac; BUILTIN_ADMIN_FILTER_POLICY=$adminFilter"
     Write-Host "RUNNER_CONTEXT: administrator=$elevated; session=$session"
     if (-not $elevated -and $session -ne 0) {
         $mode = 'EXISTING_LIMITED_SESSION'
-        $worker = Start-Process -FilePath $exe -ArgumentList '--webview2-init-probe' -PassThru
+        $worker = Start-Process -FilePath $exe -ArgumentList '--webview2-init-probe' -WorkingDirectory ([IO.Path]::GetDirectoryName($exe)) -PassThru
         if (-not $worker.WaitForExit(45000)) {
             $outcome = 'WORKER_TIMEOUT'
             if (-not $worker.HasExited) { $worker.Kill() }
@@ -84,12 +95,14 @@ try {
     Write-Host "PRODUCTION_WORKER_EXIT=$code"
     switch ($code) {
         0  { $outcome = 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' }
-        15 { $outcome = 'CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED' }
+        15 { $outcome = 'CONTROLLER_INITIALIZED_CLEANUP_UNVERIFIED'; throw 'Controller initialized, but isolated profile cleanup is unverified. Partial evidence, not a full pass.' }
         11 { $outcome = 'BLOCKED_CONTEXT_OR_LOADER_OVERRIDE'; throw 'Production user/override guard refused the test.' }
         10 { $outcome = 'RUNTIME_NOT_FOUND'; throw 'Production worker did not find stable Runtime.' }
         12 { $outcome = 'LOADER_UNAVAILABLE'; throw 'Production SDK loader unavailable.' }
         13 { $outcome = 'ENVIRONMENT_CREATION_FAILED'; throw 'Production environment creation failed.' }
         14 { $outcome = 'CONTROLLER_FAILED'; throw 'Production controller creation or closure failed.' }
+        16 { $outcome = 'WORKER_TIMEOUT'; throw 'Production worker reported a timeout; initialization and cleanup unverified.' }
+        17 { $outcome = 'UNVERIFIED'; throw 'Production worker could not verify the result.' }
         18 { $outcome = 'PROFILE_MISMATCH'; throw 'Production isolated profile path mismatch.' }
         19 { $outcome = 'BLOCKED_ELEVATED_TOKEN'; throw 'Production worker has an elevated token; no controller created.' }
         20 { $outcome = 'BLOCKED_NONINTERACTIVE_SESSION'; throw 'SYSTEM or session 0; no controller created.' }
@@ -100,7 +113,6 @@ try {
         25 { $outcome = 'BLOCKED_SCRATCH_FOLDER'; throw 'Safe temporary profile unavailable.' }
         default { $outcome = 'WORKER_RESULT_UNVERIFIED'; throw "Production worker returned $code." }
     }
-    if ($code -eq 15) { Write-Warning 'Controller creation and closure succeeded, but browser shutdown/profile cleanup not verified.' }
 } finally {
     if ($worker) { $worker.Dispose() }
     if ($registered -and $finished) {
@@ -115,6 +127,7 @@ try {
         ''
         "- Source artifact commit: $env:M365AUTHREPAIR_VM_SOURCE_SHA"
         "- Initial runner administrator: $elevated; session: $session"
+        "- UAC registry policy: $uac; built-in administrator filter policy: $adminFilter (not proof of token state)"
         "- Execution mode: $mode"
         "- Production worker exit: $code"
         "- Outcome: $outcome"
