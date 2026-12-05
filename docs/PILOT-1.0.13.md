@@ -1,6 +1,10 @@
 # v1.0.13-preview.1 — Intelligent Diagnostics field acceptance
 
-Evidence checkpoint: 2026-12-06. This is a test plan and record, not a release certification. Public Stable v1.0.10 is unchanged. The v1.0.12 acceptance cases in [PILOT-1.0.12.md](PILOT-1.0.12.md) remain applicable.
+Evidence checkpoint: 2026-12-06. This is a test plan and record, not a release certification. The v1.0.12 acceptance cases in [PILOT-1.0.12.md](PILOT-1.0.12.md) remain applicable.
+
+## Stable promotion decision — 2026-12-06
+
+The maintainer explicitly requested public v1.0.13 Stable. This changes the previous build-only release authorization, not the field-test results. The final-version build must pass the normal Windows CI and package checks. The exact previously observed hosted administrator-token refusal (exit 19, same-account completed limited task, cleanup complete) may be accepted as a known limitation, not a successful controller test; any other controller failure blocks publication. Production guards remain unchanged. The new release becomes public only after its draft assets are downloaded and independently checked by the release job. Until that succeeds, v1.0.10 remains the previous published Stable. Follow the exact release's CI evidence, not the preview ZIP, for final-version validation.
 
 ## Frozen field-test candidate (Smart Repair 7.8)
 

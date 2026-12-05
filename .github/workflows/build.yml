@@ -1,14 +1,8 @@
 name: Microsoft 365 Auth Repair - Windows x64 and ARM64
 on:
-  workflow_dispatch:
-    inputs:
-      publish_stable:
-        description: 'Publish tested stable version from main after review'
-        type: boolean
-        required: true
-        default: false
+  workflow_dispatch: # Build-only; publication is tied to the approved main transition.
   push:
-    branches: [feature/v1.0.13-intelligent-diagnostics]
+    branches: [main, feature/v1.0.13-intelligent-diagnostics]
     paths:
       - 'src/**'
       - 'tests/**'
@@ -154,7 +148,7 @@ jobs:
           [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
           $g = $project.Project.PropertyGroup
           $v = [string]$g.Version
-          if ($v -cne '1.0.13-preview.1' -or [string]$g.FileVersion -cne '1.0.13.0' -or [string]$g.InformationalVersion -cne $v) { throw 'Preview build metadata mismatch.' }
+          if ($v -cne '1.0.13' -or [string]$g.FileVersion -cne '1.0.13.0' -or [string]$g.InformationalVersion -cne $v) { throw 'Stable build metadata mismatch.' }
           if (-not (Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw).Contains('internal const string Version = "' + $v + '";')) { throw 'Runtime version mismatch.' }
           if (-not (Test-Path "docs/releases/v$v.md")) { throw 'Missing release notes.' }
       - name: Build self-contained x64 and ARM64 executables
@@ -198,7 +192,7 @@ jobs:
               } finally { $r.Dispose(); $s.Dispose() }
               $metadata = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
               if ($metadata.FileVersion -cne '1.0.13.0') { throw 'Incorrect file version.' }
-              if (($metadata.ProductVersion -split '\+', 2)[0] -cne '1.0.13-preview.1') { throw 'Incorrect Preview product version.' }
+              if (($metadata.ProductVersion -split '\+', 2)[0] -cne '1.0.13') { throw 'Incorrect Stable product version.' }
               if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath "publish/$rid/Microsoft365AuthRepair.exe" -Algorithm SHA256).Hash) { throw 'Archive differs from built executable.' }
               Write-Host "Package verified: $rid"
             } finally {
@@ -646,7 +640,7 @@ jobs:
             } else { Write-Host 'Protected workspace creation and ACL validation: PASS.' }
           }
           finally { Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue }
-      - name: Include interactive pilot kit alongside verified preview packages
+      - name: Include interactive pilot kit alongside verified packages
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -666,7 +660,7 @@ jobs:
           if ($env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$') { throw 'Missing source commit.' }
           Set-Content -LiteralPath (Join-Path $kit 'SOURCE-COMMIT.txt') -Value $env:GITHUB_SHA -Encoding ascii
           @(
-            'Microsoft 365 Auth Repair - Interactive Pilot (preview only)'
+            'Microsoft 365 Auth Repair - Interactive Pilot (manual field acceptance)'
             ''
             'Extract the outer Actions artifact. Keep the native EXE ZIPs intact.'
             'Use a trusted artifact and independently verify the expected SHA-256.'
@@ -703,11 +697,11 @@ jobs:
             'Do not weaken UAC, execution policy or production guards to run a pilot.'
           ) | Set-Content -LiteralPath (Join-Path $kit 'README.txt') -Encoding utf8
           if (@(Get-ChildItem -LiteralPath $kit -File).Count -ne 6) { throw 'Incomplete pilot kit.' }
-          Write-Host 'Preview pilot kit packaged; inner EXE ZIPs and SHA256SUMS unchanged.'
+          Write-Host 'Pilot kit packaged; inner EXE ZIPs and SHA256SUMS unchanged.'
       - name: Upload verified build artifacts
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0 (Node 24)
         with:
-          name: Microsoft365AuthRepair-v1.0.13-preview.1-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.13-x64-arm64
           path: artifacts/*
           if-no-files-found: error
           retention-days: 14
@@ -717,7 +711,9 @@ jobs:
     name: WebView2 controller integration (limited Windows VM)
     needs: windows-publish
     # Hosted controller guard is retained; actual limited-user acceptance is separate.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/v1.0.13-intelligent-diagnostics'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/v1.0.13-intelligent-diagnostics')
+    outputs:
+      release_evidence: ${{ steps.controller.outputs.release_evidence }}
     runs-on: windows-2025
     timeout-minutes: 10
     steps:
@@ -728,7 +724,7 @@ jobs:
       - name: Download current run's verified packages
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
-          name: Microsoft365AuthRepair-v1.0.13-preview.1-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.13-x64-arm64
           path: controller-package
       - name: Verify current x64 package and extract actual EXE
         shell: pwsh
@@ -750,15 +746,25 @@ jobs:
           "M365AUTHREPAIR_VM_EXE=$exe" >> $env:GITHUB_ENV
           "M365AUTHREPAIR_VM_SOURCE_SHA=$env:GITHUB_SHA" >> $env:GITHUB_ENV
       - name: Actual production controller worker (unchanged safety requirements)
+        id: controller
         shell: pwsh
         run: ./tests/WebView2VmController.ps1
 
   publish-stable:
-    name: Publish immutable Stable v1.0.12 release
-    needs: windows-publish
-    # Build-only request: retain the public release gate until reviewed.
-    # Do not automatically distribute an unvalidated field build to existing installations.
-    if: ${{ false }}
+    name: Publish immutable Stable v1.0.13 release
+    needs: [windows-publish, webview2-controller]
+    # One-time maintainer-authorized Stable promotion. A specific hosted-token
+    # refusal is accepted as a known FIELD-TEST LIMIT, never as a controller pass.
+    # Other failures, unknown outcomes, cancellation and future pushes cannot publish.
+    if: >-
+      ${{ always() && !cancelled() && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.before == '48d781d7dad38ff747b144fee09a03d2299989e1' &&
+      needs.windows-publish.result == 'success' &&
+      ((needs.webview2-controller.result == 'success' &&
+      needs.webview2-controller.outputs.release_evidence == 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED') ||
+      (needs.webview2-controller.result == 'failure' &&
+      needs.webview2-controller.outputs.release_evidence == 'BLOCKED_ELEVATED_TOKEN')) }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -767,10 +773,17 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 (Node 24)
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the approved source transition
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "e44bbcecf90226f076618fa498f241d8826e0309"
       - name: Fetch verified x64 and ARM64 packages
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0 (Node 24)
         with:
-          name: Microsoft365AuthRepair-v1.0.12-x64-arm64
+          name: Microsoft365AuthRepair-v1.0.13-x64-arm64
           path: release-assets
       - name: Validate stable version, archive contents and both SHA-256 packages
         shell: pwsh
@@ -778,8 +791,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           [xml]$project = Get-Content src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj
           $version = [string]$project.Project.PropertyGroup.Version
-          if ($version -cne '1.0.12') {
-            throw "Stable v1.0.12 required, got: $version"
+          if ($version -cne '1.0.13') {
+            throw "Stable v1.0.13 required, got: $version"
           }
           $repairVersion = Get-Content src/Microsoft365AuthRepair/Repair.cs -Raw
           if (-not $repairVersion.Contains('internal const string Version = "' + $version + '";')) {
@@ -805,25 +818,43 @@ jobs:
             finally { $archive.Dispose() }
           }
           Write-Host "Stable package verification passed: $version"
-      - name: Publish immutable Stable v1.0.12 GitHub release
+      - name: Publish immutable Stable v1.0.13 GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          CONTROLLER_EVIDENCE: ${{ needs.webview2-controller.outputs.release_evidence }}
         run: |
           set -euo pipefail
-          version="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' src/Microsoft365AuthRepair/Microsoft365AuthRepair.csproj | head -1)"
-          test "$version" = "1.0.12"
-          tag="v$version"
+          tag=v1.0.13
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "$tag already exists; refusing to overwrite an immutable stable release."
-            exit 0
+            echo "Release $tag already exists; refusing to overwrite it."
+            exit 1
           fi
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            echo 'Existing tag; refusing to publish against an unverified ref.'
+            exit 1
+          fi
+          case "$CONTROLLER_EVIDENCE" in
+            CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED|BLOCKED_ELEVATED_TOKEN) ;;
+            *) exit 1 ;;
+          esac
+          cp docs/releases/v1.0.13.md "$RUNNER_TEMP/stable-notes.md"
+          printf '\n## Exact Stable build evidence\n\n- Source: `%s`\n- [CI run](https://github.com/%s/actions/runs/%s)\n- Normal Windows build and package verification: PASS\n- Hosted WebView2 controller result: `%s`\n' "$GITHUB_SHA" "$GH_REPO" "$GITHUB_RUN_ID" "$CONTROLLER_EVIDENCE" >> "$RUNNER_TEMP/stable-notes.md"
           gh release create "$tag" \
             release-assets/Microsoft365AuthRepair-win-x64.zip \
             release-assets/Microsoft365AuthRepair-win-arm64.zip \
             release-assets/SHA256SUMS.txt \
             --target "$GITHUB_SHA" \
-            --title "Microsoft 365 Auth Repair $version (Stable)" \
-            --notes-file docs/releases/v1.0.12.md \
-            --latest
+            --title 'Microsoft 365 Auth Repair 1.0.13 (Stable)' \
+            --notes-file "$RUNNER_TEMP/stable-notes.md" \
+            --draft
+          gh release view "$tag" --json isDraft,isPrerelease,targetCommitish,assets > "$RUNNER_TEMP/draft-metadata.json"
+          jq -e --arg sha "$GITHUB_SHA" '.isDraft and (.isPrerelease | not) and (.targetCommitish == $sha) and ([.assets[].name] | sort == ["Microsoft365AuthRepair-win-arm64.zip","Microsoft365AuthRepair-win-x64.zip","SHA256SUMS.txt"])' "$RUNNER_TEMP/draft-metadata.json"
+          verify=$(mktemp -d "$RUNNER_TEMP/m365-release-verify.XXXXXX")
+          gh release download "$tag" --dir "$verify" --pattern '*'
+          cmp release-assets/SHA256SUMS.txt "$verify/SHA256SUMS.txt"
+          (cd "$verify" && sha256sum -c SHA256SUMS.txt)
+          gh release edit "$tag" --draft=false --latest
+          gh release view "$tag" --json url,isDraft,isPrerelease,tagName,assets

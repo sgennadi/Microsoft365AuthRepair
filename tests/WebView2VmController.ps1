@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
     $env:GITHUB_REPOSITORY -cne 'sgennadi/Microsoft365AuthRepair' -or
-    $env:GITHUB_REF -cne 'refs/heads/feature/v1.0.13-intelligent-diagnostics') {
+    $env:GITHUB_REF -cnotin @('refs/heads/main','refs/heads/feature/v1.0.13-intelligent-diagnostics')) {
     throw 'Requires the dedicated GitHub-hosted x64 development VM.'
 }
 if ($env:M365AUTHREPAIR_VM_SOURCE_SHA -notmatch '^[a-f0-9]{40}$') { throw 'Source commit not specified.' }
@@ -134,4 +134,13 @@ try {
         ''
         'Success establishes isolated SDK controller creation and closure only. Exit 15 leaves temporary cleanup unverified. A guard refusal is BLOCKED, not PASS. No UAC/policy changes, new accounts, app sign-in or clean Runtime installation.'
     ) | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+    # Emit release evidence only after the completed-task cleanup above.
+    # An elevated-token refusal remains a failed controller job.
+    if ($env:GITHUB_OUTPUT) {
+        if ($code -eq 0 -and $outcome -ceq 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED') {
+            'release_evidence=CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        } elseif ($code -eq 19 -and $outcome -ceq 'BLOCKED_ELEVATED_TOKEN' -and $elevated -and $session -ne 0 -and $mode -ceq 'EXISTING_INTERACTIVE_TASK_LIMITED' -and $registered -and $finished) {
+            'release_evidence=BLOCKED_ELEVATED_TOKEN' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        }
+    }
 }

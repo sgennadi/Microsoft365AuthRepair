@@ -1,3 +1,7 @@
+## 1.0.13 — Stable release source (2026-12-06)
+
+Smart Repair 7.8 final-version promotion from the frozen, verified preview. No repair behavior or production guard changes. Publication requires a new Windows CI build, exact version/architecture/hash checks, and draft asset verification. The maintainer authorizes release with the documented hosted-token WebView2 limitation; other controller failures block publication. Actual limited-user WebView2/DPAPI and tenant field acceptance remain outstanding. See [release notes](docs/releases/v1.0.13.md) and [pilot checklist](docs/PILOT-1.0.13.md).
+
 ## 1.0.13-preview.1 — Intelligent Diagnostics (development)
 
 Explicit Outlook Loading and sign-in-loop scenarios, read-only app-specific guidance, preserved policy/history gates and scoped outcome attribution. See [preview notes](docs/releases/v1.0.13-preview.1.md). CI and field verification required; no public release.
