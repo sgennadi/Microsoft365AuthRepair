@@ -277,6 +277,8 @@ internal static class LiveSignInProbe
         sb.AppendLine("Application selected for reproduction: " + AppSignInAttribution.Label(app));
         sb.AppendLine("Window UTC: " + Stamp(start) + " — " + Stamp(end));
         sb.AppendLine("Current Windows user only. Events are not attributed to the selected application or a particular desktop session.");
+        sb.AppendLine();
+        sb.AppendLine(SignInRepetitionAnalyzer.Format(start, end, channels));
         foreach (var channel in channels)
         {
             sb.AppendLine();

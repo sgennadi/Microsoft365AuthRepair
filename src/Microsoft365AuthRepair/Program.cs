@@ -145,6 +145,7 @@ internal static class Program
                     ("Explicit application sign-in attribution and unresolved case guards", AppSignInAttribution.SelfTest),
                     ("Native Windows event log fixed query, scope filtering and protocol", WindowsEventLogProbe.SelfTest),
                     ("Live sign-in fixed user/time query, bounded protocol and GUID privacy", LiveSignInProbe.SelfTest),
+                    ("Live sign-in repeated-code advisory, ambiguity, coverage and privacy", SignInRepetitionAnalyzer.SelfTest),
                     ("Live sign-in monitor idle and wrong-user UI guards", LiveSignInMonitorForm.SelfTest),
                     ("WAM event 1098 account mismatch, scoping and sample comparison", WamTokenSample.SelfTest),
                     ("Windows event log viewer and controls", WindowsEventLogForm.SelfTest),
