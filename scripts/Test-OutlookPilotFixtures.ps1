@@ -87,3 +87,6 @@ if ($IsWindows) {
     Write-Output 'SKIP: Windows context check unavailable'
 }
 Write-Output 'Outlook pilot syntax and protocol fixtures completed.'
+# The expected native child refusal has a nonzero exit code. GitHub's pwsh
+# wrapper propagates LASTEXITCODE unless we explicitly finish after assertions.
+exit 0
