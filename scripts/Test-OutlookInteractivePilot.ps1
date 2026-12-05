@@ -41,6 +41,35 @@ function Test-LocalDirectory([string]$Path) {
     return $true
 }
 
+
+# Pure protocol classification, exercised independently by CI without launching
+# an application or changing the affected user's identity.
+function Get-OutlookPilotObservation([string]$Output, [string]$ErrorOutput) {
+    $result = [ordered]@{
+        Outcome = 'INVALID_WORKER_PROTOCOL'
+        Code = 17
+        Classic = 'Unverified'
+        Modern = 'Unverified'
+    }
+    if ($ErrorOutput.Length -ne 0 -or $Output.Length -gt 128) { return [pscustomobject]$result }
+    $state = 'Unverified|NotObserved|NoMainWindow|Responsive|RepeatedTimeout|MixedOrChanging'
+    $pattern = '\AOUTLOOK_PROCESS_V1\|(' + $state + ')\|(' + $state + ')(?:\r?\n)?\z'
+    $match = [regex]::Match($Output, $pattern, [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+    if (-not $match.Success) { return [pscustomobject]$result }
+    $result.Classic = $match.Groups[1].Value
+    $result.Modern = $match.Groups[2].Value
+    if ($result.Classic -ceq 'Unverified' -or $result.Modern -ceq 'Unverified') {
+        $result.Outcome = 'PARTIAL_OR_UNVERIFIED_OBSERVATION'
+    } elseif ($result.Classic -ceq 'NotObserved' -and $result.Modern -ceq 'NotObserved') {
+        $result.Outcome = 'NO_MATCHING_PROCESS_OBSERVED'
+        $result.Code = 0
+    } else {
+        $result.Outcome = 'CATEGORICAL_WINDOW_OBSERVATION_RECORDED'
+        $result.Code = 0
+    }
+    return [pscustomobject]$result
+}
+
 try {
     if (-not $IsWindows -or -not [Environment]::UserInteractive) { throw 'Requires interactive Windows.' }
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -138,26 +167,11 @@ try {
             $outcome = 'WORKER_OUTPUT_UNVERIFIED'
             $code = 17
         } else {
-            $line = $stdout.Result
-            $state = 'Unverified|NotObserved|NoMainWindow|Responsive|RepeatedTimeout|MixedOrChanging'
-            $pattern = '\AOUTLOOK_PROCESS_V1\|(' + $state + ')\|(' + $state + ')(?:\r?\n)?\z'
-            if ($stderr.Result.Length -ne 0 -or $line.Length -gt 128 -or $line -cnotmatch $pattern) {
-                $outcome = 'INVALID_WORKER_PROTOCOL'
-                $code = 17
-            } else {
-                $classic = $Matches[1]
-                $modern = $Matches[2]
-                if ($classic -eq 'Unverified' -or $modern -eq 'Unverified') {
-                    $outcome = 'PARTIAL_OR_UNVERIFIED_OBSERVATION'
-                    $code = 17
-                } elseif ($classic -eq 'NotObserved' -and $modern -eq 'NotObserved') {
-                    $outcome = 'NO_MATCHING_PROCESS_OBSERVED'
-                    $code = 0
-                } else {
-                    $outcome = 'CATEGORICAL_WINDOW_OBSERVATION_RECORDED'
-                    $code = 0
-                }
-            }
+            $observation = Get-OutlookPilotObservation $stdout.Result $stderr.Result
+            $outcome = $observation.Outcome
+            $code = $observation.Code
+            $classic = $observation.Classic
+            $modern = $observation.Modern
         }
     }
 } catch {
