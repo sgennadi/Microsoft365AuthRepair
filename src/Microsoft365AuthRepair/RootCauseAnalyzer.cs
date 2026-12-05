@@ -211,17 +211,15 @@ internal static class RootCauseAnalyzer
             Add(RootCauseArea.Network, RootCausePriority.ReviewFirst, RootCauseSource.LocalObservation,
                 review.Heading + ". " + review.Explanation);
         }
-        if (preflight?.ProfileHealth is { Context: "CURRENT_USER" } profile)
+        if (preflight?.ProfileHealth is { } profile)
         {
-            string[] requiredPaths = [profile.Hive, profile.ProfileRoot, profile.LocalAppData];
-            string[] caches = [profile.Broker, profile.IdentityCache, profile.OneAuth, profile.TokenCache, profile.TokenAccounts];
-            if (profile.ProfileType is "TEMPORARY" or "MANDATORY" ||
-                requiredPaths.Any(s => s is "MISSING" or "DENIED" or "REDIRECTED" or "NOT_DIRECTORY") ||
-                caches.Any(s => s is "DENIED" or "REDIRECTED" or "NOT_DIRECTORY"))
-                Local(RootCauseArea.UserProfile, RootCausePriority.ReviewFirst,
-                    "Profile type, required path or identity-cache access requires review. Missing optional caches alone are normal.",
-                    "Тип профиля, обязательный путь или доступ к кешу требуют проверки. Отсутствие необязательных кешей само по себе нормально.",
-                    "סוג הפרופיל, נתיב חיוני או גישה למטמון דורשים בדיקה. היעדר מטמון אופציונלי עשוי להיות תקין.");
+            foreach (string problem in profile.ObservedProblems())
+                Add(RootCauseArea.UserProfile, RootCausePriority.ReviewFirst,
+                    RootCauseSource.LocalObservation, problem);
+            if (profile.HasUnverifiedPrerequisites)
+                separate.Add(T("Profile evidence is incomplete; unknown checks do not establish a profile fault or DPAPI failure.",
+                    "Данные профиля неполные; неизвестный результат не доказывает повреждение профиля или сбой DPAPI.",
+                    "נתוני הפרופיל חלקיים; בדיקה לא ידועה אינה מוכיחה כשל פרופיל או DPAPI."));
         }
         if (preflight?.Services?.NeedsCoreReview == true)
             Local(RootCauseArea.WamServices, RootCausePriority.ReviewFirst,
@@ -443,6 +441,16 @@ internal static class RootCauseAnalyzer
             !Has(Run(healthy, teams with { Teams = TeamsSymptom.None }), RootCauseArea.TeamsClient) &&
             Has(Run(healthy, none, ready with { ProfileHealth = denied }), RootCauseArea.UserProfile) &&
             !Has(Run(healthy, none, ready with { ProfileHealth = optionalMissing }), RootCauseArea.UserProfile) &&
+            Run(healthy, none, ready with { ProfileHealth = optionalMissing with { Hive = "MISSING" } })
+                .Candidates.Single().Area == RootCauseArea.UserProfile &&
+            Run(healthy, none, ready with { ProfileHealth = optionalMissing with { Hive = "DENIED", ProfileType = "TEMPORARY" } })
+                .Candidates.Single().Evidence.Length == 2 &&
+            Run(healthy, none, ready with { ProfileHealth = optionalMissing with { OneAuth = "UNKNOWN" } })
+                .SeparateChecks.Length == 1 &&
+            !Has(Run(healthy, none, ready with { ProfileHealth = optionalMissing with { OneAuth = "UNKNOWN" } }), RootCauseArea.UserProfile) &&
+            !Has(Run(healthy, none, ready with { ProfileHealth = denied with { Context = "WRONG_USER" } }), RootCauseArea.UserProfile) &&
+            Run(healthy, none, d: TpmBitLockerSnapshot.Unknown with { DomainJoinStatus = "YES", WritableDcStatus = "NOT_FOUND" })
+                .Candidates.Single().Area == RootCauseArea.DomainConnectivity &&
             crypto.Candidates.Single().Area == RootCauseArea.Cryptography &&
             crypto.Candidates[0].Priority == RootCausePriority.ReviewNext &&
             separate.Candidates.Length == 0 && separate.SeparateChecks.Length == 1 &&

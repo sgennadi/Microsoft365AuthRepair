@@ -19,16 +19,70 @@ internal sealed record UserProfileHealthSnapshot(string Context, string ProfileT
         CacheOkay(TokenCache) && CacheOkay(TokenAccounts);
 
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
-    internal string Summary() => ReadyForCleanup
-        ? T("User profile: local path and read-access prerequisites verified",
-            "Профиль: локальные пути и доступ для чтения проверены", "פרופיל: נתיבים מקומיים וגישה לקריאה אומתו")
-        : T("User profile: needs review (temporary/mandatory, access, path or context unverified)",
-            "Профиль: требуется проверка (тип, доступ, путь или контекст не подтверждены)",
-            "פרופיל: נדרשת בדיקה של סוג, גישה, נתיב או חשבון");
+    // Observed blockers and incomplete coverage are different facts.
+    // Do not infer a profile fault from UNKNOWN or from absent optional caches.
+    internal bool HasUnverifiedPrerequisites => Context != "CURRENT_USER" ||
+        ProfileType == "UNKNOWN" || Hive == "UNKNOWN" ||
+        new[] { ProfileRoot, LocalAppData, Broker, IdentityCache, OneAuth, TokenCache, TokenAccounts }
+            .Contains("UNKNOWN", StringComparer.Ordinal);
+
+    internal string[] ObservedProblems()
+    {
+        if (Context != "CURRENT_USER") return [];
+        var findings = new List<string>();
+        if (ProfileType == "TEMPORARY")
+            findings.Add(T("Windows reported a temporary profile.", "Windows сообщает о временном профиле.", "Windows דיווח על פרופיל זמני."));
+        else if (ProfileType == "MANDATORY")
+            findings.Add(T("Windows reported a mandatory profile.", "Windows сообщает об обязательном профиле (mandatory).", "Windows דיווח על פרופיל חובה."));
+        if (Hive == "MISSING")
+            findings.Add(T("The current-user registry hive or Software key was not found.", "Не обнаружен раздел реестра текущего пользователя или ключ Software.", "כוורת הרישום של המשתמש הנוכחי או מפתח Software לא נמצאו."));
+        else if (Hive == "DENIED")
+            findings.Add(T("Read access to the current-user registry hive was denied.", "Отказано в чтении реестра текущего пользователя.", "הגישה לקריאת הרישום של המשתמש הנוכחי נדחתה."));
+        void DirectoryFinding(string label, string state, bool required)
+        {
+            string? reason = state switch
+            {
+                "MISSING" when required => T("required directory not found", "обязательный каталог не найден", "תיקייה נדרשת לא נמצאה"),
+                "DENIED" => T("read access denied", "доступ на чтение запрещён", "גישה לקריאה נדחתה"),
+                "REDIRECTED" => T("redirected or unsupported local path", "перенаправленный или неподдерживаемый локальный путь", "נתיב מנותב או מקומי לא נתמך"),
+                "NOT_DIRECTORY" => T("expected directory is not a directory", "ожидаемый каталог не является каталогом", "הנתיב הצפוי אינו תיקייה"),
+                _ => null
+            };
+            if (reason is not null) findings.Add(label + ": " + reason);
+        }
+        DirectoryFinding(T("Profile directory", "Каталог профиля", "תיקיית פרופיל"), ProfileRoot, true);
+        DirectoryFinding("LocalAppData", LocalAppData, true);
+        DirectoryFinding("AAD BrokerPlugin", Broker, false);
+        DirectoryFinding("IdentityCache", IdentityCache, false);
+        DirectoryFinding("OneAuth", OneAuth, false);
+        DirectoryFinding("TokenBroker Cache", TokenCache, false);
+        DirectoryFinding("TokenBroker Accounts", TokenAccounts, false);
+        return findings.ToArray();
+    }
+
+    internal string Summary()
+    {
+        if (ReadyForCleanup) return T("User profile: local path and read-access prerequisites verified",
+            "Профиль: локальные пути и доступ для чтения проверены", "פרופיל: נתיבים מקומיים וגישה לקריאה אומתו");
+        if (Context != "CURRENT_USER") return T(
+            "User profile: affected-user context not verified",
+            "Профиль: контекст проблемного пользователя не подтверждён",
+            "פרופיל: חשבון המשתמש המושפע לא אומת");
+        var problems = ObservedProblems();
+        return problems.Length == 0
+            ? T("User profile: prerequisites not fully verified; no specific blocker established",
+                "Профиль: условия проверены не полностью; конкретное препятствие не установлено",
+                "פרופיל: התנאים לא אומתו במלואם; לא נמצא חסם מסוים")
+            : T("User profile: observed prerequisites need review", "Профиль: обнаружены препятствия, требующие проверки",
+                "פרופיל: נמצאו תנאים הדורשים בדיקה") + " (" + problems.Length + ")";
+    }
 
     internal string Format() => string.Join(Environment.NewLine, new[] {
         T("USER PROFILE HEALTH — READ ONLY", "ПРОФИЛЬ ПОЛЬЗОВАТЕЛЯ — ТОЛЬКО ЧТЕНИЕ", "בריאות פרופיל — קריאה בלבד"),
-        Summary(), "Context: " + Context, "Profile type: " + ProfileType, "HKCU: " + Hive,
+        Summary(),
+        T("Observed blockers: ", "Обнаруженные препятствия: ", "חסמים שנצפו: ") + ObservedProblems().Length,
+        T("Incomplete prerequisites: ", "Непроверенные условия: ", "תנאים שלא אומתו: ") + (HasUnverifiedPrerequisites ? "YES" : "NO"),
+        "Context: " + Context, "Profile type: " + ProfileType, "HKCU: " + Hive,
         "Profile directory: " + ProfileRoot, "LocalAppData: " + LocalAppData,
         "AAD BrokerPlugin cache: " + Broker, "IdentityCache: " + IdentityCache,
         "OneAuth: " + OneAuth, "TokenBroker Cache: " + TokenCache,
@@ -156,6 +210,7 @@ internal static class UserProfileHealth
     {
         try
         {
+            if (string.IsNullOrWhiteSpace(path)) return "UNKNOWN";
             if (!IsDosAbsolute(path)) return "REDIRECTED";
             path = Path.GetFullPath(path);
             if (!IsDosAbsolute(path)) return "REDIRECTED";
@@ -204,7 +259,7 @@ internal static class UserProfileHealth
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var rootState = InspectDirectory(profile);
-        var localState = rootState != "ACCESSIBLE" ? "UNKNOWN" :
+        var localState = rootState != "ACCESSIBLE" || string.IsNullOrWhiteSpace(local) ? "UNKNOWN" :
             !IsDosAbsolute(local) || !IsChild(Path.GetFullPath(profile), Path.GetFullPath(local))
                 ? "REDIRECTED" : InspectDirectory(local);
         var caches = RelativePaths.Select(path => localState == "ACCESSIBLE"
@@ -314,6 +369,17 @@ internal static class UserProfileHealth
             !(ready with { Hive = "MISSING" }).ReadyForCleanup &&
             !(ready with { LocalAppData = "REDIRECTED" }).ReadyForCleanup &&
             !denied.ReadyForCleanup && !UserProfileHealthSnapshot.Unknown.ReadyForCleanup &&
+            ready.ObservedProblems().Length == 0 && !ready.HasUnverifiedPrerequisites &&
+            denied.ObservedProblems().Length == 1 && !denied.HasUnverifiedPrerequisites &&
+            (ready with { Hive = "MISSING" }).ObservedProblems().Length == 1 &&
+            (ready with { Hive = "DENIED", ProfileType = "TEMPORARY" }).ObservedProblems().Length == 2 &&
+            (ready with { ProfileType = "MANDATORY" }).ObservedProblems().Length == 1 &&
+            (ready with { Broker = "REDIRECTED", OneAuth = "NOT_DIRECTORY" }).ObservedProblems().Length == 2 &&
+            (ready with { Broker = "UNKNOWN" }).ObservedProblems().Length == 0 &&
+            (ready with { Broker = "UNKNOWN" }).HasUnverifiedPrerequisites &&
+            (denied with { Context = "WRONG_USER" }).ObservedProblems().Length == 0 &&
+            UserProfileHealthSnapshot.Unknown.HasUnverifiedPrerequisites &&
+            InspectDirectory("") == "UNKNOWN" &&
             Parse(Encode(ready) + "\r\n") == ready && Parse(Encode(denied)) == denied &&
             Parse(Encode(UserProfileHealthSnapshot.Unknown)) == UserProfileHealthSnapshot.Unknown &&
             Parse(Encode(ready with { Context = "WRONG_USER" })) is null &&
