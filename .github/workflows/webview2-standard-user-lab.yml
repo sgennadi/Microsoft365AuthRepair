@@ -1,0 +1,50 @@
+name: Stable 1.0.13 - standard desktop WebView2 lab
+on:
+  push:
+    branches: [ci/standard-user-webview2-lab]
+    paths:
+      - '.github/workflows/webview2-standard-user-lab.yml'
+      - 'tests/WebView2DesktopLab*.ps1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual-desktop:
+    if: github.repository == 'sgennadi/Microsoft365AuthRepair' && github.ref == 'refs/heads/ci/standard-user-webview2-lab'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Verify exact public Stable package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Hosted x64 Windows required.' }
+          $root = Join-Path $env:RUNNER_TEMP ('m365-stable-lab-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $tag = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/tags/v1.0.13" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $tag -cne '3a76835a0dfc572356e016e35bfb33d7707444df') { throw 'Unexpected Stable tag.' }
+          gh release download v1.0.13 --repo $env:GITHUB_REPOSITORY --pattern 'Microsoft365AuthRepair-win-x64.zip' --dir $root
+          if ($LASTEXITCODE -ne 0) { throw 'Stable download failed.' }
+          $zip = Join-Path $root 'Microsoft365AuthRepair-win-x64.zip'
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine '71c3e218d4b977bad88f8a79995342d7a539dfc97c65ea4513ce019330466565') { throw 'Stable ZIP digest mismatch.' }
+          "M365LAB_ZIP=$zip" >> $env:GITHUB_ENV
+      - name: Run verified ordinary desktop lab
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($file in @('tests/WebView2DesktopLab.ps1','tests/WebView2DesktopLabWorker.ps1')) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $file).Path,[ref]$tokens,[ref]$errors)
+            if ($errors.Count -ne 0) { throw "Invalid test harness syntax: $file" }
+          }
+          & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -STA -File .\tests\WebView2DesktopLab.ps1
+          if ($LASTEXITCODE -ne 0) { throw 'Ordinary desktop lab not passed.' }
