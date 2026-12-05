@@ -1,0 +1,46 @@
+# v1.0.13-preview.1 — Intelligent Diagnostics field acceptance
+
+Evidence checkpoint: 2026-12-05. This is a test plan and record, not a release certification. Public Stable v1.0.10 is unchanged. The v1.0.12 acceptance cases in [PILOT-1.0.12.md](PILOT-1.0.12.md) remain applicable.
+
+## Exact available candidate
+
+- Source: `778210d98db21097956abb454c2b1dc612456f62`.
+- [Build 47555069307](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47555069307): normal Windows job succeeded, including x64 and ARM64 package verification, x64 GUI smoke, EN/RU/HE window renders, native read-only probes, PowerShell fixture suites and installer trust checks.
+- [Verified candidate packages and SHA256SUMS](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47555069307/artifacts/15948025740) (Actions artifact, expires 2026-12-19 UTC; not a Stable release).
+- [Synthetic UI renders](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47555069307/artifacts/15948045464).
+- Separate actual WebView2 controller job: BLOCKED_ELEVATED_TOKEN, worker exit 19; overall workflow failed. The package hash check and extraction succeeded; the controller was never created.
+- Follow-up source `e34b9fe1e9513deec5bf683dc042c3370c01f204` changes the VM test harness only: read-only UAC policy evidence, explicit timeout/unverified classifications, fail on unverified cleanup. [Build 47560437051](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051) was in progress when this record was written; verify its actual result before replacing the artifact reference.
+
+## Stage A — no tenant, ordinary desktop user
+
+Use a clean/checkpointed Windows 11 VM, a local standard account, the exact native architecture ZIP and the matching SHA256SUMS. Record the Windows build, architecture, UI language and scale, application version, commit, ZIP digest and categorical result. No account changes, TPM clear, UAC or policy edits are needed. Do not deliberately damage a production profile to manufacture a failure.
+
+| Case | Procedure | Acceptance |
+| --- | --- | --- |
+| A01 | Launch from ordinary desktop; Check twice | No elevation prompt required for read-only check, four core sections, no optional observation extends the core deadline. |
+| A02 | Use [WebView2 interactive pilot](WEBVIEW2-PILOT.md) with verified package | Exit 0 and cleanup verified; exit 15 partial, other exits blocked/unverified/failure. |
+| A03 | Open Outlook Tools with both clients closed | No matching process is advisory; no identity repair authorized by absence alone. |
+| A04 | If installed, open Classic Outlook, then Check and Outlook Tools | Same-user Classic observations only; no main window, response or timeout is not an authentication diagnosis. |
+| A05 | If installed, open New Outlook and repeat A04 | New Outlook evidence stays separate; no attribution of shared WebView2 processes. |
+| A06 | Select a Classic symptom, then switch to a New symptom | Old trial results are invalidated; Classic window evidence never attributed to New. |
+| A07 | Change scan scope, close Outlook Tools, or run a fresh Check | Stale optional evidence is not reused; no new repair eligibility from window observations. |
+| A08 | Run the live monitor without signing in | Empty or unavailable channels explicitly distinguished; no invented error repetitions or success. |
+| A09 | Look up supported codes e.g. AADSTS530035, AADSTS53003 and CAA5011E | Local explanation and safe next step; no additional anonymous report code permitted. |
+| A10 | Inspect existing repair history; close and reopen | Local observations persist only if actually recorded; no fabricated successful sign-in. |
+| A11 | Use EN/RU/HE at 100% and 200% display scale | Check/Repair remain accessible, Advanced tools use consistent layout, no clipping or hidden confirmation. |
+| A12 | Run read-only check from an elevated session | Affected-user-only worker refuses the elevated context; no cross-user evidence or policy bypass. |
+
+Record missing application/runtime as NOT AVAILABLE; do not count absence as a successful reproduction. A deliberately hanging fixture window is not a genuine Outlook hang. No positive standard-user field results are claimed here.
+
+## Stage B — authorized tenant and affected application
+
+| Case | Procedure | Acceptance |
+| --- | --- | --- |
+| B01 | Reproduce actual Classic Outlook Loading or repeated sign-in | Compare same-account browser/desktop sign-in; check profile, Autodiscover, transport and local advisory observations. |
+| B02 | Reproduce actual New Outlook Loading or repeated sign-in | Compare same-account browser/desktop sign-in; check package registration, WebView2 prerequisites and local advisory observations. |
+| B03 | Reproduce with Live Sign-in Monitor | Repeated recognized primary AAD codes require three distinct timestamps spanning at least ten seconds. Report them as event observations only, not attempts or app attribution. |
+| B04 | Where an approved, eligible repair is used | Record before/after local result, separately record actual app sign-in, and review history before repeating any failed or unresolved operation. |
+| B05 | If recovery occurs later | Record first reported failure and latest reported working outcome, not an inferred exact recovery time or repair causation. |
+| B06 | Teams and OneDrive actual sign-in/sync | Verify independently using authorized accounts; do not infer recovery from Outlook or WAM registration. |
+
+Stage B remains NOT RUN. Native ARM64 execution and independently trusted publisher signing also remain outstanding. Do not publish a Stable candidate merely because normal CI succeeded. Keep existing release gates and current-user safety guards.
