@@ -1616,6 +1616,7 @@ internal sealed partial class MainForm : Form
         scope.Enabled = !isBusy;
         oneDriveTools.Enabled = !isBusy && !elevated;
         teamsTools.Enabled = !isBusy && !elevated && desktopUser.SameAsProcess && scope.SelectedIndex == 0;
+        dpapiTools.Enabled = CanOpenDpapiTools();
         activityJournal.SetCancellationAvailable(isBusy &&
             diagnosticCancellation is not null &&
             !diagnosticCancellation.IsCancellationRequested);
@@ -1650,6 +1651,8 @@ internal sealed partial class MainForm : Form
         oneDriveTools.Visible = !everyone && !elevated;
         teamsTools.Visible = !everyone && !elevated;
         teamsTools.Enabled = !busy && !everyone && !elevated && desktopUser.SameAsProcess;
+        dpapiTools.Visible = !everyone && !elevated;
+        dpapiTools.Enabled = CanOpenDpapiTools();
         reset.Visible = reinstallTokenBroker.Visible = !everyone;
         if (reset.Parent is not null) reset.Parent.Visible = !everyone;
         UpdateAdvancedScopeSections(everyone);

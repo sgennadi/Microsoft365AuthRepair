@@ -52,6 +52,9 @@ internal static class Program
                 return OutlookProcessHealth.RunWorker();
             if (args.Length == 1 && args[0] == "--read-only-profile-health")
                 return UserProfileHealth.RunWorker();
+            // Explicit active DPAPI test; never part of automatic Check.
+            if (args.Length == 1 && args[0] == "--dpapi-current-user-probe")
+                return DpapiProbe.RunWorker();
             if (args.Length == 1 && args[0] == "--read-only-wam-services")
                 return WamServiceProbe.RunReadOnlyWorker();
             if (args.Length == 3 && args[0] == "--read-only-event-log")
@@ -197,6 +200,8 @@ internal static class Program
                     ("WAM health analysis", WamHealthAnalysis.SelfTest),
                     ("Windows join classification, PRT applicability and sanitized dsreg fields", WindowsJoinEvidence.SelfTest),
                     ("Current-user profile health, fixed cache paths and cleanup guards", UserProfileHealth.SelfTest),
+                    ("DPAPI fixed result protocol and elevated-context refusal", DpapiProbe.SelfTest),
+                    ("DPAPI explicit-test UI and wrong-context guard", DpapiProbeForm.SelfTest),
                     ("Outlook tools user context and safe plans", OutlookToolsService.SelfTest),
                     ("Outlook process health bounded window observation and protocol", OutlookProcessHealth.SelfTest),
                     ("Smart Repair 7.0 Outlook evidence freshness and no escalation", OutlookDecisionEvidence.SelfTest),

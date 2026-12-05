@@ -15,6 +15,7 @@ internal sealed partial class MainForm
     private readonly Label advancedAppsTitle = SectionHeading();
     private readonly Label advancedResetTitle = SectionHeading();
     private readonly Label advancedSupportTitle = SectionHeading();
+    private readonly Button dpapiTools = UiTheme.CreateActionButton(string.Empty);
     private readonly Label advancedAppsNote = UiTheme.Caption(string.Empty);
     private readonly Label advancedSupportNote = UiTheme.Caption(string.Empty);
     private TableLayoutPanel? advancedCheckCard, advancedAppsCard, advancedResetCard, advancedSupportCard;
@@ -101,7 +102,14 @@ internal sealed partial class MainForm
         advancedResetCard = SectionCard(advancedResetTitle, resetExplanation,
             SectionActions(reset, reinstallTokenBroker), warning: true);
         advancedSupportCard = SectionCard(advancedSupportTitle, advancedSupportNote,
-            SectionActions(diagnostics, updates));
+            SectionActions(diagnostics, updates, dpapiTools));
+        dpapiTools.Click += (_, _) =>
+        {
+            if (!CanOpenDpapiTools()) return;
+            using var viewer = new DpapiProbeForm(desktopUser.Sid, true);
+            viewer.ShowDialog(this);
+        };
+        UiIcons.Assign(dpapiTools, UiGlyph.Search);
 
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (int row = 0; row < 4; row++)
@@ -218,8 +226,14 @@ internal sealed partial class MainForm
         ReflowAdvancedActions();
     }
 
+    private bool CanOpenDpapiTools() => !busy && !elevated && scope.SelectedIndex == 0 &&
+        desktopUser.Verified && desktopUser.SameAsProcess;
+
     private void RefreshAdvancedSectionText()
     {
+        dpapiTools.Text = DpapiProbeForm.ActionTitle;
+        dpapiTools.AccessibleName = dpapiTools.Text;
+        dpapiTools.Enabled = CanOpenDpapiTools();
         advancedScopeTitle.Text = UpdateUiText.T("Repair target", "Область восстановления", "יעד התיקון");
         advancedCheckTitle.Text = UpdateUiText.T("Check & targeted repair", "Диагностика и точечный ремонт", "אבחון ותיקון ממוקד");
         advancedAppsTitle.Text = UpdateUiText.T("Application tools", "Инструменты приложений", "כלי יישומים");
@@ -269,11 +283,11 @@ internal sealed partial class MainForm
             oneDriveTools.Text == AppToolsLayout.Title("OneDrive") &&
             teamsTools.Text == AppToolsLayout.Title("Teams") &&
             Contains(resetCard, reset) && Contains(resetCard, reinstallTokenBroker) &&
-            Contains(support, diagnostics) && Contains(support, updates) &&
+            Contains(support, diagnostics) && Contains(support, updates) && Contains(support, dpapiTools) &&
             reset is ModernButton { Role: ModernButton.Kind.Destructive } &&
             reinstallTokenBroker is ModernButton { Role: ModernButton.Kind.Destructive } &&
             !string.IsNullOrWhiteSpace(advancedResetTitle.Text) &&
             grid.AutoSize && !grid.AutoScroll &&
-            UiTheme.VerifyButtons(grid, 9);
+            UiTheme.VerifyButtons(grid, 10);
     }
 }
