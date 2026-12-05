@@ -14,7 +14,12 @@ try {
     $request=$inputJson | ConvertFrom-Json
     $inputJson=$null
     if ($request.name -cnotmatch '^m365lab[a-f0-9]{10}$' -or $request.password.Length -ne 48 -or
-        $request.port -lt 1 -or $request.port -gt 65535) { throw 'Invalid disposable account request.' }
+        $request.port -lt 1 -or $request.port -gt 65535 -or $request.server -ine $env:COMPUTERNAME -or
+        $request.server -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$') { throw 'Invalid disposable account request.' }
+    $local=@(Get-NetIPAddress -ErrorAction Stop | ForEach-Object {try {[Net.IPAddress]::Parse($_.IPAddress)} catch {}})
+    $addresses=@([Net.Dns]::GetHostAddresses([string]$request.server))
+    if (-not $addresses.Count) {throw 'Local name not resolved.'}
+    foreach ($a in $addresses) {if (-not [Net.IPAddress]::IsLoopback($a) -and -not @($local | Where-Object {$_.Equals($a)}).Count) {throw 'Name resolves outside lab.'}}
     $port=[int]$request.port
     $interop=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($InteropPath))
 # Use the locally installed Microsoft COM type library for vtable-only members.
@@ -104,7 +109,7 @@ public static class LabRdpEvents {
 }
 '@
         [LabRdpEvents]::Subscribe($client,$interop)
-        Set-Rdp $client 'IMsTscAx' 'Server' '127.0.0.1'
+        Set-Rdp $client 'IMsTscAx' 'Server' $request.server
         Set-Rdp $client 'IMsTscAx' 'Domain' $env:COMPUTERNAME
         Set-Rdp $client 'IMsRdpClientNonScriptable4' 'AllowCredentialSaving' $false
         Set-Rdp $client 'IMsRdpClientNonScriptable5' 'AllowPromptingForCredentials' $false

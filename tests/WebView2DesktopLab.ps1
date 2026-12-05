@@ -1,5 +1,6 @@
 # Disposable GitHub-hosted Windows only. Do not alter UAC, listener, firewall,
-# certificate trust, logon policy, existing accounts or production guards.
+# logon policy, existing accounts or production guards. Temporarily trust only
+# the independently identified local RDP listener leaf in CurrentUser Root.
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -cne 'sgennadi/Microsoft365AuthRepair' -or
@@ -14,7 +15,7 @@ $admin=([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Prin
 $root=Join-Path $env:ProgramData ('M365AuthRepair-CI-Lab-'+[guid]::NewGuid().ToString('N'))
 $task='M365AuthRepair-CI-Lab-'+[guid]::NewGuid().ToString('N')
 $user=$null; $testSid=$null; $session=0; $registered=$false; $rdpProcess=$null; $rdpStdout=$null; $rdpStderr=$null; $name=$null
-$cleanup=$true; $outcome='NOT_VERIFIED'; $stage='PREFLIGHT'; $secret=$null; $password=$null; $attemptStarted=$null
+$cleanup=$true; $outcome='NOT_VERIFIED'; $stage='PREFLIGHT'; $secret=$null; $password=$null; $attemptStarted=$null; $labCert=$null; $addedTrust=$false; $serverName=$null; $listenerHash=$null
 $ps51=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 function Owners {
     Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" | ForEach-Object {
@@ -54,8 +55,8 @@ function Verify-Receipt {
     }
     throw 'No bounded worker receipt.'
 }
-# Inspect the existing RDP listener certificate; do not add trust, replace
-# the certificate, change revocation settings globally, or approve warnings.
+# Read the current listener before establishing narrow, temporary lab trust.
+# Never replace the listener, change global revocation, or approve warnings.
 function Read-ListenerCertificateEvidence {
     try {
         $setting=@(Get-WmiObject -Namespace 'root\CIMV2\TerminalServices' -Class Win32_TSGeneralSetting -Filter "TerminalName='RDP-tcp'" -Authentication PacketPrivacy -ErrorAction Stop)
@@ -92,6 +93,93 @@ function Read-ListenerCertificateEvidence {
         }
     } catch {
         Write-Host "LAB_CERT_STATE=UNAVAILABLE; TYPE=$($_.Exception.GetType().Name)"
+    }
+}
+# Only this disposable VM's existing default listener certificate may be
+# trusted. No certificate from a network response is used to bootstrap trust.
+function LocalListenerHash {
+    $r=@(Get-WmiObject -Namespace 'root\CIMV2\TerminalServices' -Class Win32_TSGeneralSetting -Filter "TerminalName='RDP-tcp'" -Authentication PacketPrivacy -ErrorAction Stop)
+    if ($r.Count -ne 1 -or [int]$r[0].SSLCertificateSHA1HashType -ne 1) { throw 'Default listener identity unverified.' }
+    $h=([string]$r[0].SSLCertificateSHA1Hash) -replace '[^a-fA-F0-9]',''
+    if ($h -notmatch '^[a-fA-F0-9]{40}$') { throw 'Listener thumbprint unavailable.' }
+    $h.ToUpperInvariant()
+}
+function AssertLocalName([string]$Name) {
+    if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$' -or $Name -ine $env:COMPUTERNAME) { throw 'Certificate name is not this computer.' }
+    $addresses=@([Net.Dns]::GetHostAddresses($Name))
+    $local=@(Get-NetIPAddress -ErrorAction Stop | ForEach-Object { try {[Net.IPAddress]::Parse($_.IPAddress)} catch {} })
+    if (-not $addresses.Count) { throw 'Local name not resolved.' }
+    foreach ($a in $addresses) {
+        if (-not [Net.IPAddress]::IsLoopback($a) -and -not @($local | Where-Object {$_.Equals($a)}).Count) { throw 'Name resolves outside lab.' }
+    }
+}
+function InvokeLabCertutil([string]$Arguments) {
+    # A certificate-store dialog must not hold the parent indefinitely.
+    $si=[Diagnostics.ProcessStartInfo]::new((Join-Path $env:WINDIR 'System32\certutil.exe'))
+    $si.Arguments=$Arguments; $si.UseShellExecute=$false
+    $si.RedirectStandardOutput=$true; $si.RedirectStandardError=$true
+    $process=[Diagnostics.Process]::Start($si)
+    try {
+        $stdout=$process.StandardOutput.ReadToEndAsync()
+        $stderr=$process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(15000)) {
+            $process.Kill(); [void]$process.WaitForExit(5000)
+            throw 'Certificate-store operation timed out; no prompt approved.'
+        }
+        if ($process.ExitCode -ne 0) { throw 'Certificate-store operation failed.' }
+    } finally {$process.Dispose()}
+}
+function HasLabTrust {
+    return [bool]@(Get-ChildItem Cert:\CurrentUser\Root -ErrorAction Stop | Where-Object {$_.Thumbprint -ieq $listenerHash}).Count
+}
+function PrepareLabTrust {
+    $script:listenerHash=LocalListenerHash
+    $store=[Security.Cryptography.X509Certificates.X509Store]::new('Remote Desktop','LocalMachine')
+    try {
+        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+        $matches=@($store.Certificates | Where-Object {$_.Thumbprint -ieq $listenerHash})
+        if ($matches.Count -ne 1) { throw 'Exact local listener certificate unavailable.' }
+        $script:labCert=[Security.Cryptography.X509Certificates.X509Certificate2]::new($matches[0].RawData)
+    } finally {$store.Close()}
+    if ($labCert.HasPrivateKey -or $labCert.Thumbprint -ine $listenerHash -or $labCert.Subject -cne $labCert.Issuer -or
+        $labCert.NotBefore -gt (Get-Date) -or $labCert.NotAfter -lt (Get-Date)) { throw 'Unexpected local listener certificate.' }
+    $script:serverName=$labCert.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::DnsName,$false)
+    AssertLocalName $serverName
+    $bc=@($labCert.Extensions | Where-Object {$_.Oid.Value -eq '2.5.29.19'})
+    if ($bc.Count -gt 1 -or ($bc.Count -eq 1 -and ([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]$bc[0]).CertificateAuthority)) { throw 'CA certificate refused.' }
+    $eku=@($labCert.Extensions | Where-Object {$_.Oid.Value -eq '2.5.29.37'})
+    if ($eku.Count -ne 1) { throw 'Listener leaf EKU unavailable.' }
+    $purposes=@(([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$eku[0]).EnhancedKeyUsages | ForEach-Object {$_.Value})
+    if (-not $purposes.Count -or @($purposes | Where-Object {$_ -notin @('1.3.6.1.5.5.7.3.1','1.3.6.1.4.1.311.54.1.2')}).Count) { throw 'Unexpected certificate purpose.' }
+    $chain=[Security.Cryptography.X509Certificates.X509Chain]::new()
+    try {
+        $chain.ChainPolicy.RevocationMode=[Security.Cryptography.X509Certificates.X509RevocationMode]::Offline
+        $trusted=$chain.Build($labCert)
+        $flags=@($chain.ChainStatus | ForEach-Object {$_.Status.ToString()})
+        if (-not $trusted -and ($flags.Count -ne 1 -or $flags[0] -cne 'UntrustedRoot')) { throw 'Other chain errors; trust refused.' }
+    } finally {$chain.Dispose()}
+    if (-not (HasLabTrust)) {
+        $certPath=Join-Path $root 'listener-public.cer'
+        [IO.File]::WriteAllBytes($certPath,$labCert.RawData)
+        # Record cleanup obligation before the store operation. Do not force,
+        # auto-approve or override a certificate-store prompt.
+        $script:addedTrust=$true
+        InvokeLabCertutil ('-user -addstore Root "'+$certPath+'"')
+        Write-Host 'LAB_CERT_TRUST_ADDED=true'
+    } else { Write-Host 'LAB_CERT_TRUST_ALREADY_PRESENT=true' }
+    if (-not (HasLabTrust) -or (LocalListenerHash) -cne $listenerHash) { throw 'Exact trust or listener binding changed.' }
+    $chain=[Security.Cryptography.X509Certificates.X509Chain]::new()
+    try {
+        $chain.ChainPolicy.RevocationMode=[Security.Cryptography.X509Certificates.X509RevocationMode]::Offline
+        if (-not $chain.Build($labCert)) { throw 'Local listener chain remains invalid.' }
+        Write-Host 'LAB_CERT_CHAIN_VALID_AFTER_TRUST=true'
+    } finally {$chain.Dispose()}
+}
+function RemoveLabTrust {
+    if ($addedTrust -and $listenerHash) {
+        if (HasLabTrust) { InvokeLabCertutil ('-user -delstore Root '+$listenerHash) }
+        if (HasLabTrust) { throw 'Temporary certificate remains in user trust.' }
+        Write-Host 'LAB_CERT_TRUST_REMOVED=true'
     }
 }
 # Match the newly generated account and the test interval before emitting
@@ -234,6 +322,8 @@ try {
             $outcome='BLOCKED_NO_EXISTING_SECURE_RDP'; throw 'No existing secure RDP listener.'
         }
         Read-ListenerCertificateEvidence
+        $stage='RDP_LOCAL_CERT_TRUST'
+        PrepareLabTrust
         $stage='RDP_TYPELIB_IMPORT'
         $sdk=Join-Path (Get-Item Env:'ProgramFiles(x86)').Value 'Microsoft SDKs\Windows\v10.0A\bin'
         $importer=@(Get-ChildItem -LiteralPath $sdk -Filter TlbImp.exe -File -Recurse -ErrorAction Stop |
@@ -270,7 +360,9 @@ try {
         if ($null -eq $rdpProcess) { throw 'RDP helper could not start.' }
         $rdpStdout=$rdpProcess.StandardOutput.ReadToEndAsync()
         $rdpStderr=$rdpProcess.StandardError.ReadToEndAsync()
-        $request=@{name=$name;password=$password;port=$port} | ConvertTo-Json -Compress
+        AssertLocalName $serverName
+        if ((LocalListenerHash) -cne $listenerHash) {throw 'Listener changed before connection.'}
+        $request=@{name=$name;password=$password;port=$port;server=$serverName} | ConvertTo-Json -Compress
         try { $rdpProcess.StandardInput.WriteLine($request); $rdpProcess.StandardInput.Close() }
         finally { $request=$null; $password=$null }
         $stage='RDP_LOGON_WAIT'
@@ -329,6 +421,8 @@ try {
         } catch { $cleanup=$false }
         finally { $rdpProcess.Dispose() }
     }
+    try { RemoveLabTrust } catch {$cleanup=$false; Write-Host 'LAB_CERT_TRUST_CLEANUP_FAILED=true'}
+    if ($labCert) {$labCert.Dispose()}
     Read-ScopedLogonEvidence
     if ($registered) {
         try {
@@ -359,7 +453,7 @@ try {
     if (Test-Path -LiteralPath $root) { try {Remove-Item -LiteralPath $root -Recurse -Force} catch {$cleanup=$false} }
     $id.Dispose()
     Write-Host "LAB_OUTCOME=$outcome; LAB_CLEANUP_VERIFIED=$cleanup"
-    if ($env:GITHUB_STEP_SUMMARY) { @('## Stable 1.0.13 ordinary desktop lab',"- Outcome: $outcome","- Cleanup verified: $cleanup",'- No guard or listener policy changes; only actual worker exit 0 with verified context and cleanup is PASS.') | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
+    if ($env:GITHUB_STEP_SUMMARY) { @('## Stable 1.0.13 ordinary desktop lab',"- Outcome: $outcome","- Cleanup verified: $cleanup",'- Strict RDP authentication; exact temporary current-user listener trust must be removed. No UAC, listener policy, or production guard changes. Only actual worker exit 0 with verified context and cleanup is PASS.') | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
 }
 if ($outcome -cne 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' -or -not $cleanup) {exit 1}
 exit 0
