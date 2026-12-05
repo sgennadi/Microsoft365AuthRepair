@@ -55,6 +55,33 @@ function Verify-Receipt {
     }
     throw 'No bounded worker receipt.'
 }
+# Use the locally installed Microsoft COM type library for vtable-only members.
+function InteropProperty([string]$Interface,[string]$Name) {
+    $type=$interop.GetType('LabRdpInterop.'+$Interface,$true)
+    foreach ($candidate in @($type)+@($type.GetInterfaces())) {
+        $property=$candidate.GetProperty($Name)
+        if ($null -ne $property) { return $property }
+    }
+    throw "Required COM property unavailable: $Interface.$Name"
+}
+function Read-Rdp([object]$Target,[string]$Interface,[string]$Name) {
+    $script:stage='RDP_GET_'+$Name
+    $p=InteropProperty $Interface $Name
+    return ,($p.GetValue($Target,$null))
+}
+function Set-Rdp([object]$Target,[string]$Interface,[string]$Name,[object]$Value) {
+    $script:stage='RDP_SET_'+$Name
+    $p=InteropProperty $Interface $Name
+    if (-not $p.CanWrite) { throw 'Required COM setter unavailable.' }
+    $converted=[Convert]::ChangeType($Value,$p.PropertyType,[Globalization.CultureInfo]::InvariantCulture)
+    $p.SetValue($Target,$converted,$null)
+    Write-Host "LAB_RDP_PROPERTY_SET=$Name"
+}
+function Invoke-Rdp([object]$Target,[string]$Name) {
+    $script:stage='RDP_CALL_'+$Name
+    $type=$interop.GetType('LabRdpInterop.IMsTscAx',$true)
+    [void]$type.GetMethod($Name).Invoke($Target,[object[]]@())
+}
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -116,6 +143,17 @@ try {
         if (-not $listen -or $ts.fDenyTSConnections -ne 0 -or $rdp.UserAuthentication -ne 1 -or (Get-Service TermService).Status -ne 'Running') {
             $outcome='BLOCKED_NO_EXISTING_SECURE_RDP'; throw 'No existing secure RDP listener.'
         }
+        $stage='RDP_TYPELIB_IMPORT'
+        $sdk=Join-Path (Get-Item Env:'ProgramFiles(x86)').Value 'Microsoft SDKs\Windows\v10.0A\bin'
+        $importer=@(Get-ChildItem -LiteralPath $sdk -Filter TlbImp.exe -File -Recurse -ErrorAction Stop |
+            Sort-Object @{Expression={if ($_.Directory.Name -eq 'x64') {0} else {1}}},@{Expression={$_.FullName};Descending=$true} |
+            Select-Object -First 1)
+        if ($importer.Count -ne 1) { throw 'Local SDK type library importer unavailable.' }
+        $interopPath=Join-Path $root 'LabRdpInterop.dll'
+        & $importer[0].FullName (Join-Path $env:WINDIR 'System32\mstscax.dll') "/out:$interopPath" '/namespace:LabRdpInterop' '/machine:x64' '/nologo' '/silent'
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $interopPath -PathType Leaf)) { throw 'RDP type library import failed.' }
+        $interop=[Reflection.Assembly]::Load([IO.File]::ReadAllBytes($interopPath))
+        Write-Host 'LAB_RDP_TYPELIB_IMPORTED=true'
         $stage='RDP_CLIENT'
         Add-Type -AssemblyName System.Windows.Forms,System.Drawing
         Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
@@ -129,12 +167,29 @@ public sealed class LabRdpHost : AxHost {
         $form.Text='Disposable local RDP lab'; $form.Width=800; $form.Height=600
         $ax=New-Object LabRdpHost
         $ax.Dock=[Windows.Forms.DockStyle]::Fill
-        $form.Controls.Add($ax); $form.Show(); $ax.CreateControl()
+        ([ComponentModel.ISupportInitialize]$ax).BeginInit()
+        $form.Controls.Add($ax)
+        ([ComponentModel.ISupportInitialize]$ax).EndInit()
+        $form.Show(); $ax.CreateControl()
         [Windows.Forms.Application]::DoEvents()
-        $client=$ax.Client(); $client.Server='127.0.0.1'; $client.Domain=$env:COMPUTERNAME
-        $client.AllowCredentialSaving=$false; $client.AllowPromptingForCredentials=$false
-        $adv=$client.AdvancedSettings9; $adv.RDPPort=$port; $adv.AuthenticationLevel=1; $adv.EnableCredSspSupport=$true
-        $adv.ConnectToAdministerServer=$false; $adv.RedirectDrives=$false; $adv.RedirectPrinters=$false; $adv.RedirectClipboard=$false
+        $client=$ax.Client()
+        Set-Rdp $client 'IMsTscAx' 'Server' '127.0.0.1'
+        Set-Rdp $client 'IMsTscAx' 'Domain' $env:COMPUTERNAME
+        Set-Rdp $client 'IMsRdpClientNonScriptable4' 'AllowCredentialSaving' $false
+        Set-Rdp $client 'IMsRdpClientNonScriptable5' 'AllowPromptingForCredentials' $false
+        $adv=Read-Rdp $client 'IMsRdpClient8' 'AdvancedSettings9'
+        Set-Rdp $adv 'IMsRdpClientAdvancedSettings' 'RDPPort' $port
+        Set-Rdp $adv 'IMsRdpClientAdvancedSettings4' 'AuthenticationLevel' ([uint32]1)
+        Set-Rdp $adv 'IMsRdpClientAdvancedSettings6' 'EnableCredSspSupport' $true
+        Set-Rdp $adv 'IMsRdpClientAdvancedSettings6' 'ConnectToAdministerServer' $false
+        Set-Rdp $adv 'IMsRdpClientAdvancedSettings' 'RedirectDrives' $false
+        Set-Rdp $adv 'IMsRdpClientAdvancedSettings' 'RedirectPrinters' $false
+        Set-Rdp $adv 'IMsRdpClientAdvancedSettings' 'RedirectPorts' $false
+        Set-Rdp $adv 'IMsRdpClientAdvancedSettings' 'RedirectSmartCards' $false
+        Set-Rdp $adv 'IMsRdpClientAdvancedSettings5' 'RedirectClipboard' $false
+        $auth=Read-Rdp $adv 'IMsRdpClientAdvancedSettings4' 'AuthenticationLevel'
+        $nla=Read-Rdp $adv 'IMsRdpClientAdvancedSettings6' 'EnableCredSspSupport'
+        if ($auth -ne 1 -or $nla -ne $true) { throw 'Strict server authentication or CredSSP not verified.' }
         $stage='TEMP_ACCOUNT'
         $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
         try { $bytes=New-Object byte[] 32; $rng.GetBytes($bytes); $password='Aa1!'+[Convert]::ToBase64String($bytes); [Array]::Clear($bytes,0,$bytes.Length) } finally { $rng.Dispose() }
@@ -149,8 +204,11 @@ public sealed class LabRdpHost : AxHost {
         if (@(Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object {$_.SID.Value -eq $testSid}).Count) { throw 'Unexpected admin membership.' }
         LabAcl $root $testSid $false; LabAcl (Join-Path $root 'result') $testSid $true
         $stage='RDP_LOGON'
-        $client.UserName=$name; $adv.ClearTextPassword=$password; $password=$null
-        $client.Connect()
+        Set-Rdp $client 'IMsTscAx' 'UserName' $name
+        Set-Rdp $client 'IMsTscNonScriptable' 'ClearTextPassword' $password
+        $password=$null
+        Invoke-Rdp $client 'Connect'
+        $stage='RDP_LOGON_WAIT'
         $clock=[Diagnostics.Stopwatch]::StartNew()
         while ($clock.Elapsed.TotalSeconds -lt 90) {
             [Windows.Forms.Application]::DoEvents()
@@ -175,7 +233,13 @@ public sealed class LabRdpHost : AxHost {
     $outcome='CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED'
 } catch {
     if ($outcome -eq 'NOT_VERIFIED') { $outcome='LAB_INCOMPLETE' }
-    Write-Host "LAB_FAILURE_STAGE=$stage; TYPE=$($_.Exception.GetType().Name)"
+    $e=$_.Exception
+    $types=@()
+    while ($null -ne $e -and $types.Count -lt 6) {
+        $types+=($e.GetType().Name+':0x'+$e.HResult.ToString('X8'))
+        $e=$e.InnerException
+    }
+    Write-Host "LAB_FAILURE_STAGE=$stage; EXCEPTIONS=$($types -join ',')"
 } finally {
     $password=$null
     if ($secret) {$secret.Dispose()}
@@ -192,7 +256,11 @@ public sealed class LabRdpHost : AxHost {
             foreach ($s in $sessions) { & "$env:WINDIR\System32\logoff.exe" $s | Out-Null; if ($LASTEXITCODE -ne 0) {$cleanup=$false} }
         } catch { $cleanup=$false }
     }
-    if ($client) { try { if ($client.Connected -ne 0) {$client.Disconnect()} } catch { $cleanup=$false } }
+    if ($client) {
+        try {
+            if ((Read-Rdp $client 'IMsTscAx' 'Connected') -ne 0) { Invoke-Rdp $client 'Disconnect' }
+        } catch { $cleanup=$false }
+    }
     if ($form) { try {$form.Close();$form.Dispose()} catch {$cleanup=$false} }
     if ($testSid) {
         try {
