@@ -57,7 +57,9 @@ internal static class SignInRepetitionAnalyzer
         return new(channel.Capped || channel.Skipped != 0 ? RepetitionCoverage.Partial : RepetitionCoverage.Bounded, repeated);
     }
 
-    private static string PrimaryCode(string codes)
+    // Shared with the bounded WAM event summary. Callers must first validate
+    // the canonical fixed-code protocol; this never attributes an app.
+    internal static string PrimaryCode(string codes)
     {
         if (codes == "-") return "";
         var parts = codes.Split(',');

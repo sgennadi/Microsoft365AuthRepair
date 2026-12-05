@@ -102,6 +102,10 @@ internal static class WamHealthAnalysis
         {
             var issue = SignInIssueAdvisor.Explain(tokenEvents == "ACCOUNT_MISMATCH_OBSERVED" ? "CAA100D8" : "CAA5011E");
             findings.Add(issue.Title + ": " + issue.Cause);
+            findings.Add(T(
+                "This is a historical current-user AAD event sample. The affected application, Microsoft account and current failure are not independently correlated.",
+                "Это историческая выборка событий AAD текущего пользователя. Связь с проблемным приложением, аккаунтом Microsoft и текущим сбоем независимо не установлена.",
+                "זו דגימת אירועי AAD קודמת של המשתמש הנוכחי. לא אומת קשר ליישום המושפע, לחשבון Microsoft או לכשל הנוכחי."));
             advice.Add(issue.NextStep);
         }
 
