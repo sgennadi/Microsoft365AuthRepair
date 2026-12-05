@@ -20,7 +20,7 @@ internal sealed record DiagnosticCaseMetadata(string Component, string ErrorType
     internal bool IsDefault => this == Default;
 
     private static bool AllowedCode(string code) =>
-        code is Generic or Other || SignInIssueAdvisor.IsKnownCode(code);
+        code is Generic or Other || SignInIssueAdvisor.IsKnownReportCode(code);
 
     internal bool IsAllowed => AllowedCode(Code) &&
         (Component == Broker && ErrorType == "USER_REPORT" ||
@@ -39,7 +39,7 @@ internal sealed record DiagnosticCaseMetadata(string Component, string ErrorType
     internal static string SafeCode(string? normalized)
     {
         if (string.IsNullOrEmpty(normalized) || normalized == Generic) return Generic;
-        if (normalized == Other || SignInIssueAdvisor.IsKnownCode(normalized)) return normalized;
+        if (normalized == Other || SignInIssueAdvisor.IsKnownReportCode(normalized)) return normalized;
         return Other;
     }
 
@@ -117,6 +117,9 @@ internal sealed record DiagnosticCaseMetadata(string Component, string ErrorType
             FromCase("AADSTS123456", null).Code == Other &&
             SafeCode("private@example.test") == Other && SafeCode("123456") == Other &&
             SafeCode("CAA20003") == "CAA20003" &&
+            SafeCode("AADSTS530035") == Other &&
+            SafeCode("AADSTS50053") == Other &&
+            !new DiagnosticCaseMetadata(Broker, "USER_REPORT", "AADSTS50053").IsAllowed &&
             completed.IsAllowed && completed.Component == Deep &&
             completed.ErrorType == "DIRECT_REPAIR_COMPLETED_SIGNIN_WORKS" &&
             failed.IsAllowed && failed.Component == Reset &&

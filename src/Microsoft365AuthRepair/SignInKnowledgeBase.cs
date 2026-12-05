@@ -418,14 +418,15 @@ internal static class SignInKnowledgeBase
               "Выберите подходящую проблему в справочнике до сброса. Не удаляйте кеши Office только из-за зелёного статуса WAM.",
               "בחר בעיה מתאימה במדריך לפני איפוס."),
             "Microsoft Learn — troubleshooting sign-in events",
-            EntraSignInLogs)
+            EntraSignInLogs),
+        .. EntraErrorCatalog.Articles()
     ];
 
     internal static SignInHelpArticle Get(string key) =>
         All().First(x => x.Key == key);
 
     internal static SignInHelpArticle? ByCode(string code) =>
-        (code.ToUpperInvariant()) switch
+        EntraErrorCatalog.Article(code.ToUpperInvariant()) ?? ((code.ToUpperInvariant()) switch
         {
             "1001" => Get("wam-1001"),
             "80041008" => Get("windows-slmgr-nov2026"),
@@ -434,8 +435,8 @@ internal static class SignInKnowledgeBase
             "8004DE85" or "8004DE8A" => Get("onedrive-account"),
             "AADSTS50127" => Get("work-wam"),
             "AADSTS50155" => Get("device-trust"),
-            "AADSTS53000" or "AADSTS53001" or "AADSTS53002" or "AADSTS53003"
-                or "AADSTS530035" => Get("conditional-access"),
+            "AADSTS53000" or "AADSTS53001" or "AADSTS53003" or "AADSTS50131"
+                => Get("conditional-access"),
             "AADSTS50076" or "AADSTS50079" or "AADSTS50072" or "AADSTS500121"
                 => Get("mfa"),
             "AADSTS50126" or "AADSTS50055" or "AADSTS50057" or "AADSTS50034"
@@ -450,7 +451,7 @@ internal static class SignInKnowledgeBase
             "80090011" or "80090016" or "80090034" => Get("device-key"),
             "80090030" or "80090031" => Get("tpm-lockout"),
             _ => null
-        };
+        });
 
     // Suggestions are deterministic interpretations of *existing* read-only
     // signals. A positive diagnosis never authorizes an automatic repair.

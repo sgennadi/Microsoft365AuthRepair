@@ -184,6 +184,7 @@ internal static class Program
                     ("TPM and BitLocker local-only diagnostics", TpmBitLockerSnapshot.SelfTest),
                     ("TPM inspector responsive controls", tpmInspector.SelfTest),
                     ("Sign-in error codes", SignInIssueAdvisor.SelfTest),
+                    ("Expanded Entra error catalog, multilingual guidance and repair safeguards", EntraErrorCatalog.SelfTest),
                     ("Sign-in guide", SignInErrorDialog.SelfTest),
                     ("Microsoft Learn knowledge base", SignInKnowledgeBase.SelfTest),
                     ("Native vNext license checks", OfficeLicenseDiagnostics.SelfTest),

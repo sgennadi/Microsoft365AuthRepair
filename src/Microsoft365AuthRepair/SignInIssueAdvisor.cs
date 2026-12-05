@@ -17,6 +17,7 @@ internal static class SignInIssueAdvisor
         // Match only a known error-code shape; do not show/retain arbitrary
         // pasted account names, tenant IDs, request IDs, tokens or log text.
         string code = ExtractCode(text);
+        if (EntraErrorCatalog.Explain(code) is { } additional) return additional;
         return code switch
         {
             "1001" => new("1001",
@@ -228,7 +229,7 @@ internal static class SignInIssueAdvisor
 
     // Codes supported by the local guide. Do not suggest unknown codes as
     // verified fixes, and never query a remote service as the user types.
-    private static readonly string[] KnownCodes =
+    private static readonly string[] LegacyReportCodes =
     [
         "1001", "80041008", "8004DEC5", "8004DE80", "8004DE86", "8004DE85", "8004DE8A", "80070005", "80090011", "80090016", "80090030", "80090031", "80090034", "CAA20003", "CAA100D8", "CAA5011E",
         "AADSTS50034", "AADSTS50055", "AADSTS50057", "AADSTS50058",
@@ -237,6 +238,12 @@ internal static class SignInIssueAdvisor
         "AADSTS53000", "AADSTS53001", "AADSTS53003",
         "AADSTS70008", "AADSTS700082", "AADSTS700084", "AADSTS70046"
     ];
+
+    private static readonly string[] KnownCodes = [.. LegacyReportCodes, .. EntraErrorCatalog.Codes];
+
+    // New local knowledge entries must not silently widen the receiver's
+    // existing categorical error allowlist.
+    internal static bool IsKnownReportCode(string code) => LegacyReportCodes.Contains(code, StringComparer.Ordinal);
 
     internal const int MaxErrorTextLength = 4096;
 
