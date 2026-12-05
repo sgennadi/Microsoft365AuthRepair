@@ -1,12 +1,12 @@
 # Microsoft 365 Auth Repair
 
-**v1.0.13 Stable release source** · See latest published release · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
+**v1.0.13 Stable** · See latest published release · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
 
 A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM), Office sign-in and Office licensing**. It explains what needs attention before offering a repair. Read-only checks do not change account, TPM or BitLocker settings.
 
-> v1.0.13 promotes the verified Smart Repair 7.8 candidate with unchanged repair and security guards. Publication requires a fresh final-version CI build and asset validation. The download links below always point to the latest actually published Stable, not an unpublished build.
+> v1.0.13 promotes the verified Smart Repair 7.8 candidate with unchanged repair and security guards. The final-version build and release asset validation passed; v1.0.13 is publicly available. The download links below always point to the latest actually published Stable.
 
-See [v1.0.13 release notes](docs/releases/v1.0.13.md), [field acceptance](docs/PILOT-1.0.13.md) and [previous Stable v1.0.10](https://github.com/sgennadi/Microsoft365AuthRepair/releases/tag/v1.0.10) for rollback. Hosted elevated-token WebView2 refusal is a known field-validation limit; it is not a successful controller test.
+See [v1.0.13 release notes](docs/releases/v1.0.13.md), [field acceptance](docs/PILOT-1.0.13.md) and [previous Stable v1.0.10](https://github.com/sgennadi/Microsoft365AuthRepair/releases/tag/v1.0.10) for rollback. The earlier hosted elevated-token WebView2 refusal was resolved for the exact published x64 package: [actual ordinary-user controller initialization and cleanup passed on Windows Server 2022 and 2025](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47583307873). See the [scope and evidence](docs/WEBVIEW2-PILOT.md); other field acceptance cases remain separate.
 
 ## Download (published Stable)
 

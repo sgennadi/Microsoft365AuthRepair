@@ -1,6 +1,6 @@
-## 1.0.13 — Stable release source (2026-12-06)
+## 1.0.13 — Published Stable (2026-12-06)
 
-Smart Repair 7.8 final-version promotion from the frozen, verified preview. No repair behavior or production guard changes. Publication requires a new Windows CI build, exact version/architecture/hash checks, and draft asset verification. The maintainer authorizes release with the documented hosted-token WebView2 limitation; other controller failures block publication. Actual limited-user WebView2/DPAPI and tenant field acceptance remain outstanding. See [release notes](docs/releases/v1.0.13.md) and [pilot checklist](docs/PILOT-1.0.13.md).
+Smart Repair 7.8 final-version promotion from the frozen, verified preview. No repair behavior or production guard changes. The final Windows build, exact version/architecture/hash checks and draft asset verification passed; the public release was published. The original elevated-token controller refusal was a documented publication limitation, not a pass. Subsequent [real ordinary-user desktop tests](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47583307873) passed for the exact published x64 EXE on Windows Server 2022 and 2025, including verified cleanup. DPAPI, tenant field acceptance, physical ARM64 execution and remaining field cases are separate. See [release notes](docs/releases/v1.0.13.md) and [pilot checklist](docs/PILOT-1.0.13.md).
 
 ## 1.0.13-preview.1 — Intelligent Diagnostics (development)
 

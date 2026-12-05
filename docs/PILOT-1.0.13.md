@@ -2,7 +2,14 @@
 
 Evidence checkpoint: 2026-12-06. This is a test plan and record, not a release certification. The v1.0.12 acceptance cases in [PILOT-1.0.12.md](PILOT-1.0.12.md) remain applicable.
 
-## Stable promotion decision — 2026-12-06
+## Final Stable publication and subsequent WebView2 checkpoint — 2026-12-06
+
+- [Public Stable v1.0.13](https://github.com/sgennadi/Microsoft365AuthRepair/releases/tag/v1.0.13) is published at commit `3a76835a0dfc572356e016e35bfb33d7707444df`.
+- [Final release CI 47578109410](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47578109410): normal Windows job 145856068544 and release publication job 145856967416 succeeded; original controller job 145856837643 failed with the explicitly permitted elevated-token refusal. This is historical release evidence, not a controller pass.
+- [Subsequent actual interactive desktop CI 47583307873](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47583307873): both jobs passed for the exact published x64 package, with ordinary user and verified desktop ownership, actual production worker exit 0, controller/profile cleanup and separate lab cleanup. Details and limits: [WebView2 pilot](WEBVIEW2-PILOT.md).
+- The frozen preview below remains historical. Stable binaries/tag were not changed by this evidence update. The x64 hosted ordinary-user controller case is closed for these two tested OS images; DPAPI, Windows 11/ARM64, tenant/app field tests, 200% DPI and independent publisher trust still require evidence.
+
+## Historical Stable promotion decision — 2026-12-06
 
 The maintainer explicitly requested public v1.0.13 Stable. This changes the previous build-only release authorization, not the field-test results. The final-version build must pass the normal Windows CI and package checks. The exact previously observed hosted administrator-token refusal (exit 19, same-account completed limited task, cleanup complete) may be accepted as a known limitation, not a successful controller test; any other controller failure blocks publication. Production guards remain unchanged. The new release becomes public only after its draft assets are downloaded and independently checked by the release job. Until that succeeds, v1.0.10 remains the previous published Stable. Follow the exact release's CI evidence, not the preview ZIP, for final-version validation.
 
