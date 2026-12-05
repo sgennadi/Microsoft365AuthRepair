@@ -48,6 +48,21 @@ internal static class OutlookLoadingAnalyzer
                     "До локального ремонта проверьте тот же аккаунт, политики, сеть и доступ к сервису.",
                     "בדוק את אותו חשבון, מדיניות, רשת וגישה לשירות לפני תיקון מקומי."));
 
+        // A selected loading/loop symptom and a successful or unavailable
+        // desktop sign-in trial may describe different moments. Keep both
+        // observations; do not infer that WebView2 caused an active failure.
+        var trial = evidence.HasClassicOutlookScenario ? evidence.ClassicOutlook : evidence.NewOutlook;
+        if (trial is SignInTrial.Works or SignInTrial.NotAvailable)
+            return Advice(SmartRepairAction.ReviewOutlook,
+                T("Confirm the current Outlook symptom", "Уточните текущий симптом Outlook", "אמת את תסמין Outlook הנוכחי"),
+                trial == SignInTrial.Works
+                    ? T("Desktop sign-in was reported working. Confirm whether Loading or repeated prompts still occur after that sign-in. Check the current client before considering repair.",
+                        "Вход в клиент отмечен как успешный. Уточните, сохраняются ли Loading или повторные запросы после входа. Проверьте текущий клиент до ремонта.",
+                        "דווח על כניסה מוצלחת ביישום. בדוק אם טעינה או בקשות חוזרות עדיין מתרחשות לאחר הכניסה. בדוק את היישום לפני תיקון.")
+                    : T("The selected desktop client was reported unavailable. Confirm which client can be opened and reproduce the symptom before drawing an authentication or Runtime conclusion.",
+                        "Выбранный клиент отмечен как недоступный. Уточните, какой клиент можно открыть, и повторите симптом до вывода о сбое входа или Runtime.",
+                        "דווח שהיישום הנבחר אינו זמין. אמת איזה יישום ניתן לפתוח ושחזר את התסמין לפני מסקנה על אימות או סביבת הריצה."));
+
         if (evidence.Browser != SignInTrial.Works)
             return Advice(SmartRepairAction.ReviewOutlook,
                 T("Compare Outlook web and desktop", "Сравните Outlook Online и клиент", "השווה Outlook בדפדפן ובמחשב"),
@@ -118,6 +133,13 @@ internal static class OutlookLoadingAnalyzer
             Route(classic, SmartRepairAction.ReviewOutlook, web: runtime) &&
             Route(classic with { Outlook = OutlookSymptom.ClassicLoading }, SmartRepairAction.ReviewOutlook) &&
             Route(newLoading, SmartRepairAction.ReviewWebView2, web: runtime) &&
+            Route(newLoading with { NewOutlook = SignInTrial.Works }, SmartRepairAction.ReviewOutlook, web: runtime) &&
+            Route(newLoading with { NewOutlook = SignInTrial.NotAvailable }, SmartRepairAction.ReviewOutlook, web: runtime) &&
+            Route(classic with { ClassicOutlook = SignInTrial.Works }, SmartRepairAction.ReviewOutlook, web: runtime) &&
+            Route(newLoading with { NewOutlook = SignInTrial.Works, Browser = SignInTrial.Fails },
+                SmartRepairAction.ReviewSignInError, web: runtime) &&
+            Route(newLoading with { NewOutlook = SignInTrial.Works, ErrorCode = "AADSTS53003" },
+                SmartRepairAction.ReviewSignInError, web: runtime) &&
             Route(newLoading, SmartRepairAction.ReviewOutlook, healthy with { NewOutlookState = "NOT_REGISTERED" }, web: runtime) &&
             Route(newLoading, SmartRepairAction.ReviewOutlook, healthy with { NewOutlookStatus = "UNKNOWN" }, web: runtime) &&
             Route(newLoading, SmartRepairAction.ReviewOutlook, broker) &&

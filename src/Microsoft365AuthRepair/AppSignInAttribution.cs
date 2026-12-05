@@ -62,6 +62,8 @@ internal static class AppSignInAttribution
         Target(evidence) != SignInApplication.Multiple &&
         pendingTarget != SignInApplication.Multiple &&
         evidence.Browser != SignInTrial.Fails &&
+        (!evidence.HasTeamsScenario || evidence.TeamsWeb != SignInTrial.Fails) &&
+        (!evidence.HasOneDriveScenario || evidence.OneDriveWeb != SignInTrial.Fails) &&
         evidence.OneDrive != OneDriveSymptom.SyncFails;
 
     internal static SignInScenarioEvidence RecordFailure(SignInScenarioEvidence evidence, SignInApplication app) =>
@@ -92,6 +94,14 @@ internal static class AppSignInAttribution
             Target(empty) == SignInApplication.Unspecified &&
             Target(teams) == SignInApplication.Teams && Target(multi) == SignInApplication.Multiple &&
             CanResolveCase(teams, SignInApplication.Teams, SignInApplication.Unspecified) &&
+            CanResolveCase(teams with { TeamsWeb = SignInTrial.Works }, SignInApplication.Teams, SignInApplication.Unspecified) &&
+            !CanResolveCase(teams with { TeamsWeb = SignInTrial.Fails }, SignInApplication.Teams, SignInApplication.Unspecified) &&
+            CanReport(teams with { TeamsWeb = SignInTrial.Fails }, SignInApplication.Teams, SignInApplication.Unspecified) &&
+            !CanResolveCase(empty with { OneDrive = OneDriveSymptom.SignInFails, OneDriveWeb = SignInTrial.Fails },
+                SignInApplication.OneDrive, SignInApplication.Unspecified) &&
+            CanResolveCase(empty with { OneDrive = OneDriveSymptom.SignInFails, OneDriveWeb = SignInTrial.Works },
+                SignInApplication.OneDrive, SignInApplication.Unspecified) &&
+            CanResolveCase(loading with { TeamsWeb = SignInTrial.Fails }, SignInApplication.NewOutlook, SignInApplication.Unspecified) &&
             !CanReport(teams, SignInApplication.NewOutlook, SignInApplication.Unspecified) &&
             !CanReport(empty, SignInApplication.Teams, SignInApplication.OneDrive) &&
             CanReport(multi, SignInApplication.Teams, SignInApplication.Unspecified) &&
