@@ -36,7 +36,8 @@ permissions:
   contents: read
 concurrency:
   group: m365-auth-repair-${{ github.ref }}
-  cancel-in-progress: true
+  # Finish running regression builds; newer pushes may supersede pending runs.
+  cancel-in-progress: false
 jobs:
   windows-publish:
     runs-on: windows-2025

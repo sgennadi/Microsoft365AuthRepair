@@ -10,7 +10,7 @@ internal enum RootCauseArea
     AccessPolicy, DeviceTrust, AccountSession, Network, Clock, UserProfile,
     WamRegistration, WamServices, EnterprisePolicy, TokenEvents, Cryptography,
     TeamsClient, OutlookClient, OneDriveClient, WebView2, AccountOrServiceAccess,
-    ReportedError, DomainConnectivity
+    ReportedError, DomainConnectivity, ApplicationAccess
 }
 
 internal enum RootCausePriority { Possible, ReviewNext, ReviewFirst }
@@ -81,7 +81,7 @@ internal static class RootCauseAnalyzer
 
     internal static string Label(RootCauseArea area) => area switch
     {
-        RootCauseArea.AccessPolicy => "Conditional Access",
+        RootCauseArea.AccessPolicy => T("Access policy / Conditional Access", "Политики доступа / Conditional Access", "מדיניות גישה / גישה מותנית"),
         RootCauseArea.DeviceTrust => T("Entra device trust", "Доверие устройства Entra", "אמון מכשיר Entra"),
         RootCauseArea.AccountSession => T("Account / authentication session", "Аккаунт / сеанс входа", "חשבון / הפעלת כניסה"),
         RootCauseArea.Network => T("Login network route", "Сетевой маршрут входа", "נתיב רשת לכניסה"),
@@ -98,6 +98,7 @@ internal static class RootCauseAnalyzer
         RootCauseArea.WebView2 => "WebView2",
         RootCauseArea.AccountOrServiceAccess => T("Account / service access", "Доступ к аккаунту / сервису", "גישה לחשבון / שירות"),
         RootCauseArea.DomainConnectivity => T("Domain / DPAPI connectivity", "Доступ к домену / DPAPI", "קישוריות דומיין / DPAPI"),
+        RootCauseArea.ApplicationAccess => T("Application assignment / registration / consent", "Доступ к приложению / регистрация / согласие", "שיוך יישום / רישום / הסכמה"),
         _ => T("Reported sign-in error", "Сообщённая ошибка входа", "שגיאת כניסה שדווחה")
     };
 
@@ -169,12 +170,19 @@ internal static class RootCauseAnalyzer
             var issue = SignInIssueAdvisor.Explain(code);
             var (area, priority) = code switch
             {
-                "AADSTS53000" or "AADSTS53001" or "AADSTS53003" or "AADSTS50131" =>
+                "AADSTS53000" or "AADSTS53001" or "AADSTS53003" or "AADSTS50131" or
+                "AADSTS50005" or "AADSTS500212" or "AADSTS500213" or "AADSTS53002" or "AADSTS530035" =>
                     (RootCauseArea.AccessPolicy, RootCausePriority.ReviewFirst),
-                "AADSTS50155" => (RootCauseArea.DeviceTrust, RootCausePriority.ReviewFirst),
+                "AADSTS50155" or "AADSTS50097" or "AADSTS50129" =>
+                    (RootCauseArea.DeviceTrust, RootCausePriority.ReviewFirst),
+                "AADSTS50020" =>
+                    (RootCauseArea.AccountOrServiceAccess, RootCausePriority.ReviewFirst),
+                "AADSTS50105" or "AADSTS65001" or "AADSTS700016" =>
+                    (RootCauseArea.ApplicationAccess, RootCausePriority.ReviewFirst),
                 "AADSTS50034" or "AADSTS50055" or "AADSTS50057" or "AADSTS50058" or
                 "AADSTS50072" or "AADSTS50076" or "AADSTS50079" or "AADSTS500121" or
-                "AADSTS50126" or "AADSTS70008" or "AADSTS700082" or "AADSTS700084" or "AADSTS70046" =>
+                "AADSTS50126" or "AADSTS70008" or "AADSTS700082" or "AADSTS700084" or "AADSTS70046" or
+                "AADSTS50053" or "AADSTS50074" or "AADSTS50078" =>
                     (RootCauseArea.AccountSession, RootCausePriority.ReviewFirst),
                 "80090011" or "80090016" or "80090030" or "80090031" or "80090034" =>
                     (RootCauseArea.Cryptography, RootCausePriority.ReviewNext),
@@ -381,6 +389,36 @@ internal static class RootCauseAnalyzer
         var separate = Run(healthy, none, d: TpmBitLockerSnapshot.Unknown with
             { OsVolumeConversion = "FULLY_ENCRYPTED", OsVolumeProtection = "OFF" });
         var wrong = Run(mismatch, policy, own: false);
+        // Every additional catalog code must be explicitly mapped and retain
+        // its offline-code source; no local fault or repair authorization.
+        var catalogCases = new Dictionary<string, RootCauseArea>(StringComparer.Ordinal)
+        {
+            ["AADSTS50020"] = RootCauseArea.AccountOrServiceAccess,
+            ["AADSTS50053"] = RootCauseArea.AccountSession,
+            ["AADSTS50005"] = RootCauseArea.AccessPolicy,
+            ["AADSTS50097"] = RootCauseArea.DeviceTrust,
+            ["AADSTS50105"] = RootCauseArea.ApplicationAccess,
+            ["AADSTS50129"] = RootCauseArea.DeviceTrust,
+            ["AADSTS500212"] = RootCauseArea.AccessPolicy,
+            ["AADSTS500213"] = RootCauseArea.AccessPolicy,
+            ["AADSTS53002"] = RootCauseArea.AccessPolicy,
+            ["AADSTS530035"] = RootCauseArea.AccessPolicy,
+            ["AADSTS65001"] = RootCauseArea.ApplicationAccess,
+            ["AADSTS700016"] = RootCauseArea.ApplicationAccess,
+            ["AADSTS50074"] = RootCauseArea.AccountSession,
+            ["AADSTS50078"] = RootCauseArea.AccountSession
+        };
+        if (!catalogCases.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(EntraErrorCatalog.Codes)) return false;
+        foreach (var pair in catalogCases)
+        {
+            var result = Run(healthy, none with { ErrorCode = pair.Key });
+            if (result.Candidates.Length != 1 ||
+                result.Candidates[0] is not { Priority: RootCausePriority.ReviewFirst } candidate ||
+                candidate.Area != pair.Value || candidate.Evidence.Length != 1 ||
+                candidate.Evidence[0].Source != RootCauseSource.ErrorGuide ||
+                !candidate.Evidence[0].Text.StartsWith(pair.Key + " — ", StringComparison.Ordinal))
+                return false;
+        }
         return Has(Run(healthy with { WebView2State = "PRESENT" }, teams, runtime: runtime), RootCauseArea.WebView2) &&
             !Has(Run(healthy, teams, runtime: runtime with { Machine = new("PRESENT", "142.0.1.2"), MachineFile = pe }), RootCauseArea.WebView2) &&
             !Has(Run(healthy, teams, runtime: runtime with { User = new("UNKNOWN", "UNKNOWN") }), RootCauseArea.WebView2) &&
