@@ -1,6 +1,7 @@
 # Disposable GitHub-hosted Windows only. Do not alter UAC, listener, firewall,
 # logon policy, existing accounts or production guards. Temporarily trust only
-# the independently identified local RDP listener leaf in CurrentUser Root.
+# the independently identified local RDP listener leaf in LocalMachine Root
+# on this isolated hosted VM only; verify removal in finally.
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:GITHUB_REPOSITORY -cne 'sgennadi/Microsoft365AuthRepair' -or
@@ -124,15 +125,17 @@ function InvokeLabCertutil([string]$Arguments) {
         $stderr=$process.StandardError.ReadToEndAsync()
         if (-not $process.WaitForExit(15000)) {
             $process.Kill(); [void]$process.WaitForExit(5000)
+            Write-Host 'LAB_CERT_STORE_TIMEOUT=true'
             throw 'Certificate-store operation timed out; no prompt approved.'
         }
         if ($process.ExitCode -ne 0) { throw 'Certificate-store operation failed.' }
     } finally {$process.Dispose()}
 }
 function HasLabTrust {
-    return [bool]@(Get-ChildItem Cert:\CurrentUser\Root -ErrorAction Stop | Where-Object {$_.Thumbprint -ieq $listenerHash}).Count
+    return [bool]@(Get-ChildItem Cert:\LocalMachine\Root -ErrorAction Stop | Where-Object {$_.Thumbprint -ieq $listenerHash}).Count
 }
 function PrepareLabTrust {
+    if (-not $admin) { throw 'Administrative disposable runner required for isolated lab trust.' }
     $script:listenerHash=LocalListenerHash
     $store=[Security.Cryptography.X509Certificates.X509Store]::new('Remote Desktop','LocalMachine')
     try {
@@ -161,12 +164,17 @@ function PrepareLabTrust {
     if (-not (HasLabTrust)) {
         $certPath=Join-Path $root 'listener-public.cer'
         [IO.File]::WriteAllBytes($certPath,$labCert.RawData)
-        # Record cleanup obligation before the store operation. Do not force,
-        # auto-approve or override a certificate-store prompt.
+        # Use the administrator-managed machine store on the disposable VM.
+        # This is explicit trust provisioning of the locally verified leaf,
+        # not disabling verification or accepting an unknown remote peer.
+        # No force flags or prompt approval. Existing roots are untouched.
         $script:addedTrust=$true
-        InvokeLabCertutil ('-user -addstore Root "'+$certPath+'"')
+        $script:stage='RDP_CERT_MACHINE_STORE_ADD'
+        Write-Host 'LAB_CERT_MACHINE_STORE_ADD_BEGIN=true'
+        InvokeLabCertutil ('-addstore Root "'+$certPath+'"')
         Write-Host 'LAB_CERT_TRUST_ADDED=true'
     } else { Write-Host 'LAB_CERT_TRUST_ALREADY_PRESENT=true' }
+    $script:stage='RDP_CERT_CHAIN_RECHECK'
     if (-not (HasLabTrust) -or (LocalListenerHash) -cne $listenerHash) { throw 'Exact trust or listener binding changed.' }
     $chain=[Security.Cryptography.X509Certificates.X509Chain]::new()
     try {
@@ -177,8 +185,8 @@ function PrepareLabTrust {
 }
 function RemoveLabTrust {
     if ($addedTrust -and $listenerHash) {
-        if (HasLabTrust) { InvokeLabCertutil ('-user -delstore Root '+$listenerHash) }
-        if (HasLabTrust) { throw 'Temporary certificate remains in user trust.' }
+        if (HasLabTrust) { InvokeLabCertutil ('-delstore Root '+$listenerHash) }
+        if (HasLabTrust) { throw 'Temporary certificate remains in machine trust.' }
         Write-Host 'LAB_CERT_TRUST_REMOVED=true'
     }
 }
@@ -453,7 +461,7 @@ try {
     if (Test-Path -LiteralPath $root) { try {Remove-Item -LiteralPath $root -Recurse -Force} catch {$cleanup=$false} }
     $id.Dispose()
     Write-Host "LAB_OUTCOME=$outcome; LAB_CLEANUP_VERIFIED=$cleanup"
-    if ($env:GITHUB_STEP_SUMMARY) { @('## Stable 1.0.13 ordinary desktop lab',"- Outcome: $outcome","- Cleanup verified: $cleanup",'- Strict RDP authentication; exact temporary current-user listener trust must be removed. No UAC, listener policy, or production guard changes. Only actual worker exit 0 with verified context and cleanup is PASS.') | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
+    if ($env:GITHUB_STEP_SUMMARY) { @('## Stable 1.0.13 ordinary desktop lab',"- Outcome: $outcome","- Cleanup verified: $cleanup",'- Strict RDP authentication; exact temporary machine listener trust on disposable VM must be removed. No UAC, listener policy, or production guard changes. Only actual worker exit 0 with verified context and cleanup is PASS.') | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
 }
 if ($outcome -cne 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' -or -not $cleanup) {exit 1}
 exit 0
