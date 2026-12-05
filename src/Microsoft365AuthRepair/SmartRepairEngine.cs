@@ -238,7 +238,8 @@ internal static class SmartRepairEngine
         RepairPreflight? preflight, bool ownDesktopAccount,
         TpmBitLockerSnapshot? deviceProtection, SignInScenarioEvidence evidence,
         bool completeScan, bool reportedWorking = false,
-        WebView2RuntimeSnapshot? webView2 = null)
+        WebView2RuntimeSnapshot? webView2 = null,
+        OutlookProcessSnapshot? outlookProcesses = null)
     {
         var basic = Evaluate(wam, office, preflight, ownDesktopAccount, deviceProtection);
         if (!completeScan || !ownDesktopAccount || preflight?.CurrentUserContext == false)
@@ -354,7 +355,8 @@ internal static class SmartRepairEngine
         // context, incomplete-scan, policy, account, network and history gates
         // remain authoritative.
         if (evidence.HasOutlookScenario)
-            return OutlookLoadingAnalyzer.Review(wam, evidence, webView2);
+            return OutlookDecisionEvidence.Enrich(
+                OutlookLoadingAnalyzer.Review(wam, evidence, webView2), evidence, outlookProcesses);
 
         // Keep earlier explicit error, history and infrastructure gates.
         // A concrete local WebView2 finding warrants review, not a repair.

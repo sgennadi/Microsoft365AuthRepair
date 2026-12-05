@@ -119,7 +119,8 @@ internal static class RootCauseAnalyzer
     internal static RootCauseAssessment Evaluate(WamHealthResult wam, OfficeLicenseSnapshot? office,
         OfficeActivationHealth? activation, RepairPreflight? preflight, TpmBitLockerSnapshot? device,
         SignInScenarioEvidence scenario, bool ownContext, bool completeScan, bool reportedWorking,
-        WebView2RuntimeSnapshot? webView2 = null)
+        WebView2RuntimeSnapshot? webView2 = null,
+        OutlookProcessSnapshot? outlookProcesses = null)
     {
         if (!ownContext || preflight?.CurrentUserContext == false)
             return new(RootCauseCoverage.WrongScope, [], []);
@@ -283,6 +284,10 @@ internal static class RootCauseAnalyzer
             if (scenario.HasOutlookScenario)
                 Add(RootCauseArea.OutlookClient, RootCausePriority.Possible, RootCauseSource.UserReported,
                     OutlookLoadingAnalyzer.Describe(scenario.Outlook));
+            if (completeScan && !reportedWorking &&
+                OutlookDecisionEvidence.Observation(scenario, outlookProcesses) is { } observation)
+                Add(RootCauseArea.OutlookClient, RootCausePriority.ReviewNext, RootCauseSource.LocalObservation,
+                    observation);
             if (scenario.ClassicOutlook == SignInTrial.Fails || scenario.NewOutlook == SignInTrial.Fails)
                 User(RootCauseArea.OutlookClient, RootCausePriority.Possible,
                     "Desktop Outlook sign-in failure reported.",

@@ -199,6 +199,7 @@ internal static class Program
                     ("Current-user profile health, fixed cache paths and cleanup guards", UserProfileHealth.SelfTest),
                     ("Outlook tools user context and safe plans", OutlookToolsService.SelfTest),
                     ("Outlook process health bounded window observation and protocol", OutlookProcessHealth.SelfTest),
+                    ("Smart Repair 7.0 Outlook evidence freshness and no escalation", OutlookDecisionEvidence.SelfTest),
                     ("Classic Outlook profile and Autodiscover categorical read-only evidence", ClassicOutlookProfileProbe.SelfTest),
                     ("Autodiscover network plan, credential-free transport and status classification", OutlookAutodiscoverProbe.SelfTest),
                     ("Autodiscover network opt-in controls and user isolation", OutlookAutodiscoverForm.SelfTest),
