@@ -197,10 +197,11 @@ internal static class RootCauseAnalyzer
                 "Расхождение с HTTPS-временем выше допустимого; проверьте Windows Time.",
                 "פער השעון חורג מהטווח; בדוק Windows Time.");
         if (preflight?.MicrosoftLoginReachable == false)
-            Local(RootCauseArea.Network, RootCausePriority.ReviewFirst,
-                "Microsoft login transport did not complete; this does not prove a Microsoft outage.",
-                "Проверка соединения с Microsoft не завершилась; это не доказывает сбой Microsoft.",
-                "בדיקת החיבור ל-Microsoft נכשלה; אין זו הוכחה לתקלה בענן.");
+        {
+            var review = NetworkAssessment.ForLoginReview(preflight.LoginTransport);
+            Add(RootCauseArea.Network, RootCausePriority.ReviewFirst, RootCauseSource.LocalObservation,
+                review.Heading + ". " + review.Explanation);
+        }
         if (preflight?.ProfileHealth is { Context: "CURRENT_USER" } profile)
         {
             string[] requiredPaths = [profile.Hive, profile.ProfileRoot, profile.LocalAppData];

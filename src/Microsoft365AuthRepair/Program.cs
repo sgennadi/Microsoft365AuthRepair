@@ -173,6 +173,7 @@ internal static class Program
                     ("Native AppX evidence, fixed families and strict worker protocol", NativeAppxProbe.SelfTest),
                     ("WAM services viewer", WamServiceForm.SelfTest),
                     ("Microsoft network classification and fixed destinations", MicrosoftNetworkProbe.SelfTest),
+                    ("Network Diagnostics 2.0 interpretation, privacy and Smart Repair guard", NetworkAssessment.SelfTest),
                     ("Network and time viewer", MicrosoftNetworkForm.SelfTest),
                     ("Office subscription activation parser and native-only default", OfficeActivationProbe.SelfTest),
                     ("Explicit optional subscription tool UI", OfficeSubscriptionCheckForm.SelfTest),

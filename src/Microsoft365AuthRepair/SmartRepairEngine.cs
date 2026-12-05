@@ -135,14 +135,11 @@ internal static class SmartRepairEngine
                   "בדוק סנכרון שעון Windows."), false, false);
 
         if (preflight?.MicrosoftLoginReachable == false)
-            return new(SmartRepairAction.ReviewNetwork,
-                T("Microsoft login HTTPS check unavailable", "Сервер входа Microsoft недоступен", "לא ניתן לבדוק גישת HTTPS"),
-                T("The transport probe failed; it might be a proxy, DNS, firewall or temporary connection issue.",
-                  "Проверка HTTPS не удалась. Возможны DNS, proxy, firewall или временная ошибка.",
-                  "ייתכן שיש בעיית רשת, proxy או DNS."),
-                T("Check the work network or VPN; retry diagnosis before cache reset.",
-                  "Проверьте сеть/VPN и повторите диагностику до сброса кешей.",
-                  "בדוק רשת או VPN והפעל שוב את הבדיקה."), false, false);
+        {
+            var review = NetworkAssessment.ForLoginReview(preflight.LoginTransport);
+            return new(SmartRepairAction.ReviewNetwork, review.Heading, review.Explanation,
+                review.NextStep, false, false);
+        }
 
         if (preflight?.Services?.NeedsCoreReview == true)
             return new(SmartRepairAction.ReviewWamServices,

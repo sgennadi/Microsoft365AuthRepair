@@ -47,7 +47,15 @@ internal sealed record MicrosoftNetworkSnapshot(NetworkEndpointResult[] Endpoint
         sb.AppendLine("HTTP 401/404/405 may still show transport reachability; 403/407/429/5xx require review.");
         sb.AppendLine("The HTTPS Date check is advisory, not NTP measurement.");
         sb.AppendLine();
-        foreach (var endpoint in Endpoints) sb.AppendLine(endpoint.Summary());
+        foreach (var endpoint in Endpoints)
+        {
+            if (NetworkAssessment.Valid(endpoint)) sb.AppendLine(endpoint.Summary());
+            var advice = NetworkAssessment.Interpret(endpoint);
+            sb.AppendLine("  " + advice.Heading);
+            sb.AppendLine("  " + advice.Explanation);
+            sb.AppendLine("  " + advice.NextStep);
+            sb.AppendLine();
+        }
         sb.AppendLine();
         sb.AppendLine(Hints.Format());
         sb.AppendLine();
@@ -290,8 +298,8 @@ internal sealed class MicrosoftNetworkForm : Form
     private readonly Label status = UiTheme.Caption(string.Empty);
     private readonly TextBox output = new()
     {
-        Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = false,
-        ScrollBars = ScrollBars.Both, BackColor = SystemColors.Window
+        Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, WordWrap = true,
+        ScrollBars = ScrollBars.Vertical, BackColor = SystemColors.Window
     };
     private readonly Button scan = UiTheme.CreateActionButton(T("Check network", "Проверить сеть", "בדוק רשת"), primary: true);
     private readonly Button copy = UiTheme.CreateActionButton(T("Copy summary", "Копировать сводку", "העתק סיכום"));
@@ -361,9 +369,11 @@ internal sealed class MicrosoftNetworkForm : Form
         {
             var data = await MicrosoftNetworkProbe.CaptureAsync();
             output.Text = data.Format();
-            status.Text = data.Endpoints.All(x => x.Reachable)
-                ? T("HTTPS sample reached. Actual sign-in is not verified.",
-                    "Серверы HTTPS доступны. Вход не подтверждён.", "נקודות HTTPS נגישות; הכניסה לא אומתה.")
+            status.Text = data.Endpoints.Length == MicrosoftNetworkProbe.Hosts.Length &&
+                data.Endpoints.All(x => NetworkAssessment.Interpret(x).Finding == NetworkFinding.HttpsResponse)
+                ? T("HTTPS responses received. See clock and other hints; sign-in is not verified.",
+                    "Получены ответы HTTPS. Проверьте время и другие признаки; вход не подтверждён.",
+                    "התקבלו תשובות HTTPS. בדוק שעון וממצאים נוספים; הכניסה לא אומתה.")
                 : T("Some endpoint checks require review. See the details.",
                     "Часть проверок требует внимания. Смотрите подробности.", "חלק מהבדיקות דורשות סקירה.");
         }
