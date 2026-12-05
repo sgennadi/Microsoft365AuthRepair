@@ -2,7 +2,19 @@
 
 Evidence checkpoint: 2026-12-06. This is a test plan and record, not a release certification. Public Stable v1.0.10 is unchanged. The v1.0.12 acceptance cases in [PILOT-1.0.12.md](PILOT-1.0.12.md) remain applicable.
 
-## Latest verified preview package (Smart Repair 7.7)
+## Frozen field-test candidate (Smart Repair 7.8)
+
+- Exact build source: `115e8e91b3793136e0a9ec8cd5dd137ae9b32898`; runtime version `1.0.13-preview.1`.
+- [CI run 47576423343](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47576423343): normal Windows job 145850889268 succeeded, 42 steps.
+- [Candidate archive 15956541138](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47576423343/artifacts/15956541138). Downloaded outer archive SHA-256: `8bb0f2e1b1cd9427ac20681f0479342dc2a2c7b30fb58e403dab97f9d0338571`. Independently checked ZIP integrity, both inner ZIP digests, each single EXE's PE machine (x64 0x8664, ARM64 0xAA64), all three pilot script digests, and the matching SOURCE-COMMIT.txt. This verifies package consistency, not independent publisher trust.
+- [UI artifact 15957010078](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47576423343/artifacts/15957010078): ZIP integrity and all 27 expected PNGs (nine per language), plus geometry reports verified. Automated viewport checks passed. Actual CI DPI is 96; the full Advanced tools layout is a disabled-controls fixture, not a standard-user execution test. Sampled screenshots were visually inspected.
+- Both Actions artifacts expire 2026-12-19 UTC.
+- Separate [controller job 145851732501](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47576423343/job/145851732501) ended with administrator=True, session=2, production worker exit 19 and BLOCKED_ELEVATED_TOKEN. Overall workflow failed; no controller initialized. Stable publication skipped.
+- Candidate contains the corrected WebView2 package-cleanup protocol from 86138d3, updated What's New and the expanded Advanced layout checks. Freeze this exact archive for Stage A/B instead of continually changing code before field validation. This documentation-only checkpoint does not create a new binary, certify a release candidate, or authorize Stable publication.
+
+Remaining acceptance: actual limited-user WebView2, DPAPI round trip and Outlook process observations; authorized tenant sign-in and sync; native ARM64 execution; 200% display-scale check; independent publisher trust. No new feature work or relaxation of security guards is needed to perform those tests. Earlier build observations below are historical, not substitutes for the frozen candidate.
+
+## Earlier verified preview package (Smart Repair 7.7)
 
 - Exact source: `dfb1efa48833739b46f73bbab50a09dc4b833e7b`.
 - [Windows build 47573930587](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573930587): normal Windows job `145843716450`, 42 successful steps. Includes DPAPI Test, profile diagnosis and the Entra/Hello/TPM changes; package version remains `1.0.13-preview.1`.
