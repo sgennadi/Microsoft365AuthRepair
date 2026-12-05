@@ -306,6 +306,9 @@ internal sealed class OutlookToolsForm : Form
     private readonly DesktopUser target;
     private readonly bool allowedContext;
     private bool working;
+    // Mark an attempt before invoking any potentially changing operation.
+    // A refusal or exception is not proof that nothing changed.
+    internal bool LocalChangeAttempted { get; private set; }
     private OutlookLocalSnapshot? snapshot;
     private AppOperationEntry? pendingHistoryObservation;
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
@@ -462,7 +465,11 @@ internal sealed class OutlookToolsForm : Form
     private async Task OpenRepairSettingsAsync()
     {
         if (working || !repair.Enabled) return;
+        LocalChangeAttempted = true;
         working = true;
+        // Settings is external and may change package state after launch.
+        // Require a fresh Check before enabling another local operation.
+        snapshot = null;
         pendingHistoryObservation = null;
         UpdateButtons();
         status.Text = T("Verifying New Outlook before opening Windows Settings...",
@@ -505,6 +512,7 @@ internal sealed class OutlookToolsForm : Form
         };
         if (MessageBox.Show(this, target.Name + Environment.NewLine + Environment.NewLine + prompt,
             Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+        LocalChangeAttempted = true;
         working = true;
         UpdateButtons();
         status.Text = action == OutlookAction.ResetNew
@@ -525,7 +533,7 @@ internal sealed class OutlookToolsForm : Form
         await RefreshAsync(result);
     }
 
-    internal bool SelfTest() => rootControlsPresent() && !allowedContext &&
+    internal bool SelfTest() => rootControlsPresent() && !allowedContext && !LocalChangeAttempted &&
         !check.Enabled && !classic.Enabled && !modern.Enabled && !migration.Enabled &&
         !repair.Enabled && !autodiscover.Enabled && !reportSignIn.Enabled && !reset.Enabled && reset is LinkLabel &&
         !string.IsNullOrWhiteSpace(reset.AccessibleDescription) &&

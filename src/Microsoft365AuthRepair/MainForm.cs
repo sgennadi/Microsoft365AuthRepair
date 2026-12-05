@@ -617,11 +617,7 @@ internal sealed partial class MainForm : Form
                 }
                 if (lastSmartDecision.Action == SmartRepairAction.ReviewOutlook)
                 {
-                    using var toolsWindow = new OutlookToolsForm(desktopUser, elevated);
-                    toolsWindow.ShowDialog(this);
-                    lastOutlookProcesses = null;
-                    lastRecentHistory = null;
-                    if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+                    await OpenOutlookToolsAsync();
                     return;
                 }
                 if (!lastSmartDecision.SafeToOfferRepair) return;
@@ -678,14 +674,7 @@ internal sealed partial class MainForm : Form
                 if (errorGuide.CloudRepairAttempted && !IsDisposed && !Disposing)
                     await RunDiagnoseAsync();
             };
-            outlookTools.Click += (_, _) =>
-            {
-                if (busy || scope.SelectedIndex != 0) return;
-                using var viewer = new OutlookToolsForm(desktopUser, elevated);
-                viewer.ShowDialog(this);
-                lastOutlookProcesses = null;
-                if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
-            };
+            outlookTools.Click += async (_, _) => await OpenOutlookToolsAsync();
             oneDriveTools.Click += (_, _) =>
             {
                 if (busy || scope.SelectedIndex != 0 || elevated) return;
@@ -923,6 +912,39 @@ internal sealed partial class MainForm : Form
         if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
         RefreshSimpleState();
     }
+
+    private async Task OpenOutlookToolsAsync()
+    {
+        if (busy || scope.SelectedIndex != 0) return;
+        using var viewer = new OutlookToolsForm(desktopUser, elevated);
+        viewer.ShowDialog(this);
+        if (IsDisposed || Disposing) return;
+        // Both entry points must invalidate the same local advisory evidence.
+        lastOutlookProcesses = null;
+        lastRecentHistory = null;
+        if (ShouldRecheckAfterOutlookTools(viewer.LocalChangeAttempted, elevated,
+                desktopUser.Verified && desktopUser.SameAsProcess, scope.SelectedIndex == 0))
+        {
+            // An earlier successful Outlook sign-in is historical after a
+            // potentially changing operation. Preserve its saved history and
+            // unresolved failure/pending-repair evidence for other apps.
+            if (lastReportedTrial == SignInTrial.Works &&
+                lastReportedApplication is SignInApplication.ClassicOutlook or SignInApplication.NewOutlook)
+            {
+                appSignInReportedWorking = false;
+                lastReportedApplication = SignInApplication.Unspecified;
+                lastReportedTrial = SignInTrial.Unknown;
+            }
+            // Read-only post-check, even after a failed or uncertain attempt.
+            // Opening Settings is not proof of repair or a completed Reset.
+            await RunDiagnoseAsync();
+            return;
+        }
+        if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+    }
+
+    private static bool ShouldRecheckAfterOutlookTools(bool attempted, bool elevated, bool ownContext, bool currentScope) =>
+        attempted && !elevated && ownContext && currentScope;
 
     private void OpenGuidedOneDrive()
     {
@@ -1653,7 +1675,12 @@ internal sealed partial class MainForm : Form
         ShouldRecheckAfterRepair(false, false, false) &&
         !ShouldRecheckAfterRepair(true, false, false) &&
         !ShouldRecheckAfterRepair(false, true, false) &&
-        !ShouldRecheckAfterRepair(false, false, true);
+        !ShouldRecheckAfterRepair(false, false, true) &&
+        ShouldRecheckAfterOutlookTools(true, false, true, true) &&
+        !ShouldRecheckAfterOutlookTools(false, false, true, true) &&
+        !ShouldRecheckAfterOutlookTools(true, true, true, true) &&
+        !ShouldRecheckAfterOutlookTools(true, false, false, true) &&
+        !ShouldRecheckAfterOutlookTools(true, false, true, false);
 
     private bool GuidedContextReady()
     {
