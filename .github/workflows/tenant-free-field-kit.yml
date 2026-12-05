@@ -1,0 +1,134 @@
+name: Assemble frozen RC tenant-free field kit
+on:
+  push:
+    branches: [lab/outlook-vm-recovery]
+    paths:
+      - '.github/workflows/tenant-free-field-kit.yml'
+      - 'tests/FieldKit/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - name: Verify pinned build and pilot evidence
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'sgennadi/Microsoft365AuthRepair' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/lab/outlook-vm-recovery') {throw 'Dedicated lab only.'}
+          $api=$env:GITHUB_API_URL+'/repos/sgennadi/Microsoft365AuthRepair'
+          $headers=@{Authorization=('Bearer '+$env:GH_TOKEN);Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'}
+          foreach ($p in @(
+            @{Run=47440275539;Sha='51c2c404d560813f182e5fdf6599326f901b8e8f';Artifact=15898590342;Name='Microsoft365AuthRepair-v1.0.12-rc.1-x64-arm64';Job='windows-publish'}
+            @{Run=47440689273;Sha='7fb3bd143be52db4d39e6af54192c4a80031ef3c';Artifact=15897990784;Name='M365AuthRepair-TenantFree-Pilot';Job='validate'}
+          )) {
+            $run=Invoke-RestMethod -Uri ($api+'/actions/runs/'+$p.Run) -Headers $headers -TimeoutSec 20
+            if ($run.head_sha -cne $p.Sha) {throw 'Wrong source.'}
+            $jobs=@((Invoke-RestMethod -Uri ($api+'/actions/runs/'+$p.Run+'/jobs') -Headers $headers -TimeoutSec 20).jobs | Where-Object {$_.name -ceq $p.Job -and $_.conclusion -ceq 'success'})
+            if ($jobs.Count -ne 1) {throw 'Verified job missing.'}
+            $artifact=Invoke-RestMethod -Uri ($api+'/actions/artifacts/'+$p.Artifact) -Headers $headers -TimeoutSec 20
+            if ($artifact.expired -or $artifact.name -cne $p.Name -or $artifact.workflow_run.id -ne $p.Run -or $artifact.workflow_run.head_sha -cne $p.Sha) {throw 'Wrong or expired artifact.'}
+          }
+          Write-Host 'Pinned candidate and pilot provenance: PASS'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: Microsoft365AuthRepair-v1.0.12-rc.1-x64-arm64
+          run-id: 47440275539
+          github-token: ${{ github.token }}
+          path: rc-input
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: M365AuthRepair-TenantFree-Pilot
+          run-id: 47440689273
+          github-token: ${{ github.token }}
+          path: pilot-input
+      - name: Assemble and verify field kit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $out=New-Item -ItemType Directory -Path 'field-kit'
+          $manifest=[ordered]@{
+            schema='m365-auth-repair-field-kit/v1'
+            rc_source='51c2c404d560813f182e5fdf6599326f901b8e8f'
+            pilot_source='7fb3bd143be52db4d39e6af54192c4a80031ef3c'
+            files=[ordered]@{}
+          }
+          $sums=@(Get-Content -LiteralPath 'rc-input/SHA256SUMS.txt')
+          foreach ($arch in @('win-x64','win-arm64')) {
+            $name='Microsoft365AuthRepair-'+$arch+'.zip'
+            $path=Join-Path 'rc-input' $name
+            $pattern='^([a-fA-F0-9]{64})\s+'+[regex]::Escape($name)+'$'
+            $line=@($sums|Where-Object {$_ -match $pattern})
+            if ($line.Count -ne 1) {throw 'Missing unique checksum.'}
+            $hash=(Get-FileHash -LiteralPath $path).Hash
+            if ($hash -ine [regex]::Match($line[0],$pattern).Groups[1].Value) {throw 'RC archive mismatch.'}
+            $archive=[IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $path).Path)
+            try {
+              if ($archive.Entries.Count -ne 1 -or $archive.Entries[0].FullName -cne 'Microsoft365AuthRepair.exe') {throw 'Unexpected RC contents.'}
+            } finally {$archive.Dispose()}
+            Copy-Item -LiteralPath $path -Destination $out.FullName
+            $manifest.files[$name]=$hash
+          }
+          $pilotFiles=@(Get-ChildItem -LiteralPath 'pilot-input' -Recurse -File -Filter 'Test-M365InteractivePilot.ps1')
+          $docs=@(Get-ChildItem -LiteralPath 'pilot-input' -Recurse -File -Filter 'INTERACTIVE-M365-PILOT.md')
+          if ($pilotFiles.Count -ne 1 -or $docs.Count -ne 1) {throw 'Unexpected pilot artifact.'}
+          foreach ($p in @(
+            @{File=$pilotFiles[0];Source='scripts/Test-M365InteractivePilot.ps1'}
+            @{File=$docs[0];Source='docs/INTERACTIVE-M365-PILOT.md'}
+          )) {
+            $hash=(Get-FileHash -LiteralPath $p.File.FullName).Hash
+            # Current lab branch inherits the exact pinned pilot commit.
+            if ($hash -cne (Get-FileHash -LiteralPath $p.Source).Hash) {throw 'Pilot artifact differs from reviewed source.'}
+            Copy-Item -LiteralPath $p.File.FullName -Destination $out.FullName
+            $manifest.files[$p.File.Name]=$hash
+          }
+          foreach($name in @('Run-TenantFreePilot.ps1','Check.cmd','Guided.cmd','README.txt')) {
+            $p=Join-Path 'tests/FieldKit' $name
+            Copy-Item -LiteralPath $p -Destination $out.FullName
+            $manifest.files[$name]=(Get-FileHash -LiteralPath $p).Hash
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath 'field-kit/bundle-manifest.json' -Encoding utf8
+          $tokens=$null;$errors=$null
+          $ast=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'field-kit/Run-TenantFreePilot.ps1').Path,[ref]$tokens,[ref]$errors)
+          if ($errors.Count) {throw 'Launcher syntax invalid.'}
+          $fn=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Get-NativePackageName'},$true))
+          if ($fn.Count -ne 1) {throw 'Architecture function missing.'}
+          . ([scriptblock]::Create($fn[0].Extent.Text))
+          if ((Get-NativePackageName 'X64') -cne 'Microsoft365AuthRepair-win-x64.zip' -or (Get-NativePackageName 'Arm64') -cne 'Microsoft365AuthRepair-win-arm64.zip') {throw 'Architecture selection invalid.'}
+          $refused=$false
+          try {Get-NativePackageName 'X86'|Out-Null} catch {$refused=$true}
+          if (-not $refused) {throw 'Unsupported architecture accepted.'}
+          Write-Host 'Both packages, pilot integrity, launcher syntax and architecture mapping: PASS'
+      - name: Exercise actual launcher elevated refusal and report persistence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $global:PSNativeCommandUseErrorActionPreference=$false
+          $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+          try {
+            if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {throw 'Expected elevated runner.'}
+          } finally {$identity.Dispose()}
+          & pwsh -NoProfile -File ./field-kit/Run-TenantFreePilot.ps1
+          $code=$LASTEXITCODE
+          $reports=@(Get-ChildItem -LiteralPath 'field-kit' -Filter 'M365-Pilot-Report-*.json' -File)
+          if ($code -ne 19 -or $reports.Count -ne 1) {throw 'Elevated refusal/report not verified.'}
+          $r=ConvertFrom-Json -InputObject (Get-Content -LiteralPath $reports[0].FullName -Raw)
+          if ($r.pilot_exit -ne 19 -or $r.pilot.harness -cne 'BLOCKED_ADMIN_OR_NONINTERACTIVE' -or $r.pilot.package_cleanup -cne 'NOT_CREATED' -or $r.pilot.scope -cne 'TENANT_FREE') {throw 'Incorrect blocked report.'}
+          Remove-Item -LiteralPath $reports[0].FullName -Force
+          if (@(Get-ChildItem -LiteralPath 'field-kit' -File).Count -ne 9) {throw 'Unexpected kit contents.'}
+          Write-Host 'Elevated launcher refusal and categorical report persistence: PASS. Ordinary user not tested.'
+          exit 0
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: M365AuthRepair-v1.0.12-rc.1-TenantFree-FieldKit
+          path: field-kit/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
