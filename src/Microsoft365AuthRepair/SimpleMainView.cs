@@ -354,12 +354,12 @@ internal sealed partial class MainForm
         }
         if (lastSmartDecision?.Action == SmartRepairAction.ReviewOneDrive && !appSignInReportedWorking)
         {
-            OpenGuidedOneDrive();
+            await OpenOneDriveToolsAsync(requireGuided: true);
             return;
         }
         if (lastSmartDecision?.Action == SmartRepairAction.ReviewTeams && !appSignInReportedWorking)
         {
-            OpenGuidedTeams();
+            await OpenTeamsToolsAsync(requireGuided: true);
             return;
         }
         if (CanSimpleRepair(lastSmartDecision, lastDiagnosticComplete,
