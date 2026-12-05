@@ -591,8 +591,9 @@ internal sealed partial class MainForm : Form
                     if (elevated || !desktopUser.SameAsProcess) return;
                     using var viewer = new LocalRepairHistoryForm();
                     viewer.ShowDialog(this);
-                    lastRecentHistory = null;
-                    if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+                    // A history report may supersede prior failures. Re-read
+                    // it through Check instead of dropping a history hold.
+                    if (!IsDisposed && !Disposing) await RunDiagnoseAsync();
                     return;
                 }
                 if (lastSmartDecision.Action == SmartRepairAction.ReviewOneDrive)
@@ -1196,6 +1197,10 @@ internal sealed partial class MainForm : Form
             lastPreflight, ownSession, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
             lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime, outlook);
+        if (scope.SelectedIndex == 0 && !elevated && desktopUser.Verified && desktopUser.SameAsProcess &&
+            lastDiagnosticComplete && !appSignInReportedWorking)
+            lastSmartDecision = RecentRepairAdvice.DeferRepeatedWam(lastSmartDecision,
+                lastRecentHistory?.Wam, AppSignInAttribution.Target(signInScenario), DateTimeOffset.UtcNow);
         // Explanatory only: the existing SmartRepairDecision remains the
         // sole recommendation/repair gate. Never dispatch from a ranked hint.
         var causes = RootCauseAnalyzer.Evaluate(report, lastOfficeLicense, lastOfficeActivation,
@@ -1918,8 +1923,24 @@ internal sealed partial class MainForm : Form
             {
                 var history = await ReadOnlyDiagnosticScan.StartHistory(desktopUser).WaitAsync(TimeSpan.FromSeconds(3));
                 var kind = reinstall ? GuidedRepairKind.Deep : full ? GuidedRepairKind.Reset : GuidedRepairKind.Reregister;
+                // History might have changed since Check. Do not dispatch a
+                // guided repeat if the fresh, bounded read now defers it.
+                if (guided && lastSmartDecision is { } currentDecision &&
+                    RecentRepairAdvice.DeferRepeatedWam(currentDecision, history?.Wam,
+                        AppSignInAttribution.Target(signInScenario), DateTimeOffset.UtcNow).Action == SmartRepairAction.ReviewRepairHistory)
+                {
+                    lastRecentHistory = history;
+                    if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+                    return;
+                }
+                if (RecentRepairAdvice.HasRepeatedWamFailure(history?.Wam, kind,
+                        AppSignInAttribution.Target(signInScenario), DateTimeOffset.UtcNow))
+                    historyWarning = Environment.NewLine + Environment.NewLine + UpdateUiText.T(
+                        "Two recent operations for this app were unsuccessful. Review history before repeating; the previous account is not verified.",
+                        "Две недавние операции для этого приложения не помогли. Проверьте историю перед повтором; прежний аккаунт не подтверждён.",
+                        "שתי פעולות אחרונות ליישום זה לא הצליחו. בדוק היסטוריה לפני חזרה; החשבון הקודם לא אומת.");
                 if (RecentRepairAdvice.ForWam(history?.Wam, kind, DateTimeOffset.UtcNow) is { } hint)
-                    historyWarning = Environment.NewLine + Environment.NewLine + hint.Format();
+                    historyWarning += Environment.NewLine + Environment.NewLine + hint.Format();
                 else if (history?.Wam.State != "OK" || history.Wam.Skipped != 0)
                     historyWarning = Environment.NewLine + Environment.NewLine + UpdateUiText.T(
                         "Previous repair history is not fully verified.", "История предыдущих ремонтов подтверждена не полностью.", "היסטוריית התיקונים הקודמים לא אומתה במלואה.");

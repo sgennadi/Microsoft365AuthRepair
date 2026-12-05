@@ -68,6 +68,52 @@ internal static class RecentRepairAdvice
         return state is { } value ? new(row.StartedUtc, LocalRepairHistory.ActionLabel(row.Kind), value) : null;
     }
 
+    // Only a fully readable history and two distinct recent failures of the
+    // same action, explicitly targeted to the same app, justify deferring a
+    // guided suggestion. History is local/user-writable evidence, not an
+    // account match or a security boundary. Manual actions keep their guards.
+    internal static bool HasRepeatedWamFailure(LocalRepairHistoryResult? history,
+        GuidedRepairKind kind, SignInApplication app, DateTimeOffset now)
+    {
+        if (history is not { State: "OK", Skipped: 0 } ||
+            !AppSignInAttribution.IsSpecific(app)) return false;
+        var rows = history.Entries.Where(x => x.Kind == kind && x.TargetApplication == app)
+            .OrderByDescending(x => x.StartedUtc).ThenByDescending(x => x.RunId, StringComparer.Ordinal)
+            .Take(2).ToArray();
+        if (rows.Length != 2 || rows[0].RunId == rows[1].RunId ||
+            rows[0].StartedUtc == rows[1].StartedUtc) return false;
+        return rows.All(x => LocalRepairHistory.Valid(x) && Recent(x.StartedUtc, x.FinishedUtc, now) &&
+            (x.ReportedUtc is null || x.ReportedUtc <= now) &&
+            x.AppSignIn != SignInTrial.Works &&
+            (x.Result == RepairComparisonResult.Failed ||
+             (x.Result == RepairComparisonResult.Completed && x.AppSignIn == SignInTrial.Fails &&
+                x.ReportedApplication == app && x.ReportedUtc is not null)));
+    }
+
+    internal static SmartRepairDecision DeferRepeatedWam(SmartRepairDecision decision,
+        LocalRepairHistoryResult? history, SignInApplication app, DateTimeOffset now)
+    {
+        if (!decision.SafeToOfferRepair || decision.NeedsAdminReview) return decision;
+        GuidedRepairKind? kind = decision.Action switch
+        {
+            SmartRepairAction.ReRegisterWam => GuidedRepairKind.Reregister,
+            SmartRepairAction.ConsiderDeepWamRepair => GuidedRepairKind.Deep,
+            _ => null
+        };
+        if (kind is not { } action || !HasRepeatedWamFailure(history, action, app, now)) return decision;
+        return new(SmartRepairAction.ReviewRepairHistory,
+            UpdateUiText.T("Review repeated unsuccessful repairs", "Проверьте повторные неудачные ремонты", "בדוק תיקונים חוזרים שלא הצליחו"),
+            AppSignInAttribution.Label(app) + " — " + LocalRepairHistory.ActionLabel(action) + Environment.NewLine +
+                UpdateUiText.T(
+                    "Two recent recorded operations of this kind failed or were followed by a reported sign-in failure in this Windows profile. The prior Microsoft account and current cause are not verified.",
+                    "Две недавние операции этого типа завершились ошибкой или после них был указан сбой входа в этом профиле Windows. Прежний аккаунт Microsoft и текущая причина не подтверждены.",
+                    "שתי פעולות אחרונות מסוג זה נכשלו או שלאחריהן דווח על כשל כניסה בפרופיל Windows זה. החשבון הקודם והגורם הנוכחי לא אומתו."),
+            UpdateUiText.T(
+                "Review Repair History, the current error and actual app sign-in. Do not repeat the same guided action automatically. An explicitly requested manual operation still requires its existing checks and confirmation.",
+                "Проверьте Repair History, текущую ошибку и фактический вход. Не повторяйте автоматически ту же рекомендацию. Ручная операция по-прежнему требует существующих проверок и подтверждения.",
+                "בדוק היסטוריית תיקונים, שגיאה נוכחית וכניסה בפועל. אין לחזור אוטומטית על אותה פעולה מונחית. פעולה ידנית עדיין מחייבת בדיקות ואישור."), false, false);
+    }
+
     internal static RecentRepairHint? ForApp(AppOperationHistoryRead? history, SignInApplication app, bool runtime, DateTimeOffset now)
     {
         if (history is not { State: "OK" }) return null;
@@ -146,6 +192,32 @@ internal static class RecentRepairAdvice
             .ReportSignIn(SignInTrial.Fails, now.AddMinutes(-30))!;
         var futureReport = done.TryReportApplication(SignInApplication.NewOutlook, SignInTrial.Works, now.AddMinutes(1))!;
         var snapshot = new RecentRepairSnapshot(Wam(failed), Apps(teamFail, runtime, classic), new("PRESENT", one));
+        var target = SignInApplication.NewOutlook;
+        var earlier = RepairComparison.Start(GuidedRepairKind.Reregister, Guid.NewGuid().ToString("N"), null, now.AddHours(-4))
+            .Finish(true, now.AddHours(-3)) with { TargetApplication = target };
+        var later = RepairComparison.Start(GuidedRepairKind.Reregister, Guid.NewGuid().ToString("N"), null, now.AddHours(-2))
+            .Finish(false, now.AddHours(-1)) with { TargetApplication = target };
+        var laterFailed = later.TryReportApplication(target, SignInTrial.Fails, now.AddMinutes(-30))!;
+        var laterWorked = laterFailed.TryReportApplication(target, SignInTrial.Works, now.AddMinutes(-15))!;
+        var guided = new SmartRepairDecision(SmartRepairAction.ReRegisterWam, "heading", "reason", "next", true, false);
+        var review = DeferRepeatedWam(guided, Wam(earlier, laterFailed), target, now);
+        if (!HasRepeatedWamFailure(Wam(earlier, laterFailed), GuidedRepairKind.Reregister, target, now) ||
+            HasRepeatedWamFailure(Wam(earlier, later), GuidedRepairKind.Reregister, target, now) ||
+            HasRepeatedWamFailure(Wam(earlier, laterWorked), GuidedRepairKind.Reregister, target, now) ||
+            HasRepeatedWamFailure(Wam(earlier, earlier), GuidedRepairKind.Reregister, target, now) ||
+            HasRepeatedWamFailure(Wam(earlier, laterFailed), GuidedRepairKind.Reregister, SignInApplication.Teams, now) ||
+            HasRepeatedWamFailure(Wam(earlier, laterFailed), GuidedRepairKind.Reregister, SignInApplication.Multiple, now) ||
+            HasRepeatedWamFailure(Wam(earlier, laterFailed), GuidedRepairKind.Deep, target, now) ||
+            HasRepeatedWamFailure(new([earlier, laterFailed], "OK", 1), GuidedRepairKind.Reregister, target, now) ||
+            HasRepeatedWamFailure(Wam(earlier, laterFailed), GuidedRepairKind.Reregister, target, now.AddDays(8)) ||
+            HasRepeatedWamFailure(Wam(earlier, laterFailed), GuidedRepairKind.Reregister, target, now.AddHours(-1)) ||
+            review.Action != SmartRepairAction.ReviewRepairHistory || review.SafeToOfferRepair || review.NeedsAdminReview ||
+            DeferRepeatedWam(guided with { NeedsAdminReview = true }, Wam(earlier, laterFailed), target, now) !=
+                (guided with { NeedsAdminReview = true }) ||
+            DeferRepeatedWam(guided with { SafeToOfferRepair = false }, Wam(earlier, laterFailed), target, now) !=
+                (guided with { SafeToOfferRepair = false }) ||
+            DeferRepeatedWam(guided with { Action = SmartRepairAction.ReviewNetwork }, Wam(earlier, laterFailed), target, now) !=
+                (guided with { Action = SmartRepairAction.ReviewNetwork })) return false;
         return ForWam(Wam(start), GuidedRepairKind.Reregister, now)?.State == RecentRepairState.CompletionUnverified &&
             ForWam(Wam(failed), GuidedRepairKind.Reregister, now)?.State == RecentRepairState.CommandFailed &&
             ForWam(Wam(done), GuidedRepairKind.Reregister, now)?.State == RecentRepairState.SignInUnverified &&
