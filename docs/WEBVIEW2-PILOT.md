@@ -1,5 +1,21 @@
 # WebView2 interactive Windows VM pilot
 
+## Main CI integration: WebView2 and DPAPI — 2026-12-06
+
+The first integrated [main CI run 47584353015](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47584353015) completed all three jobs successfully. The tested source is `49004ffc0193e6a9d577a5cb207be84e6588949b`; both ordinary desktop jobs verified the current-run x64 ZIP SHA-256 `f1dfca23983fe6ceb7fc1ce0827830e065037351d58debc0dc55396c1da869fd`. This is a newly built CI artifact with the same application source as the published Stable, not a byte-identical copy of its public ZIP.
+
+| Job | WebView2 | DPAPI | Lab cleanup |
+| --- | --- | --- | --- |
+| [Normal Windows build, 145875810396](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47584353015/job/145875810396) | Build and regression checks PASS | Protocol and guard checks PASS | N/A |
+| [Server 2022 x64, 145876491606](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47584353015/job/145876491606) | PASS | PASS | PASS |
+| [Server 2025 x64, 145876491628](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47584353015/job/145876491628) | PASS | PASS | PASS |
+
+Both interactive jobs recorded protocol 2, all context/package checks true, `webview2_exit=0`, `webview2_outcome=CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED`, `dpapi_exit=0`, `dpapi_state=Passed`, `dpapi_error=00000000`, `dpapi_protocol_verified=true`, `dpapi_stderr_empty=true`, `context_reverified=true` and `BOTH_WORKERS_VERIFIED`. Both reported removal of temporary certificate trust and verified lab cleanup.
+
+The active DPAPI worker protected and unprotected a generated in-memory sample under a fresh standard local account and verified data equality. Exit zero by itself would not count as a successful round trip. This does not verify recovery of existing DPAPI data, domain master-key backup, damaged profiles, or Microsoft 365 sign-in. No tenant or production accounts were used. Windows 11, native ARM64, missing-Runtime installation, real Outlook/Teams/OneDrive sign-in and sync, actual 200% DPI and independent publisher trust remain separate.
+
+The ongoing trusted-main CI now tests current-build packages on both hosted Windows Server images. The fixed public Stable WebView2 evidence below remains separately applicable to its exact release digest. The published v1.0.13 tag and assets are unchanged; this evidence update does not publish a new release.
+
 ## Published Stable x64: hosted ordinary-user controller acceptance — 2026-12-06
 
 The original elevated-token result is superseded for this exact Stable x64 package by a successful separate, real interactive desktop test. The release tag and production EXE have not changed.
@@ -17,7 +33,7 @@ Both receipts recorded `sid_match=true`, `session_match=true`, `ordinary_token=t
 
 The administrator's original Explorer was elevated. RDP had an untrusted default self-issued certificate. The successful isolated lab validated the exact existing local listener certificate, the local hostname and certificate purpose; temporarily added that specific leaf to LocalMachine Root on the disposable hosted VM; verified the chain; and kept strict server authentication and NLA. It created a unique expiring standard local account and a separate actual RDP desktop, ran the worker there, then removed the temporary trust and account/profile/task/scratch data. Both jobs reported `LAB_CERT_TRUST_REMOVED=true` and `LAB_CLEANUP_VERIFIED=True`. This is test infrastructure only, not a repair to apply on production PCs.
 
-Scope: actual packaged x64 WebView2 controller initialization/closure and cleanup now PASS on these two Windows Server images. The fixed-release lab remains separate from the historical main build workflow; it does not certify future binaries. Windows 11 field validation, native ARM64 execution, clean missing-Runtime installation in a standard-user desktop, DPAPI positive round trip, actual Outlook/Teams/OneDrive/tenant sign-in and sync, 200% display scaling and independent publisher trust remain separate acceptance cases.
+Scope: actual packaged x64 WebView2 controller initialization/closure and cleanup now PASS on these two Windows Server images. This historical fixed-release lab is distinct from the subsequently integrated main CI described above; it does not certify future binaries. Windows 11 field validation, native ARM64 execution, clean missing-Runtime installation in a standard-user desktop, DPAPI positive round trip, actual Outlook/Teams/OneDrive/tenant sign-in and sync, 200% display scaling and independent publisher trust remain separate acceptance cases.
 
 ## Historical hosted negative coverage
 

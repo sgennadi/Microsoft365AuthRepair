@@ -6,7 +6,7 @@ A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM
 
 > v1.0.13 promotes the verified Smart Repair 7.8 candidate with unchanged repair and security guards. The final-version build and release asset validation passed; v1.0.13 is publicly available. The download links below always point to the latest actually published Stable.
 
-See [v1.0.13 release notes](docs/releases/v1.0.13.md), [field acceptance](docs/PILOT-1.0.13.md) and [previous Stable v1.0.10](https://github.com/sgennadi/Microsoft365AuthRepair/releases/tag/v1.0.10) for rollback. The earlier hosted elevated-token WebView2 refusal was resolved for the exact published x64 package: [actual ordinary-user controller initialization and cleanup passed on Windows Server 2022 and 2025](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47583307873). See the [scope and evidence](docs/WEBVIEW2-PILOT.md); other field acceptance cases remain separate.
+See [v1.0.13 release notes](docs/releases/v1.0.13.md), [field acceptance](docs/PILOT-1.0.13.md) and [previous Stable v1.0.10](https://github.com/sgennadi/Microsoft365AuthRepair/releases/tag/v1.0.10) for rollback. The earlier hosted elevated-token WebView2 refusal was resolved for the exact published x64 package: [actual ordinary-user controller initialization and cleanup passed on Windows Server 2022 and 2025](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47583307873). The [integrated main CI]( https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47584353015) subsequently passed both actual WebView2 and DPAPI current-user round trips on newly built x64 packages on both Windows Server images. See the [scope and evidence](docs/WEBVIEW2-PILOT.md); other field acceptance cases remain separate.
 
 ## Download (published Stable)
 
@@ -17,7 +17,7 @@ See [v1.0.13 release notes](docs/releases/v1.0.13.md), [field acceptance](docs/P
 
 [Latest Stable](https://github.com/sgennadi/Microsoft365AuthRepair/releases/latest) · [SHA-256 checksums](https://github.com/sgennadi/Microsoft365AuthRepair/releases/latest/download/SHA256SUMS.txt) · [Release notes](https://github.com/sgennadi/Microsoft365AuthRepair/releases/latest)
 
-Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separate .NET runtime is required. The application targets Windows x64/ARM64 with a declared Windows platform floor of 10.0.17763 (Windows 10 LTSC 2019); supported operating-system servicing and actual API availability still matter. CI runs on Windows Server 2025; older Windows builds and physical ARM64 require validation.
+Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separate .NET runtime is required. The application targets Windows x64/ARM64 with a declared Windows platform floor of 10.0.17763 (Windows 10 LTSC 2019); supported operating-system servicing and actual API availability still matter. The build runs on Windows Server 2025, with actual ordinary-user x64 WebView2 and DPAPI tests on Server 2022 and 2025; Windows client builds and native ARM64 execution require separate validation.
 
 ## Features
 
