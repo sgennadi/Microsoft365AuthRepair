@@ -1,5 +1,3 @@
-using System.Text.RegularExpressions;
-
 namespace Microsoft365AuthRepair;
 
 // Only fixed, non-identifying values are accepted from dsregcmd /status.
@@ -14,19 +12,15 @@ internal sealed record EntraKeySignals(
     // NgcSet=NO can be expected for a user without Windows Hello.
     private static string Read(string input, string name, params string[] allowed)
     {
-        var result = Regex.Match(input,
-            @"(?im)^\s*" + Regex.Escape(name) + @"\s*:\s*([A-Za-z_]+)",
-            RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
-        if (!result.Success) return "UNKNOWN";
-        var token = result.Groups[1].Value.ToUpperInvariant();
+        var token = WindowsJoinEvidence.ReadField(input, name);
         return allowed.Contains(token, StringComparer.Ordinal) ? token : "UNKNOWN";
     }
 
-    internal static EntraKeySignals FromReport(string report) => new(
+    internal static EntraKeySignals FromReport(string report, bool currentDesktopContext = true) => new(
         Read(report, "TpmProtected", "YES", "NO"),
         Read(report, "KeySignTest", "PASSED", "FAILED"),
         Read(report, "AadRecoveryEnabled", "YES", "NO"),
-        Read(report, "NgcSet", "YES", "NO"));
+        currentDesktopContext ? Read(report, "NgcSet", "YES", "NO") : "UNKNOWN");
 
     internal static bool SelfTest()
     {
@@ -45,6 +39,14 @@ internal sealed record EntraKeySignals(
             unknown.KeySignTest == "UNKNOWN" && unknown.NgcSet == "UNKNOWN" &&
             unknown.TpmProtected == "UNKNOWN" &&
             unknown.AadRecoveryEnabled == "UNKNOWN" &&
+            FromReport("KeySignTest: PASSED\nKeySignTest: FAILED").KeySignTest == "UNKNOWN" &&
+            FromReport("KeySignTest: FAILED extra").KeySignTest == "UNKNOWN" &&
+            FromReport("NgcSet: YES\nNgcSet: NO").NgcSet == "UNKNOWN" &&
+            FromReport("NgcSet:\nYES").NgcSet == "UNKNOWN" &&
+            FromReport("TpmProtected: YES123").TpmProtected == "UNKNOWN" &&
+            FromReport("KeySignTest: PASSED\nKeySignTest: PASSED").KeySignTest == "PASSED" &&
+            FromReport(source, false).NgcSet == "UNKNOWN" &&
+            FromReport(source, false).KeySignTest == "PASSED" &&
             !good.ToString().Contains("PRIVATE_DEVICE_ID", StringComparison.Ordinal) &&
             !good.ToString().Contains("PRIVATE_NGC_KEY_ID", StringComparison.Ordinal);
     }

@@ -70,7 +70,7 @@ internal static class WamHealthAnalysis
         if (teams == "PRESENT" && teamsVersion == "UNKNOWN") teams = "UNKNOWN";
         var teamsStatus = currentDesktopContext && teams == "PRESENT" ? ReadValue(raw, "NewTeamsPackageStatus") : "UNKNOWN";
         teamsStatus = teamsStatus is "OK" or "ATTENTION" ? teamsStatus : "UNKNOWN";
-        var deviceKeys = EntraKeySignals.FromReport(raw);
+        var deviceKeys = EntraKeySignals.FromReport(raw, currentDesktopContext);
         var hasCloudRejection = raw.Contains("AADSTS50155", StringComparison.OrdinalIgnoreCase);
         var brokerMissing = Begins(broker, "MISSING");
         var brokerPresent = Begins(broker, "PRESENT");
@@ -126,10 +126,14 @@ internal static class WamHealthAnalysis
         // over attempts to remove Office/WAM sign-in data.
         if (deviceKeys.NeedsReview)
         {
-            findings.Add(T(
-                "Entra device-key signing failed or Windows has marked the device for key recovery.",
-                "Проверка подписи ключом устройства Entra не прошла либо Windows требуется восстановить регистрацию ключа.",
-                "בדיקת מפתח Entra נכשלה או שנדרש שחזור מפתחות."));
+            if (deviceKeys.KeySignTest == "FAILED")
+                findings.Add(T("Entra device-key signing test reported FAILED.",
+                    "Проверка подписи ключом устройства Entra вернула FAILED.",
+                    "בדיקת חתימת מפתח מכשיר Entra דיווחה על כשל."));
+            if (deviceKeys.AadRecoveryEnabled == "YES")
+                findings.Add(T("Windows reports device-key recovery enabled (AadRecoveryEnabled).",
+                    "Windows сообщает о включённом восстановлении ключа устройства (AadRecoveryEnabled).",
+                    "Windows דיווח על שחזור מפתח מכשיר מופעל (AadRecoveryEnabled)."));
             advice.Add(T(
                 "Ask IT to review Entra device registration and dsregcmd key diagnostics. KeySignTest requires elevation; no output is not a failure. Do not clear TPM or remove key containers.",
                 "Проверьте с IT регистрацию устройства и KeySignTest через dsregcmd. Для проверки нужны права администратора; отсутствие результата не означает ошибку. Не очищайте TPM и ключи.",
@@ -400,7 +404,7 @@ internal static class WamHealthAnalysis
                 deviceKeys.KeySignTest == "PASSED" && deviceKeys.AadRecoveryEnabled == "NO" ?
                     WamSignalState.Good : WamSignalState.Unknown),
             new("NgcSet", "Windows Hello",
-                deviceKeys.NgcSet == "YES" ? T("Configured", "Настроен", "מוגדר") :
+                deviceKeys.NgcSet == "YES" ? T("Configured (not tested)", "Настроен (не проверен)", "מוגדר (לא נבדק)") :
                 deviceKeys.NgcSet == "NO" ? T("Not configured", "Не настроен", "לא מוגדר") : unknown,
                 deviceKeys.NgcSet == "YES" ? WamSignalState.Good :
                 deviceKeys.NgcSet == "NO" ? WamSignalState.Neutral : WamSignalState.Unknown)
@@ -486,6 +490,9 @@ internal static class WamHealthAnalysis
             recovery.Signals[6].State == WamSignalState.Attention &&
             noHello.Signals[7].State == WamSignalState.Neutral &&
             noHello.Level == WamHealthLevel.Healthy &&
+            Evaluate(healthy + "\nNgcSet: YES", false).Signals[7].State == WamSignalState.Unknown &&
+            Evaluate(healthy + "\nNgcSet: YES\nNgcSet: NO", true).Signals[7].State == WamSignalState.Unknown &&
+            Evaluate(healthy + "\nKeySignTest: FAILED\nKeySignTest: PASSED", true).Signals[6].State == WamSignalState.Unknown &&
             known.Level == WamHealthLevel.Healthy &&
             Evaluate(healthy + "\nWamTokenEventState: ACCOUNT_MISMATCH_OBSERVED", true).Level == WamHealthLevel.AttentionRequired &&
             Evaluate(healthy + "\nWamTokenEventState: TOKEN_TASK_EXCEPTION_OBSERVED", true).TokenEventState == "TOKEN_TASK_EXCEPTION_OBSERVED" &&

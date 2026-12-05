@@ -54,6 +54,16 @@ internal static class SmartRepairEngine
 
         // TPM-not-ready is a local warning, not proof of TPM hardware failure.
         // In this case prioritize diagnosis over blind identity cache resets.
+        if (deviceProtection?.TpmLockedOut == "YES")
+            return new(SmartRepairAction.ReviewTpmState,
+                T("TPM lockout reported", "Обнаружена блокировка TPM", "דווח על נעילת TPM"),
+                T("Windows reports TPM lockout. This is separate from TPM readiness and does not prove permanent hardware failure.",
+                    "Windows сообщает о блокировке TPM. Это отдельное состояние, не доказательство постоянной аппаратной неисправности.",
+                    "Windows דיווח על נעילת TPM. מצב זה נפרד ממוכנות TPM ואינו מוכיח כשל חומרה קבוע."),
+                T("Stop repeated authentication attempts. Ask IT to review TPM lockout and its recovery interval. Do not clear TPM or reset Windows Hello.",
+                    "Прекратите повторные попытки входа. Проверьте с IT блокировку TPM и срок её снятия. Не очищайте TPM и не сбрасывайте Windows Hello.",
+                    "הפסק ניסיונות כניסה חוזרים. בדוק עם IT את נעילת TPM וזמן השחרור. אין לנקות TPM או לאפס Windows Hello."), false, true);
+
         if (deviceProtection?.NeedsTpmReview == true)
             return new(SmartRepairAction.ReviewTpmState,
                 T("TPM readiness needs review", "Требуется проверка готовности TPM",
@@ -651,6 +661,9 @@ internal static class SmartRepairEngine
             !Evaluate(missingBroker, null, basePreflight, true,
                 TpmBitLockerSnapshot.Unknown with { TpmPresent = "YES", TpmReady = false })
                 .SafeToOfferRepair &&
+            Evaluate(missingBroker, null, basePreflight, true,
+                TpmBitLockerSnapshot.Unknown with { TpmPresent = "YES", TpmReady = true, TpmLockedOut = "YES" })
+                is { Action: SmartRepairAction.ReviewTpmState, SafeToOfferRepair: false, NeedsAdminReview: true } &&
             Evaluate(baseResult, null, basePreflight with { MicrosoftLoginReachable = false }, true)
                 .Action == SmartRepairAction.ReviewNetwork;
     }

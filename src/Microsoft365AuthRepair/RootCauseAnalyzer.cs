@@ -10,7 +10,7 @@ internal enum RootCauseArea
     AccessPolicy, DeviceTrust, AccountSession, Network, Clock, UserProfile,
     WamRegistration, WamServices, EnterprisePolicy, TokenEvents, Cryptography,
     TeamsClient, OutlookClient, OneDriveClient, WebView2, AccountOrServiceAccess,
-    ReportedError, DomainConnectivity, ApplicationAccess
+    ReportedError, DomainConnectivity, ApplicationAccess, TpmState
 }
 
 internal enum RootCausePriority { Possible, ReviewNext, ReviewFirst }
@@ -92,6 +92,7 @@ internal static class RootCauseAnalyzer
         RootCauseArea.EnterprisePolicy => T("Enterprise configuration", "Корпоративная конфигурация", "תצורה ארגונית"),
         RootCauseArea.TokenEvents => T("WAM token events", "События токенов WAM", "אירועי אסימון WAM"),
         RootCauseArea.Cryptography => T("Cryptographic prerequisites", "Криптографические компоненты", "רכיבי הצפנה"),
+        RootCauseArea.TpmState => T("TPM readiness / lockout", "Готовность / блокировка TPM", "מוכנות / נעילת TPM"),
         RootCauseArea.TeamsClient => "Teams",
         RootCauseArea.OutlookClient => "Outlook",
         RootCauseArea.OneDriveClient => "OneDrive",
@@ -231,11 +232,18 @@ internal static class RootCauseAnalyzer
                 "Local enterprise settings may restrict the operation; effective tenant policy is not established.",
                 "Локальные корпоративные настройки могут ограничивать операцию; итоговая политика не установлена.",
                 "הגדרות ארגוניות מקומיות עשויות להגביל פעולה; מדיניות הדייר לא אומתה.");
-        if (device?.NeedsTpmReview == true)
-            Local(RootCauseArea.Cryptography, RootCausePriority.ReviewFirst,
-                "TPM readiness or lockout needs review; hardware failure is not established.",
-                "Готовность TPM или блокировка требуют проверки; поломка оборудования не установлена.",
-                "יש לבדוק מוכנות TPM או נעילה; לא הוכח כשל חומרה.");
+        if (device?.TpmLockedOut == "YES")
+            Local(RootCauseArea.TpmState, RootCausePriority.ReviewFirst,
+                "TPM lockout observed. Review the recovery interval; permanent hardware failure is not established.",
+                "Обнаружена блокировка TPM. Проверьте срок снятия блокировки; постоянная поломка оборудования не установлена.",
+                "נצפתה נעילת TPM. בדוק את זמן השחרור; לא הוכח כשל חומרה קבוע.");
+        if (device is { TpmPresent: "YES" } &&
+            (device.TpmReady == false || device.TpmEnabled == false ||
+             device.TpmActivated == false || device.TpmOwned == false))
+            Local(RootCauseArea.TpmState, RootCausePriority.ReviewFirst,
+                "A TPM readiness, enablement, activation or ownership check reported a negative result.",
+                "Проверка готовности, включения, активации или инициализации TPM вернула отрицательный результат.",
+                "בדיקת מוכנות, הפעלה, אקטיבציה או בעלות TPM החזירה תוצאה שלילית.");
         if (device is { DomainJoinStatus: "YES", WritableDcStatus: "NOT_FOUND" })
             Local(RootCauseArea.DomainConnectivity, RootCausePriority.ReviewNext,
                 "Writable domain controller not found; DPAPI impact is unverified.",
@@ -384,6 +392,16 @@ internal static class RootCauseAnalyzer
             "ACCESSIBLE", "DENIED", "MISSING", "MISSING", "MISSING", "MISSING");
         var optionalMissing = denied with { Broker = "MISSING" };
         var crypto = Run(healthy, none with { ErrorCode = "80090016" });
+        var lockout = TpmBitLockerSnapshot.Unknown with { TpmPresent = "YES", TpmReady = true, TpmLockedOut = "YES" };
+        var cryptoAndTpm = Run(healthy, none with { ErrorCode = "80090016" }, d: lockout);
+        var bothTpm = Run(healthy, none, d: lockout with { TpmReady = false });
+        if (cryptoAndTpm.Candidates.Length != 2 || cryptoAndTpm.Candidates[0].Area != RootCauseArea.TpmState ||
+            cryptoAndTpm.Candidates[0].Evidence.Single().Source != RootCauseSource.LocalObservation ||
+            cryptoAndTpm.Candidates[1].Area != RootCauseArea.Cryptography ||
+            cryptoAndTpm.Candidates[1].Evidence.Single().Source != RootCauseSource.ErrorGuide ||
+            bothTpm.Candidates.Single().Evidence.Length != 2 ||
+            Has(Run(healthy, none, d: lockout with { TpmLockedOut = "UNKNOWN" }), RootCauseArea.TpmState))
+            return false;
         var separate = Run(healthy, none, d: TpmBitLockerSnapshot.Unknown with
             { OsVolumeConversion = "FULLY_ENCRYPTED", OsVolumeProtection = "OFF" });
         var wrong = Run(mismatch, policy, own: false);
