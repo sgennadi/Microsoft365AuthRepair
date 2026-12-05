@@ -14,7 +14,7 @@ $admin=([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Prin
 $root=Join-Path $env:ProgramData ('M365AuthRepair-CI-Lab-'+[guid]::NewGuid().ToString('N'))
 $task='M365AuthRepair-CI-Lab-'+[guid]::NewGuid().ToString('N')
 $user=$null; $testSid=$null; $session=0; $registered=$false; $rdpProcess=$null; $rdpStdout=$null; $rdpStderr=$null; $name=$null
-$cleanup=$true; $outcome='NOT_VERIFIED'; $stage='PREFLIGHT'; $secret=$null; $password=$null
+$cleanup=$true; $outcome='NOT_VERIFIED'; $stage='PREFLIGHT'; $secret=$null; $password=$null; $attemptStarted=$null
 $ps51=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 function Owners {
     Get-CimInstance Win32_Process -Filter "Name = 'explorer.exe'" | ForEach-Object {
@@ -53,6 +53,90 @@ function Verify-Receipt {
         Start-Sleep -Milliseconds 500
     }
     throw 'No bounded worker receipt.'
+}
+# Inspect the existing RDP listener certificate; do not add trust, replace
+# the certificate, change revocation settings globally, or approve warnings.
+function Read-ListenerCertificateEvidence {
+    try {
+        $setting=@(Get-WmiObject -Namespace 'root\CIMV2\TerminalServices' -Class Win32_TSGeneralSetting -Filter "TerminalName='RDP-tcp'" -Authentication PacketPrivacy -ErrorAction Stop)
+        if ($setting.Count -ne 1) { Write-Host 'LAB_CERT_STATE=LISTENER_UNVERIFIED'; return }
+        $hash=([string]$setting[0].SSLCertificateSHA1Hash) -replace '[^a-fA-F0-9]',''
+        $type=[int]$setting[0].SSLCertificateSHA1HashType
+        Write-Host "LAB_CERT_BINDING_TYPE=$type"
+        if ($hash -notmatch '^[a-fA-F0-9]{40}$') { Write-Host 'LAB_CERT_STATE=THUMBPRINT_UNAVAILABLE'; return }
+        $certs=@()
+        foreach ($storeName in @('My','Remote Desktop')) {
+            $store=New-Object Security.Cryptography.X509Certificates.X509Store($storeName,'LocalMachine')
+            try {
+                $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+                $certs+=@($store.Certificates | Where-Object {$_.Thumbprint -ieq $hash})
+            } finally {$store.Close()}
+        }
+        if (-not $certs.Count) { Write-Host 'LAB_CERT_STATE=CERTIFICATE_NOT_FOUND'; return }
+        $cert=$certs[0]
+        $chain=New-Object Security.Cryptography.X509Certificates.X509Chain
+        try {
+            $chain.ChainPolicy.RevocationMode=[Security.Cryptography.X509Certificates.X509RevocationMode]::Offline
+            [void]$chain.ChainPolicy.ApplicationPolicy.Add((New-Object Security.Cryptography.Oid('1.3.6.1.5.5.7.3.1')))
+            $trusted=$chain.Build($cert)
+            $flags=@($chain.ChainStatus | ForEach-Object {$_.Status.ToString()})
+            $now=Get-Date
+            $valid=$cert.NotBefore -le $now -and $cert.NotAfter -ge $now
+            $dns=$cert.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::DnsName,$false)
+            Write-Host "LAB_CERT_CHAIN_OFFLINE_TRUSTED=$trusted; TIME_VALID=$valid; SELF_ISSUED=$($cert.Subject -ceq $cert.Issuer)"
+            Write-Host ('LAB_CERT_CHAIN_FLAGS='+($flags -join ','))
+            Write-Host "LAB_CERT_DNS_HINT_MATCHES_LOOPBACK=$($dns -eq '127.0.0.1'); DNS_HINT_MATCHES_LOCAL_HOST=$($dns -ieq $env:COMPUTERNAME)"
+        } finally {
+            $chain.Dispose()
+            foreach ($item in $certs) {$item.Dispose()}
+        }
+    } catch {
+        Write-Host "LAB_CERT_STATE=UNAVAILABLE; TYPE=$($_.Exception.GetType().Name)"
+    }
+}
+# Match the newly generated account and the test interval before emitting
+# numeric status codes. No event messages, user names, host names or SIDs.
+function Read-ScopedLogonEvidence {
+    if (-not $name -or -not $attemptStarted) {return}
+    $channels=@(
+        @{Log='Security';Ids=@(4624,4625);Kind='SECURITY'},
+        @{Log='Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational';Ids=@(1149);Kind='RDP_AUTH'},
+        @{Log='Microsoft-Windows-TerminalServices-LocalSessionManager/Operational';Ids=@(21,22,23,24,25);Kind='RDP_SESSION'}
+    )
+    foreach ($channel in $channels) {
+        $count=0
+        try {
+            $events=@(Get-WinEvent -FilterHashtable @{LogName=$channel.Log;Id=$channel.Ids;StartTime=$attemptStarted} -MaxEvents 120 -ErrorAction Stop)
+            foreach ($ev in $events) {
+                $xml=[xml]$ev.ToXml()
+                $match=$false
+                $data=@{}
+                foreach ($node in $xml.SelectNodes("//*[local-name()='EventData']/*[local-name()='Data']")) {
+                    $data[$node.GetAttribute('Name')]=$node.InnerText
+                }
+                if ($channel.Kind -eq 'SECURITY') {
+                    $match=$data['TargetUserName'] -ieq $name -and
+                        ($data['TargetDomainName'] -ieq $env:COMPUTERNAME -or $data['TargetUserSid'] -eq $testSid)
+                } else {
+                    foreach ($node in $xml.SelectNodes("//*[local-name()='UserData']//*[local-name()='User' or local-name()='Param1']")) {
+                        if ($node.InnerText -ieq ($env:COMPUTERNAME+'\'+$name) -or $node.InnerText -ieq $name) {$match=$true}
+                    }
+                }
+                if (-not $match) {continue}
+                $count++
+                $status=[string]$data['Status']; $sub=[string]$data['SubStatus']; $logon=[string]$data['LogonType']
+                if ($status -notmatch '^0x[0-9a-fA-F]{1,8}$') {$status='NA'}
+                if ($sub -notmatch '^0x[0-9a-fA-F]{1,8}$') {$sub='NA'}
+                if ($logon -notmatch '^[0-9]{1,2}$') {$logon='NA'}
+                Write-Host "LAB_LOGON_EVENT=$($channel.Kind):$($ev.Id); LOGON_TYPE=$logon; STATUS=$status; SUBSTATUS=$sub"
+            }
+            Write-Host "LAB_LOGON_SAMPLE=$($channel.Kind); MATCHED=$count; SCANNED=$($events.Count); CAP_REACHED=$($events.Count -ge 120)"
+        } catch {
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+                Write-Host "LAB_LOGON_SAMPLE=$($channel.Kind); MATCHED=0; SCANNED=0; CAP_REACHED=False"
+            } else { Write-Host "LAB_LOGON_SAMPLE=$($channel.Kind); STATE=UNAVAILABLE" }
+        }
+    }
 }
 Add-Type -TypeDefinition @'
 using System;
@@ -149,6 +233,7 @@ try {
         if (-not $listen -or $ts.fDenyTSConnections -ne 0 -or $rdp.UserAuthentication -ne 1 -or (Get-Service TermService).Status -ne 'Running') {
             $outcome='BLOCKED_NO_EXISTING_SECURE_RDP'; throw 'No existing secure RDP listener.'
         }
+        Read-ListenerCertificateEvidence
         $stage='RDP_TYPELIB_IMPORT'
         $sdk=Join-Path (Get-Item Env:'ProgramFiles(x86)').Value 'Microsoft SDKs\Windows\v10.0A\bin'
         $importer=@(Get-ChildItem -LiteralPath $sdk -Filter TlbImp.exe -File -Recurse -ErrorAction Stop |
@@ -180,6 +265,7 @@ try {
         $psi.RedirectStandardInput=$true
         $psi.RedirectStandardOutput=$true
         $psi.RedirectStandardError=$true
+        $attemptStarted=Get-Date
         $rdpProcess=[Diagnostics.Process]::Start($psi)
         if ($null -eq $rdpProcess) { throw 'RDP helper could not start.' }
         $rdpStdout=$rdpProcess.StandardOutput.ReadToEndAsync()
@@ -235,7 +321,7 @@ try {
                 # Forward only known categorical records. Never print raw COM
                 # exception text, request fields or redirected stderr.
                 foreach ($line in ($rdpStdout.Result -split '\r?\n')) {
-                    if ($line -cmatch '^LAB_RDP_(PROPERTY_SET=[A-Za-z0-9]+|CONNECT_BEGIN=true|CONNECT_RETURNED=true|CONNECTION_STATE=[0-9]+)$' -or
+                    if ($line -cmatch '^LAB_RDP_(PROPERTY_SET=[A-Za-z0-9]+|CONNECT_BEGIN=true|CONNECT_RETURNED=true|CONNECTION_STATE=[0-9]+|EVENT_SUBSCRIBED=[A-Za-z0-9]+|EVENT_UNAVAILABLE=[A-Za-z0-9]+:[A-Za-z0-9]+|EVENT_SOURCE_UNAVAILABLE=true|EVENT=[A-Z_]+(:-?[0-9]+)?|AUTH_WARNING_NOT_APPROVED=true)$' -or
                         $line -cmatch '^LAB_FAILURE_STAGE=[A-Za-z0-9_]+; EXCEPTIONS=[A-Za-z0-9_:,]+$') { Write-Host $line }
                 }
             }
@@ -243,6 +329,7 @@ try {
         } catch { $cleanup=$false }
         finally { $rdpProcess.Dispose() }
     }
+    Read-ScopedLogonEvidence
     if ($registered) {
         try {
             if ((Get-ScheduledTask -TaskName $task).State -in @('Running','Queued')) { Stop-ScheduledTask -TaskName $task }

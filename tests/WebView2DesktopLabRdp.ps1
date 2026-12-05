@@ -63,6 +63,47 @@ public sealed class LabRdpHost : AxHost {
         $form.Show(); $ax.CreateControl()
         [Windows.Forms.Application]::DoEvents()
         $client=$ax.Client()
+        # Numeric/categorical COM events only; never respond to, dismiss, or
+        # override an authentication or certificate warning.
+        Add-Type -TypeDefinition @'
+using System;
+using System.Reflection;
+using System.Runtime.InteropServices;
+public static class LabRdpEvents {
+    private static bool warningDisplayed;
+    public static bool WarningDisplayed { get { return warningDisplayed; } }
+    private static void Attach(object rcw, Type source, string name, Delegate handler) {
+        try {
+            MethodInfo method=source.GetMethod(name);
+            if(method==null) throw new MissingMethodException();
+            DispIdAttribute id=(DispIdAttribute)Attribute.GetCustomAttribute(method,typeof(DispIdAttribute));
+            if(id==null) throw new InvalidOperationException();
+            ComEventsHelper.Combine(rcw,source.GUID,id.Value,handler);
+            Console.WriteLine("LAB_RDP_EVENT_SUBSCRIBED="+name);
+        } catch(Exception ex) {
+            Console.WriteLine("LAB_RDP_EVENT_UNAVAILABLE="+name+":"+ex.GetType().Name);
+        }
+    }
+    public static void Subscribe(object rcw, Assembly assembly) {
+        Type source=null;
+        Guid expected=new Guid("336d5562-efa8-482e-8cb3-c5c0fc7a7db6");
+        foreach(Type type in assembly.GetTypes()) {
+            if(type.IsInterface && type.GUID==expected) { source=type; break; }
+        }
+        if(source==null) { Console.WriteLine("LAB_RDP_EVENT_SOURCE_UNAVAILABLE=true"); return; }
+        Attach(rcw,source,"OnConnecting",(Action)(()=>Console.WriteLine("LAB_RDP_EVENT=CONNECTING")));
+        Attach(rcw,source,"OnConnected",(Action)(()=>Console.WriteLine("LAB_RDP_EVENT=CONNECTED")));
+        Attach(rcw,source,"OnLoginComplete",(Action)(()=>Console.WriteLine("LAB_RDP_EVENT=LOGIN_COMPLETE")));
+        Attach(rcw,source,"OnDisconnected",(Action<int>)(code=>Console.WriteLine("LAB_RDP_EVENT=DISCONNECTED:"+code)));
+        Attach(rcw,source,"OnFatalError",(Action<int>)(code=>Console.WriteLine("LAB_RDP_EVENT=FATAL:"+code)));
+        Attach(rcw,source,"OnLogonError",(Action<int>)(code=>Console.WriteLine("LAB_RDP_EVENT=LOGON_ERROR:"+code)));
+        Attach(rcw,source,"OnWarning",(Action<int>)(code=>Console.WriteLine("LAB_RDP_EVENT=WARNING:"+code)));
+        Attach(rcw,source,"OnAuthenticationWarningDisplayed",(Action)(()=>{warningDisplayed=true;Console.WriteLine("LAB_RDP_EVENT=AUTH_WARNING_DISPLAYED");}));
+        Attach(rcw,source,"OnAuthenticationWarningDismissed",(Action)(()=>Console.WriteLine("LAB_RDP_EVENT=AUTH_WARNING_DISMISSED")));
+    }
+}
+'@
+        [LabRdpEvents]::Subscribe($client,$interop)
         Set-Rdp $client 'IMsTscAx' 'Server' '127.0.0.1'
         Set-Rdp $client 'IMsTscAx' 'Domain' $env:COMPUTERNAME
         Set-Rdp $client 'IMsRdpClientNonScriptable4' 'AllowCredentialSaving' $false
@@ -94,6 +135,10 @@ public sealed class LabRdpHost : AxHost {
         $previous=-1
         while ($clock.Elapsed.TotalSeconds -lt 180) {
             [Windows.Forms.Application]::DoEvents()
+            if ([LabRdpEvents]::WarningDisplayed) {
+                Write-Host 'LAB_RDP_AUTH_WARNING_NOT_APPROVED=true'
+                break
+            }
             $state=[int](Read-Rdp $client 'IMsTscAx' 'Connected')
             if ($state -ne $previous) { Write-Host "LAB_RDP_CONNECTION_STATE=$state"; $previous=$state }
             Start-Sleep -Milliseconds 250
