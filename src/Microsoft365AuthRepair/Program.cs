@@ -48,6 +48,8 @@ internal static class Program
                 return OneDriveInstallerTrust.NativePositiveSelfTest(args[1], webView: true);
             if (args.Length == 2 && args[0] == "--read-only-appx")
                 return NativeAppxProbe.RunWorker(args[1]);
+            if (args.Length == 1 && args[0] == "--read-only-outlook-process-health")
+                return OutlookProcessHealth.RunWorker();
             if (args.Length == 1 && args[0] == "--read-only-profile-health")
                 return UserProfileHealth.RunWorker();
             if (args.Length == 1 && args[0] == "--read-only-wam-services")
@@ -196,6 +198,7 @@ internal static class Program
                     ("Windows join classification, PRT applicability and sanitized dsreg fields", WindowsJoinEvidence.SelfTest),
                     ("Current-user profile health, fixed cache paths and cleanup guards", UserProfileHealth.SelfTest),
                     ("Outlook tools user context and safe plans", OutlookToolsService.SelfTest),
+                    ("Outlook process health bounded window observation and protocol", OutlookProcessHealth.SelfTest),
                     ("Classic Outlook profile and Autodiscover categorical read-only evidence", ClassicOutlookProfileProbe.SelfTest),
                     ("Autodiscover network plan, credential-free transport and status classification", OutlookAutodiscoverProbe.SelfTest),
                     ("Autodiscover network opt-in controls and user isolation", OutlookAutodiscoverForm.SelfTest),

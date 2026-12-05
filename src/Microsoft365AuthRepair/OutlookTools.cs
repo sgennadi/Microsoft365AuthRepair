@@ -15,6 +15,7 @@ internal sealed record OutlookLocalSnapshot(
     // Local-only fixed categories. Never used to authorize a mutation,
     // included in the anonymous report or copied into operation history.
     internal string ClassicProfileReport { get; init; } = "";
+    internal OutlookProcessSnapshot ProcessHealth { get; init; } = OutlookProcessSnapshot.Unknown;
 }
 
 internal static class OutlookToolsService
@@ -112,8 +113,9 @@ internal static class OutlookToolsService
         RequireTarget(expectedSid);
         var snapshot = CaptureCore();
         var profile = ClassicOutlookProfileProbe.Capture();
+        var processHealth = OutlookProcessHealth.Capture(expectedSid);
         RequireTarget(expectedSid);
-        return snapshot with { ClassicProfileReport = profile };
+        return snapshot with { ClassicProfileReport = profile, ProcessHealth = processHealth };
     }
 
     private static OutlookLocalSnapshot CaptureCore()
@@ -442,6 +444,7 @@ internal sealed class OutlookToolsForm : Form
                 Environment.NewLine + "Local DoNewOutlookAutoMigration: " + snapshot.Migration +
                 Environment.NewLine + Environment.NewLine + "Managed settings (local evidence):" +
                 Environment.NewLine + snapshot.ManagedEvidence.Replace("\n", Environment.NewLine) +
+                Environment.NewLine + Environment.NewLine + snapshot.ProcessHealth.Format() +
                 Environment.NewLine + Environment.NewLine + snapshot.ClassicProfileReport +
                 (operation is null ? "" : Environment.NewLine + Environment.NewLine + operation) + historyNote;
             status.Text = T("Read-only check finished. Actual Outlook sign-in is not verified.",
