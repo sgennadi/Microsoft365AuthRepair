@@ -346,7 +346,12 @@ internal static class SignInIssueAdvisor
     internal static bool SelfTest()
     {
         return MatchingCodes("AADSTS530").Contains("AADSTS53003") &&
-            MatchingCodes("530").Count == 3 &&
+            MatchingCodes("530").ToHashSet(StringComparer.Ordinal).SetEquals(
+                ["AADSTS53000", "AADSTS53001", "AADSTS53002", "AADSTS53003", "AADSTS530035"]) &&
+            MatchingCodes("AADSTS530").SequenceEqual(MatchingCodes("530")) &&
+            MatchingCodes("AADSTS53003").FirstOrDefault() == "AADSTS53003" &&
+            MatchingCodes("AADSTS530035").SequenceEqual(["AADSTS530035"]) &&
+            MatchingCodes("530035").SequenceEqual(["AADSTS530035"]) &&
             MatchingCodes("AADSTS5007").Contains("AADSTS50076") &&
             MatchingCodes("0x8009").Contains("80090016") &&
             MatchingCodes("8009003").Contains("80090030") &&
