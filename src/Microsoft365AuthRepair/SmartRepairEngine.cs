@@ -352,6 +352,13 @@ internal static class SmartRepairEngine
                     "Проверьте локальный журнал или Task status & user logs, вход и симптомы перед дальнейшими изменениями.",
                     "בדוק יומן מקומי או מצב משימות, אמת כניסה ועדכן תסמינים לפני שינויים נוספים."), false, false);
 
+        // Explicit Outlook Loading/loop is a symptom, not a failed sign-in
+        // trial or permission for a shared WAM reset. Existing higher-priority
+        // context, incomplete-scan, policy, account, network and history gates
+        // remain authoritative.
+        if (evidence.HasOutlookScenario)
+            return OutlookLoadingAnalyzer.Review(wam, evidence, webView2);
+
         // Keep earlier explicit error, history and infrastructure gates.
         // A concrete local WebView2 finding warrants review, not a repair.
         if (evidence.NewOutlook == SignInTrial.Fails && evidence.Browser == SignInTrial.Works &&

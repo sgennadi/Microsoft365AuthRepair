@@ -10,6 +10,7 @@ internal enum GuidedRepairKind { Reregister, Reset, Deep }
 // Explicitly selected OneDrive scenario; Outlook browser evidence is separate.
 internal enum OneDriveSymptom { None, Loading, SignInFails, SyncFails }
 internal enum TeamsSymptom { None, Loading, SignInFails }
+internal enum OutlookSymptom { None, ClassicLoading, ClassicSignInLoop, NewLoading, NewSignInLoop }
 
 internal sealed record SignInScenarioEvidence(
     SignInTrial Browser, SignInTrial ClassicOutlook, SignInTrial NewOutlook,
@@ -19,6 +20,10 @@ internal sealed record SignInScenarioEvidence(
     internal SignInTrial OneDriveWeb { get; init; }
     internal TeamsSymptom Teams { get; init; }
     internal SignInTrial TeamsWeb { get; init; }
+    internal OutlookSymptom Outlook { get; init; }
+    internal bool HasClassicOutlookScenario => Outlook is OutlookSymptom.ClassicLoading or OutlookSymptom.ClassicSignInLoop;
+    internal bool HasNewOutlookScenario => Outlook is OutlookSymptom.NewLoading or OutlookSymptom.NewSignInLoop;
+    internal bool HasOutlookScenario => HasClassicOutlookScenario || HasNewOutlookScenario;
     internal bool HasTeamsScenario => Teams is TeamsSymptom.Loading or TeamsSymptom.SignInFails;
     internal bool HasOneDriveScenario => OneDrive is OneDriveSymptom.Loading or OneDriveSymptom.SignInFails or OneDriveSymptom.SyncFails;
     internal static SignInScenarioEvidence Empty => new(SignInTrial.Unknown,
@@ -51,15 +56,15 @@ internal sealed record SignInScenarioEvidence(
         Browser = SignInTrial.Unknown, ClassicOutlook = SignInTrial.Unknown,
         NewOutlook = SignInTrial.Unknown, ErrorCode = "",
         OneDrive = OneDriveSymptom.None, OneDriveWeb = SignInTrial.Unknown,
-        Teams = TeamsSymptom.None, TeamsWeb = SignInTrial.Unknown
+        Teams = TeamsSymptom.None, TeamsWeb = SignInTrial.Unknown, Outlook = OutlookSymptom.None
     };
 
     internal static bool SelfTest()
     {
-        var e = Empty with { Browser = SignInTrial.Works, ErrorCode = "CAA20003" };
+        var e = Empty with { Browser = SignInTrial.Works, ErrorCode = "CAA20003", Outlook = OutlookSymptom.NewLoading };
         e = e.WithOutcome(GuidedRepairKind.Reset, RepairAttempt.AwaitingSignIn);
         var next = e.InvalidateTrialResults();
-        return next.Browser == SignInTrial.Unknown && next.ErrorCode.Length == 0 &&
+        return !next.HasOutlookScenario && next.Browser == SignInTrial.Unknown && next.ErrorCode.Length == 0 &&
             next.Reset == RepairAttempt.AwaitingSignIn && next.HasPendingOrFailedCommand &&
             !next.WithOutcome(GuidedRepairKind.Reset, RepairAttempt.StillFails).HasPendingOrFailedCommand &&
             next.WithOutcome(GuidedRepairKind.Deep, RepairAttempt.CommandFailed).HasPendingOrFailedCommand &&
@@ -81,7 +86,11 @@ internal sealed class SignInSymptomsDialog : Form
         T("OneDrive sign-in fails", "Ошибка входа OneDrive", "כניסה ל-OneDrive נכשלת"),
         T("OneDrive sync fails", "Ошибка синхронизации OneDrive", "סנכרון OneDrive נכשל"),
         T("Teams stays on Loading", "Teams зависает на Loading", "Teams נתקע בטעינה"),
-        T("Teams sign-in fails", "Ошибка входа Teams", "כניסה ל-Teams נכשלת")]);
+        T("Teams sign-in fails", "Ошибка входа Teams", "כניסה ל-Teams נכשלת"),
+        T("Classic Outlook stays on Loading", "Classic Outlook зависает на Loading", "Classic Outlook נתקע בטעינה"),
+        T("Classic Outlook repeated sign-in prompts", "Classic Outlook повторно запрашивает вход", "Classic Outlook מבקש כניסה שוב ושוב"),
+        T("New Outlook stays on Loading", "New Outlook зависает на Loading", "New Outlook נתקע בטעינה"),
+        T("New Outlook repeated sign-in prompts", "New Outlook повторно запрашивает вход", "New Outlook מבקש כניסה שוב ושוב")]);
     private readonly ComboBox oneDriveWeb = TrialChoice();
     private readonly TextBox code = new()
     {
@@ -185,20 +194,27 @@ internal sealed class SignInSymptomsDialog : Form
         classic.SelectedIndex = TrialIndex(initial.ClassicOutlook, classic);
         modern.SelectedIndex = TrialIndex(initial.NewOutlook, modern);
         // A single target selector prevents ambiguous simultaneous app scenarios.
-        oneDrive.SelectedIndex = initial.HasTeamsScenario ? 3 + (int)initial.Teams :
+        oneDrive.SelectedIndex = initial.HasOutlookScenario ? 5 + (int)initial.Outlook :
+            initial.HasTeamsScenario ? 3 + (int)initial.Teams :
             initial.HasOneDriveScenario ? (int)initial.OneDrive : 0;
         oneDriveWeb.SelectedIndex = TrialIndex(initial.HasTeamsScenario ? initial.TeamsWeb :
             initial.HasOneDriveScenario ? initial.OneDriveWeb : SignInTrial.Unknown, oneDriveWeb);
         code.Text = SignInScenarioEvidence.NormalizeCode(initial.ErrorCode);
-        // Do not reuse a previous application's error when switching targets.
+        // Outlook uses its existing same-account web/Classic/New trial fields.
+        // Switching an explicit Outlook target invalidates those old trials;
+        // never turn a reported loading/loop symptom into a verified failed trial.
+        int previousTarget = oneDrive.SelectedIndex;
         oneDrive.SelectedIndexChanged += (_, _) =>
         {
             code.Clear();
             error.Text = "";
             oneDriveWeb.SelectedIndex = 0;
-            oneDriveWeb.Enabled = oneDrive.SelectedIndex > 0;
+            if (previousTarget >= 6 || oneDrive.SelectedIndex >= 6)
+                browser.SelectedIndex = classic.SelectedIndex = modern.SelectedIndex = 0;
+            previousTarget = oneDrive.SelectedIndex;
+            oneDriveWeb.Enabled = oneDrive.SelectedIndex is >= 1 and <= 5;
         };
-        oneDriveWeb.Enabled = oneDrive.SelectedIndex > 0;
+        oneDriveWeb.Enabled = oneDrive.SelectedIndex is >= 1 and <= 5;
         reregister.SelectedIndex = (int)initial.Reregister;
         reset.SelectedIndex = (int)initial.Reset;
         deep.SelectedIndex = (int)initial.Deep;
@@ -240,7 +256,9 @@ internal sealed class SignInSymptomsDialog : Form
             Teams = oneDrive.SelectedIndex is 4 or 5
                 ? (TeamsSymptom)(oneDrive.SelectedIndex - 3) : TeamsSymptom.None,
             TeamsWeb = oneDrive.SelectedIndex is 4 or 5
-                ? (SignInTrial)oneDriveWeb.SelectedIndex : SignInTrial.Unknown
+                ? (SignInTrial)oneDriveWeb.SelectedIndex : SignInTrial.Unknown,
+            Outlook = oneDrive.SelectedIndex is >= 6 and <= 9
+                ? (OutlookSymptom)(oneDrive.SelectedIndex - 5) : OutlookSymptom.None
         };
         code.Text = normalized; // discard the raw input once accepted
         error.Text = "";
@@ -286,7 +304,7 @@ internal sealed class SignInSymptomsDialog : Form
         form.oneDrive.SelectedIndex = (int)OneDriveSymptom.None;
         if (form.code.TextLength != 0 || form.oneDriveWeb.Enabled) return false;
         form.code.Text = "CAA20003";
-        return form.TryCapture() && !form.Evidence.HasOneDriveScenario &&
+        bool legacy = form.TryCapture() && !form.Evidence.HasOneDriveScenario &&
             !form.Evidence.HasTeamsScenario && form.Evidence.TeamsWeb == SignInTrial.Unknown &&
             form.Evidence.OneDriveWeb == SignInTrial.Unknown && form.code.Text == "CAA20003" &&
             form.browser.Items.Count == 4 && form.modern.Items.Count == 4 && form.classic.Items.Count == 5 && form.Evidence.ErrorCode == "CAA20003" &&
@@ -295,5 +313,27 @@ internal sealed class SignInSymptomsDialog : Form
             form.Evidence.Reset == RepairAttempt.StillFails &&
             form.deep.SelectedIndex == (int)RepairAttempt.Unknown &&
             UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 2);
+        if (!legacy) return false;
+        foreach (var symptom in new[] { OutlookSymptom.ClassicLoading, OutlookSymptom.ClassicSignInLoop,
+            OutlookSymptom.NewLoading, OutlookSymptom.NewSignInLoop })
+        {
+            form.oneDrive.SelectedIndex = 5 + (int)symptom;
+            if (form.oneDriveWeb.Enabled || form.code.TextLength != 0 ||
+                form.browser.SelectedIndex != 0 || form.classic.SelectedIndex != 0 ||
+                form.modern.SelectedIndex != 0 || !form.TryCapture()) return false;
+            if (form.Evidence.Outlook != symptom || !form.Evidence.HasOutlookScenario ||
+                form.Evidence.HasTeamsScenario || form.Evidence.HasOneDriveScenario ||
+                form.Evidence.ClassicOutlook != SignInTrial.Unknown ||
+                form.Evidence.NewOutlook != SignInTrial.Unknown) return false;
+            form.browser.SelectedIndex = (int)SignInTrial.Works;
+            form.code.Text = "AADSTS70008";
+            if (!form.TryCapture()) return false;
+            using var reopen = new SignInSymptomsDialog(form.Evidence);
+            if (reopen.oneDriveWeb.Enabled || !reopen.TryCapture() || reopen.Evidence != form.Evidence)
+                return false;
+        }
+        form.oneDrive.SelectedIndex = 0;
+        return form.TryCapture() && !form.Evidence.HasOutlookScenario &&
+            form.Evidence.Browser == SignInTrial.Unknown && form.Evidence.ErrorCode == "";
     }
 }

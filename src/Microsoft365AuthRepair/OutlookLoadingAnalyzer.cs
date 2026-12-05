@@ -1,0 +1,136 @@
+namespace Microsoft365AuthRepair;
+
+// Explicit user-reported symptoms and local evidence only. This classifier
+// cannot query processes, change configuration, authorize a repair or prove
+// an authentication loop from an event count or a loading-screen duration.
+internal static class OutlookLoadingAnalyzer
+{
+    private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
+
+    internal static string Describe(OutlookSymptom symptom) => symptom switch
+    {
+        OutlookSymptom.ClassicLoading => T("Classic Outlook remains on Loading (reported).",
+            "Classic Outlook зависает на Loading (со слов пользователя).", "Classic Outlook נשאר בטעינה (לפי דיווח)."),
+        OutlookSymptom.ClassicSignInLoop => T("Classic Outlook repeatedly requests sign-in (reported).",
+            "Classic Outlook повторно запрашивает вход (со слов пользователя).", "Classic Outlook מבקש כניסה שוב ושוב (לפי דיווח)."),
+        OutlookSymptom.NewLoading => T("New Outlook remains on Loading (reported).",
+            "New Outlook зависает на Loading (со слов пользователя).", "New Outlook נשאר בטעינה (לפי דיווח)."),
+        OutlookSymptom.NewSignInLoop => T("New Outlook repeatedly requests sign-in (reported).",
+            "New Outlook повторно запрашивает вход (со слов пользователя).", "New Outlook מבקש כניסה שוב ושוב (לפי דיווח)."),
+        _ => T("No Outlook loading or loop symptom selected.", "Симптом Outlook не выбран.", "לא נבחר תסמין Outlook.")
+    };
+
+    // Called only after SmartRepairEngine's existing higher-priority gates.
+    internal static SmartRepairDecision Review(WamHealthResult wam,
+        SignInScenarioEvidence evidence, WebView2RuntimeSnapshot? runtime)
+    {
+        var description = Describe(evidence.Outlook);
+        SmartRepairDecision Advice(SmartRepairAction action, string title, string next) =>
+            new(action, title, description, next, false, false);
+
+        if (!evidence.HasOutlookScenario || evidence.HasTeamsScenario || evidence.HasOneDriveScenario)
+            return Advice(SmartRepairAction.ReviewSignInError,
+                T("Confirm the affected application", "Уточните проблемное приложение", "אמת את היישום המושפע"),
+                T("Select one application scenario before local repair.", "Выберите один сценарий до ремонта.", "בחר תרחיש יישום אחד לפני תיקון."));
+
+        if (evidence.HasPendingOrFailedCommand ||
+            new[] { evidence.Reregister, evidence.Reset, evidence.Deep }.Contains(RepairAttempt.StillFails))
+            return Advice(SmartRepairAction.ReviewRepairHistory,
+                T("Review previous repair outcome", "Проверьте результат предыдущего ремонта", "בדוק תוצאת תיקון קודם"),
+                T("Review Repair History and the current symptom. Do not repeat failed or unresolved identity repair.",
+                    "Проверьте историю ремонта и текущий симптом. Не повторяйте неудачный или незавершённый ремонт авторизации.",
+                    "בדוק היסטוריית תיקונים ואת התסמין הנוכחי. אין לחזור על תיקון זהות שכשל או לא אומת."));
+
+        if (evidence.Browser == SignInTrial.Fails)
+            return Advice(SmartRepairAction.ReviewSignInError,
+                T("Outlook web access also fails", "Outlook в браузере тоже не работает", "גם Outlook בדפדפן נכשל"),
+                T("Review the same account, policy, transport and service access before local repair.",
+                    "До локального ремонта проверьте тот же аккаунт, политики, сеть и доступ к сервису.",
+                    "בדוק את אותו חשבון, מדיניות, רשת וגישה לשירות לפני תיקון מקומי."));
+
+        if (evidence.Browser != SignInTrial.Works)
+            return Advice(SmartRepairAction.ReviewOutlook,
+                T("Compare Outlook web and desktop", "Сравните Outlook Online и клиент", "השווה Outlook בדפדפן ובמחשב"),
+                T("Test Outlook on the web with the same account if possible. Open Outlook Tools for local evidence. The reported symptom alone does not identify a faulty component.",
+                    "По возможности проверьте Outlook Online с тем же аккаунтом. Откройте Outlook Tools для локальной диагностики. Симптом не определяет неисправный компонент.",
+                    "אם אפשר, בדוק Outlook בדפדפן עם אותו חשבון. פתח כלי Outlook לבדיקה מקומית. התסמין לבדו אינו מזהה רכיב פגום."));
+
+        if (evidence.HasClassicOutlookScenario)
+            return Advice(SmartRepairAction.ReviewOutlook,
+                T("Investigate Classic Outlook", "Проверьте Classic Outlook", "בדוק Classic Outlook"),
+                evidence.ClassicOutlook == SignInTrial.RedirectedToNew
+                    ? T("Classic redirects to New Outlook; confirm which client is actually affected. Review local migration settings, not a shared identity reset.",
+                        "Classic перенаправляет в New Outlook. Уточните проблемный клиент и проверьте настройки миграции, не сбрасывая общую авторизацию.",
+                        "Classic מפנה ל-New Outlook; אמת איזה יישום מושפע ובדוק הגדרות מעבר, בלי איפוס זהות משותפת.")
+                    : T("Open Outlook Tools and review the Classic profile and Autodiscover evidence. Do not delete a profile, PST/OST or shared identity caches based on this symptom.",
+                        "Откройте Outlook Tools и проверьте профиль Classic и Autodiscover. Не удаляйте профиль, PST/OST или общие кеши только по этому симптому.",
+                        "פתח כלי Outlook ובדוק פרופיל Classic ו-Autodiscover. אין למחוק פרופיל, PST/OST או מטמון משותף בגלל התסמין בלבד."));
+
+        if (wam.NewOutlookState != "PRESENT" || wam.NewOutlookStatus != "OK")
+            return Advice(SmartRepairAction.ReviewOutlook,
+                T("Review New Outlook package", "Проверьте пакет New Outlook", "בדוק חבילת New Outlook"),
+                T("Open Outlook Tools for a fresh package check. Missing, unhealthy and unknown registration are distinct. Consider supported Windows Repair only after reviewing evidence.",
+                    "Откройте Outlook Tools для свежей проверки пакета. Отсутствие, неисправность и неизвестный статус различаются. Штатный Repair — только после проверки.",
+                    "פתח כלי Outlook לבדיקה חדשה. חבילה חסרה, לא תקינה ומצב לא ידוע הם שונים. שקול תיקון Windows רק לאחר בדיקה."));
+
+        if (wam.Signals.Any(x => x.Key == "BrokerPlugin" && x.State == WamSignalState.Good) &&
+            WebView2RuntimeProbe.NeedsReview(runtime))
+            return new(SmartRepairAction.ReviewWebView2,
+                T("Review WebView2 for New Outlook", "Проверьте WebView2 для New Outlook", "בדוק WebView2 עבור New Outlook"),
+                description + Environment.NewLine + WebView2RuntimeProbe.ReviewText(runtime),
+                T("Use WebView2 Tools for a fresh check and explicitly confirmed isolated initialization test. Do not reinstall shared Runtime or reset identity automatically.",
+                    "Используйте WebView2 Tools для свежей проверки и отдельно подтверждённого теста запуска. Не переустанавливайте общий Runtime и не сбрасывайте авторизацию автоматически.",
+                    "פתח כלי WebView2 לבדיקה חדשה ולאתחול מבודד באישור מפורש. אין להתקין מחדש Runtime או לאפס זהות אוטומטית."), false, false);
+
+        return Advice(SmartRepairAction.ReviewOutlook,
+            T("Investigate New Outlook separately", "Проверьте New Outlook отдельно", "בדוק New Outlook בנפרד"),
+            T("Review New Outlook and WebView2 Tools; use Live Sign-in Monitor to correlate a fresh reproduction. A healthy package does not establish sign-in or prove a loading-loop cause.",
+                "Проверьте New Outlook и WebView2 Tools; используйте Live Sign-in Monitor при повторении симптома. Исправный пакет не доказывает вход или причину зависания.",
+                "בדוק כלי New Outlook ו-WebView2; השתמש בניטור כניסה בעת שחזור התסמין. חבילה תקינה אינה מוכיחה כניסה או סיבה לתקיעה."));
+    }
+
+    internal static bool SelfTest()
+    {
+        const string raw = "BrokerPlugin: PRESENT\nAzureAdJoined: YES\nDomainJoined: YES\n" +
+            "DeviceAuthStatus: SUCCESS\nAzureAdPrt: YES\nWamDefaultSet: YES";
+        var healthy = WamHealthAnalysis.Evaluate(raw, true) with
+        { NewOutlookState = "PRESENT", NewOutlookStatus = "OK" };
+        var ready = new RepairPreflight(true, true, true, false, "", null, "OK")
+        { Services = WamServiceSnapshot.Sample() };
+        var empty = SignInScenarioEvidence.Empty;
+        var newLoading = empty with { Outlook = OutlookSymptom.NewLoading, Browser = SignInTrial.Works };
+        var classic = newLoading with { Outlook = OutlookSymptom.ClassicSignInLoop };
+        var missing = new WebView2Registration("NOT_REGISTERED", "UNKNOWN");
+        var file = new WebView2FileEvidence("MISSING_STANDARD_FILE", "UNKNOWN");
+        var policy = new WebView2PolicyEvidence("NOT_SET", "NOT_SET");
+        var runtime = new WebView2RuntimeSnapshot(missing, missing, file, file, policy, policy, "X64");
+        SmartRepairDecision Run(SignInScenarioEvidence s, WamHealthResult? w = null, RepairPreflight? pre = null,
+            bool own = true, bool complete = true, bool works = false, WebView2RuntimeSnapshot? web = null) =>
+            SmartRepairEngine.EvaluateScenario(w ?? healthy, null, pre ?? ready, own, null, s, complete, works, web);
+        bool Route(SignInScenarioEvidence s, SmartRepairAction action, WamHealthResult? w = null,
+            RepairPreflight? pre = null, WebView2RuntimeSnapshot? web = null) =>
+            Run(s, w, pre, web: web) is { SafeToOfferRepair: false } d && d.Action == action;
+        var broker = healthy with { Signals = [new("BrokerPlugin", "", "", WamSignalState.Attention)] };
+        var prior = newLoading with { Reregister = RepairAttempt.StillFails, Reset = RepairAttempt.StillFails,
+            ErrorCode = "AADSTS70008", ClassicOutlook = SignInTrial.Fails, NewOutlook = SignInTrial.Fails };
+        return Route(newLoading, SmartRepairAction.ReviewOutlook) &&
+            Route(newLoading with { Outlook = OutlookSymptom.NewSignInLoop }, SmartRepairAction.ReviewOutlook) &&
+            Route(classic, SmartRepairAction.ReviewOutlook, web: runtime) &&
+            Route(classic with { Outlook = OutlookSymptom.ClassicLoading }, SmartRepairAction.ReviewOutlook) &&
+            Route(newLoading, SmartRepairAction.ReviewWebView2, web: runtime) &&
+            Route(newLoading, SmartRepairAction.ReviewOutlook, healthy with { NewOutlookState = "NOT_REGISTERED" }, web: runtime) &&
+            Route(newLoading, SmartRepairAction.ReviewOutlook, healthy with { NewOutlookStatus = "UNKNOWN" }, web: runtime) &&
+            Route(newLoading, SmartRepairAction.ReviewOutlook, broker) &&
+            Route(newLoading with { Browser = SignInTrial.Unknown }, SmartRepairAction.ReviewOutlook, web: runtime) &&
+            Route(newLoading with { Browser = SignInTrial.Fails }, SmartRepairAction.ReviewSignInError, web: runtime) &&
+            Route(newLoading with { ErrorCode = "AADSTS53003" }, SmartRepairAction.ReviewSignInError) &&
+            Route(newLoading with { ErrorCode = "AADSTS50076" }, SmartRepairAction.ReviewSignInError) &&
+            Route(newLoading, SmartRepairAction.ReviewNetwork, pre: ready with { MicrosoftLoginReachable = false }) &&
+            Route(prior, SmartRepairAction.ReviewRepairHistory) &&
+            Route(newLoading with { Reset = RepairAttempt.Queued }, SmartRepairAction.ReviewRepairHistory) &&
+            Run(newLoading, own: false).Action == SmartRepairAction.ReviewSession &&
+            !Run(newLoading, complete: false).SafeToOfferRepair &&
+            Run(newLoading, works: true).Action == SmartRepairAction.None &&
+            !empty.HasOutlookScenario && !newLoading.InvalidateTrialResults().HasOutlookScenario;
+    }
+}

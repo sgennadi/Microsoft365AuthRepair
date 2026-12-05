@@ -1,3 +1,7 @@
+## 1.0.13-preview.1 — Intelligent Diagnostics (development)
+
+Explicit Outlook Loading and sign-in-loop scenarios, read-only app-specific guidance, preserved policy/history gates and scoped outcome attribution. See [preview notes](docs/releases/v1.0.13-preview.1.md). CI and field verification required; no public release.
+
 ## 1.0.12 — Stable build (public release pending)
 
 Final-version build from the frozen and CI-tested v1.0.12 RC lineage. No repair behavior changed in this version promotion; the new package requires its own CI verification. See [release notes](docs/releases/v1.0.12.md), [field acceptance](docs/PILOT-1.0.12.md) and [next roadmap](docs/ROADMAP-1.1.md). The published Stable channel remains v1.0.10 pending separate publication review.

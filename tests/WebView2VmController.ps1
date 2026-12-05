@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64' -or
     $env:GITHUB_REPOSITORY -cne 'sgennadi/Microsoft365AuthRepair' -or
-    $env:GITHUB_REF -cne 'refs/heads/feature/v1.0.12-smart-repair') {
+    $env:GITHUB_REF -cne 'refs/heads/feature/v1.0.13-intelligent-diagnostics') {
     throw 'Requires the dedicated GitHub-hosted x64 development VM.'
 }
 if ($env:M365AUTHREPAIR_VM_SOURCE_SHA -notmatch '^[a-f0-9]{40}$') { throw 'Source commit not specified.' }

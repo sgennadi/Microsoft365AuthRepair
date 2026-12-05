@@ -256,8 +256,9 @@ internal static class RootCauseAnalyzer
 
         // App observations are relevant only to an explicitly affected app.
         // A missing optional package on a healthy PC is not a sign-in cause.
-        bool outlook = scenario.ClassicOutlook == SignInTrial.Fails || scenario.NewOutlook == SignInTrial.Fails;
-        bool newOutlook = scenario.NewOutlook == SignInTrial.Fails;
+        bool outlook = scenario.HasOutlookScenario || scenario.ClassicOutlook == SignInTrial.Fails ||
+            scenario.NewOutlook == SignInTrial.Fails;
+        bool newOutlook = scenario.HasNewOutlookScenario || scenario.NewOutlook == SignInTrial.Fails;
         if (scenario.HasTeamsScenario)
         {
             User(RootCauseArea.TeamsClient, RootCausePriority.Possible,
@@ -278,10 +279,14 @@ internal static class RootCauseAnalyzer
         }
         if (outlook)
         {
-            User(RootCauseArea.OutlookClient, RootCausePriority.Possible,
-                "Desktop Outlook sign-in failure reported.",
-                "Сообщена ошибка входа Outlook.",
-                "דווח על כשל כניסה ל-Outlook.");
+            if (scenario.HasOutlookScenario)
+                Add(RootCauseArea.OutlookClient, RootCausePriority.Possible, RootCauseSource.UserReported,
+                    OutlookLoadingAnalyzer.Describe(scenario.Outlook));
+            if (scenario.ClassicOutlook == SignInTrial.Fails || scenario.NewOutlook == SignInTrial.Fails)
+                User(RootCauseArea.OutlookClient, RootCausePriority.Possible,
+                    "Desktop Outlook sign-in failure reported.",
+                    "Сообщена ошибка входа Outlook.",
+                    "דווח על כשל כניסה ל-Outlook.");
             if (scenario.Browser == SignInTrial.Works)
                 User(RootCauseArea.OutlookClient, RootCausePriority.ReviewNext,
                     "Web trial works; review the affected desktop client.",
@@ -376,6 +381,10 @@ internal static class RootCauseAnalyzer
             !Has(Run(healthy, classic, runtime: runtime), RootCauseArea.WebView2) &&
             !Has(Run(healthy, none, runtime: runtime), RootCauseArea.WebView2) &&
             !Has(Run(healthy, teams, own: false, runtime: runtime), RootCauseArea.WebView2) &&
+            Has(Run(healthy, none with { Outlook = OutlookSymptom.NewLoading }, runtime: runtime), RootCauseArea.OutlookClient) &&
+            Has(Run(healthy, none with { Outlook = OutlookSymptom.NewLoading }, runtime: runtime), RootCauseArea.WebView2) &&
+            !Has(Run(healthy, none with { Outlook = OutlookSymptom.ClassicSignInLoop }, runtime: runtime), RootCauseArea.WebView2) &&
+            Run(healthy, none with { Outlook = OutlookSymptom.NewLoading }, own: false).Candidates.Length == 0 &&
             Run(healthy, none).Candidates.Length == 0 &&
             Run(healthy, none, ready with { ClockAcceptable = null, MicrosoftLoginReachable = null,
                 ProfileHealth = UserProfileHealthSnapshot.Unknown }).Candidates.Length == 0 &&

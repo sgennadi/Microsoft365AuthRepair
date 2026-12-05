@@ -30,8 +30,10 @@ internal static class AppSignInAttribution
     private static SignInApplication[] Affected(SignInScenarioEvidence evidence)
     {
         var apps = new List<SignInApplication>();
-        if (evidence.ClassicOutlook == SignInTrial.Fails) apps.Add(SignInApplication.ClassicOutlook);
-        if (evidence.NewOutlook == SignInTrial.Fails) apps.Add(SignInApplication.NewOutlook);
+        if (evidence.HasClassicOutlookScenario || evidence.ClassicOutlook == SignInTrial.Fails)
+            apps.Add(SignInApplication.ClassicOutlook);
+        if (evidence.HasNewOutlookScenario || evidence.NewOutlook == SignInTrial.Fails)
+            apps.Add(SignInApplication.NewOutlook);
         if (evidence.HasTeamsScenario) apps.Add(SignInApplication.Teams);
         if (evidence.HasOneDriveScenario) apps.Add(SignInApplication.OneDrive);
         return apps.ToArray();
@@ -79,7 +81,15 @@ internal static class AppSignInAttribution
         var multi = teams with { NewOutlook = SignInTrial.Fails };
         var sync = empty with { OneDrive = OneDriveSymptom.SyncFails };
         var outlook = empty with { ClassicOutlook = SignInTrial.Fails };
-        return Target(empty) == SignInApplication.Unspecified &&
+        var loading = empty with { Outlook = OutlookSymptom.NewLoading };
+        var loop = empty with { Outlook = OutlookSymptom.ClassicSignInLoop };
+        return Target(loading) == SignInApplication.NewOutlook &&
+            Target(loop) == SignInApplication.ClassicOutlook &&
+            Target(loading with { ClassicOutlook = SignInTrial.Fails }) == SignInApplication.Multiple &&
+            !CanReport(loading, SignInApplication.ClassicOutlook, SignInApplication.Unspecified) &&
+            CanResolveCase(loading, SignInApplication.NewOutlook, SignInApplication.Unspecified) &&
+            RecordFailure(loading, SignInApplication.NewOutlook).Outlook == OutlookSymptom.NewLoading &&
+            Target(empty) == SignInApplication.Unspecified &&
             Target(teams) == SignInApplication.Teams && Target(multi) == SignInApplication.Multiple &&
             CanResolveCase(teams, SignInApplication.Teams, SignInApplication.Unspecified) &&
             !CanReport(teams, SignInApplication.NewOutlook, SignInApplication.Unspecified) &&
