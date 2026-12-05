@@ -29,6 +29,7 @@ internal sealed partial class MainForm : Form
     private OfficeActivationHealth? lastOfficeActivation;
     private RepairPreflight? lastPreflight;
     private WebView2RuntimeSnapshot? lastWebView2;
+    private OutlookProcessSnapshot? lastOutlookProcesses;
     private RecentRepairSnapshot? lastRecentHistory;
     private TpmBitLockerSnapshot? lastDeviceProtection;
     // The device card may push Activity below the fold on smaller 200%-DPI
@@ -517,6 +518,7 @@ internal sealed partial class MainForm : Form
             lastComparisonSnapshot = null;
             UpdateComparisonLink();
             lastWebView2 = null;
+            lastOutlookProcesses = null;
             lastRecentHistory = null;
             // Changing scope invalidates authorization from the previous
             // scan. Historical details may still be viewed as incomplete.
@@ -617,6 +619,7 @@ internal sealed partial class MainForm : Form
                 {
                     using var toolsWindow = new OutlookToolsForm(desktopUser, elevated);
                     toolsWindow.ShowDialog(this);
+                    lastOutlookProcesses = null;
                     lastRecentHistory = null;
                     if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
                     return;
@@ -680,6 +683,8 @@ internal sealed partial class MainForm : Form
                 if (busy || scope.SelectedIndex != 0) return;
                 using var viewer = new OutlookToolsForm(desktopUser, elevated);
                 viewer.ShowDialog(this);
+                lastOutlookProcesses = null;
+                if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
             };
             oneDriveTools.Click += (_, _) =>
             {
@@ -1132,17 +1137,23 @@ internal sealed partial class MainForm : Form
         var ownSession = !elevated || desktopUser.SameAsProcess;
         var runtime = scope.SelectedIndex == 0 && !elevated && desktopUser.SameAsProcess
             ? lastWebView2 : null;
+        // Parent and worker validate the limited user's current session.
+        // The optional snapshot only enriches a review recommendation.
+        var outlook = scope.SelectedIndex == 0 && !elevated && desktopUser.SameAsProcess &&
+            signInScenario.HasOutlookScenario &&
+            OutlookDecisionEvidence.Fresh(diagnosticStartedUtc, DateTimeOffset.UtcNow)
+            ? lastOutlookProcesses : null;
         lastSmartDecision = SmartRepairEngine.EvaluateScenario(report, lastOfficeLicense,
             lastPreflight, ownSession, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
-            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime);
+            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime, outlook);
         // Explanatory only: the existing SmartRepairDecision remains the
         // sole recommendation/repair gate. Never dispatch from a ranked hint.
         var causes = RootCauseAnalyzer.Evaluate(report, lastOfficeLicense, lastOfficeActivation,
             lastPreflight, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
             scope.SelectedIndex == 0 && ownSession && desktopUser.SameAsProcess,
-            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime);
+            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime, outlook);
         detail.Text = causes.Format() + Environment.NewLine + Environment.NewLine + detail.Text;
         if (appSignInReportedWorking && lastSmartDecision.Action == SmartRepairAction.None &&
             AppSignInAttribution.IsSpecific(lastReportedApplication))
@@ -1168,6 +1179,8 @@ internal sealed partial class MainForm : Form
             detail.Text += Environment.NewLine + Environment.NewLine + policy.Format();
         if (lastPreflight?.LoginTransport is { } transport)
             detail.Text += Environment.NewLine + Environment.NewLine + transport.Summary();
+        if (outlook is not null)
+            detail.Text += Environment.NewLine + Environment.NewLine + outlook.Format();
         if (runtime is not null)
             detail.Text += Environment.NewLine + Environment.NewLine + runtime.Format();
         else if (scope.SelectedIndex == 0 && !elevated && desktopUser.SameAsProcess)
@@ -1935,6 +1948,7 @@ internal sealed partial class MainForm : Form
         activityLink.Visible = false;
         lastRawDiagnostic = null;
         lastWebView2 = null;
+        lastOutlookProcesses = null;
         lastRecentHistory = null;
         lastDiagnosticComplete = false;
         lastOfficeLicense = null;
@@ -2217,6 +2231,7 @@ internal sealed partial class MainForm : Form
         lastComparisonSnapshot = null;
         lastRawDiagnostic = null;
         lastWebView2 = null;
+        lastOutlookProcesses = null;
         lastRecentHistory = null;
         lastDiagnosticComplete = false;
         lastOfficeLicense = null;
@@ -2348,6 +2363,7 @@ internal sealed partial class MainForm : Form
 
             lastRawDiagnostic = data.WamReport;
             lastWebView2 = data.WebView2;
+            lastOutlookProcesses = data.OutlookProcesses;
             lastRecentHistory = data.RecentHistory;
             lastDiagnosticComplete = data.UnverifiedSections.Length == 0 && !data.ReachedDeadline;
             lastOfficeLicense = data.OfficeLicense;
@@ -2429,6 +2445,7 @@ internal sealed partial class MainForm : Form
             activityJournal.Add(ActivityStep.ReadOnlyCheck, ActivityOutcome.Failed);
             lastRawDiagnostic = null;
             lastWebView2 = null;
+            lastOutlookProcesses = null;
             lastRecentHistory = null;
             lastDiagnosticComplete = false;
             lastOfficeLicense = null;

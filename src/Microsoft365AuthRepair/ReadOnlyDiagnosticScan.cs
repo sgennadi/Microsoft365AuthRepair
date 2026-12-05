@@ -18,6 +18,7 @@ internal sealed record ReadOnlyDiagnosticResult(
     // Optional current-user GUI evidence, not required for unrelated repair.
     internal WebView2RuntimeSnapshot? WebView2 { get; init; }
     internal RecentRepairSnapshot? RecentHistory { get; init; }
+    internal OutlookProcessSnapshot? OutlookProcesses { get; init; }
 }
 
 internal sealed record DiagnosticSectionProgress(int Completed, int Total, string LastCompleted, bool Verified);
@@ -35,6 +36,7 @@ internal static class ReadOnlyDiagnosticScan
     private static Task<OfficeResult?>? officeInFlight;
     private static Task<WebView2RuntimeSnapshot?>? webView2InFlight;
     private static Task<RecentRepairSnapshot?>? historyInFlight;
+    private static Task<OutlookProcessSnapshot?>? outlookInFlight;
 
     internal static Task<RecentRepairSnapshot?> StartHistory(DesktopUser target) =>
         SingleFlight(ref historyInFlight, () => RecentRepairAdvice.Capture(target));
@@ -126,6 +128,11 @@ internal static class ReadOnlyDiagnosticScan
             : Task.FromResult<WebView2RuntimeSnapshot?>(null);
         var history = currentDesktopUser && webView2Target is { } historyTarget
             ? StartHistory(historyTarget) : Task.FromResult<RecentRepairSnapshot?>(null);
+        // Optional GUI-only observation. Never wait for it beyond the
+        // existing core check or reuse an older in-flight observation.
+        var outlook = currentDesktopUser && webView2Target is { } outlookTarget
+            ? SingleFlight(ref outlookInFlight, () => OutlookProcessHealth.Capture(outlookTarget.Sid))
+            : Task.FromResult<OutlookProcessSnapshot?>(null);
         var tpm = IsolatedDeviceProbe.CaptureAsync(deviceProgress,
             cancellationToken);
         var network = Task.Run(async () =>
@@ -176,7 +183,11 @@ internal static class ReadOnlyDiagnosticScan
 
         return new(wamReport, officeInfo?.License, officeInfo?.Activation,
             networkInfo, deviceInfo?.Snapshot ?? TpmBitLockerSnapshot.Unknown,
-            missing.ToArray(), deadlineReached) { WebView2 = Successful(webView2), RecentHistory = Successful(history) };
+            missing.ToArray(), deadlineReached)
+        {
+            WebView2 = Successful(webView2), RecentHistory = Successful(history),
+            OutlookProcesses = Successful(outlook)
+        };
     }
 
     internal static bool SelfTest()
@@ -205,7 +216,7 @@ internal static class ReadOnlyDiagnosticScan
             merged.OsVolumeProtection == "UNKNOWN" &&
             IsolatedDeviceProbe.SelfTest() &&
             TotalSections == 4 && MaxWaitSeconds == 60 &&
-            source.WebView2 is null &&
+            source.WebView2 is null && source.OutlookProcesses is null &&
             source.ReachedDeadline && source.UnverifiedSections.Length == 1 &&
             source.WamReport.Contains("UNKNOWN", StringComparison.Ordinal);
     }
