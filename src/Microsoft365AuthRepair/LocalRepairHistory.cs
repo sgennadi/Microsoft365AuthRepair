@@ -146,24 +146,64 @@ internal static class LocalRepairHistory
         return new(Order(rows).Take(MaxEntries).ToArray(), "OK", names.Length - rows.Length);
     }
 
-    internal static bool TrySave(RepairComparison entry)
+    // All production WAM history writers use the same account-scoped lease.
+    // The expected prior record prevents a stale main window or history
+    // viewer from replacing a newer post-check or sign-in observation.
+    // This coordinates this application's writers; HKCU is not an audit log.
+    internal static bool TrySave(RepairComparison entry, RepairComparison? previous = null)
     {
         try
         {
-            if (!OwnLimitedAccount() || !Valid(entry)) return false;
-            string encoded = Encode(entry);
-            using var key = Registry.CurrentUser.CreateSubKey(KeyPath, writable: true);
-            return key is not null && SaveKey(key, entry, encoded);
+            if (!OwnLimitedAccount() || !Valid(entry) ||
+                (previous is not null && (!Valid(previous) || previous.RunId != entry.RunId))) return false;
+            string sid = Identity.CurrentSid();
+            string suffix = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                System.Text.Encoding.UTF8.GetBytes(sid.ToUpperInvariant())));
+            using var lease = new Mutex(false, @"Global\Microsoft365AuthRepair.WamHistory." + suffix);
+            bool held = false;
+            try
+            {
+                try { held = lease.WaitOne(TimeSpan.FromSeconds(2)); }
+                catch (AbandonedMutexException) { held = true; }
+                if (!held || !OwnLimitedAccount() ||
+                    !string.Equals(sid, Identity.CurrentSid(), StringComparison.OrdinalIgnoreCase)) return false;
+                // An update of a selected row must not recreate a removed key.
+                using var key = previous is null
+                    ? Registry.CurrentUser.CreateSubKey(KeyPath, writable: true)
+                    : Registry.CurrentUser.OpenSubKey(KeyPath, writable: true);
+                return key is not null && SaveKey(key, entry, previous);
+            }
+            finally { if (held) lease.ReleaseMutex(); }
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
     }
 
-    private static bool SaveKey(RegistryKey key, RepairComparison entry, string encoded)
+    internal static RepairComparison? TryReportSignIn(RepairComparison previous,
+        SignInApplication app, SignInTrial trial)
     {
-        if (key.ValueCount >= MaxValueNames) return false;
-        // One atomic value per Run ID; concurrent independent runs do
-        // not rewrite each other's history. No old record is executed.
-        key.SetValue(entry.RunId, encoded, RegistryValueKind.String);
+        if (!previous.CanReportSignIn || !OwnLimitedAccount()) return null;
+        var updated = previous.TryReportApplication(app, trial);
+        return updated is not null && TrySave(updated, previous) ? updated : null;
+    }
+
+    private static bool SaveKey(RegistryKey key, RepairComparison entry, RepairComparison? previous)
+    {
+        if (!Valid(entry) || key.ValueCount > MaxValueNames) return false;
+        if (previous is null)
+        {
+            // Do not overwrite an existing malformed or different-kind value.
+            if (key.ValueCount >= MaxValueNames ||
+                key.GetValueNames().Contains(entry.RunId, StringComparer.OrdinalIgnoreCase)) return false;
+        }
+        else
+        {
+            if (!Valid(previous) || previous.RunId != entry.RunId) return false;
+            var existing = ReadEntry(key, entry.RunId);
+            // Snapshots contain dictionaries; compare validated serialized
+            // values instead of reference equality on deserialized maps.
+            if (existing is null || Encode(existing) != Encode(previous)) return false;
+        }
+        key.SetValue(entry.RunId, Encode(entry), RegistryValueKind.String);
         if (key.ValueCount > MaxEntries)
         {
             var names = key.GetValueNames();
@@ -188,11 +228,16 @@ internal static class LocalRepairHistory
         var sample = RepairComparison.Sample();
         var failed = sample.TryReportApplication(SignInApplication.Teams, SignInTrial.Fails, sample.FinishedUtc!.Value.AddMinutes(5));
         var works = failed?.TryReportApplication(SignInApplication.Teams, SignInTrial.Works, sample.FinishedUtc!.Value.AddHours(2));
-        if (failed is null || works is null || !SaveKey(key, sample, Encode(sample)) ||
-            !SaveKey(key, failed, Encode(failed)) || !SaveKey(key, works, Encode(works))) return false;
+        if (failed is null || works is null || !SaveKey(key, sample, null) ||
+            SaveKey(key, sample, null) || !SaveKey(key, failed, sample) ||
+            !SaveKey(key, works, failed) || SaveKey(key, failed, sample) ||
+            SaveKey(key, failed, failed) || SaveKey(key, sample, null)) return false;
         key.SetValue("bad-name", "{invalid", RegistryValueKind.String);
         key.SetValue("abcdefabcdefabcdefabcdefabcdefab", 17, RegistryValueKind.DWord);
-        return true;
+        var wrongKind = sample with { RunId = "abcdefabcdefabcdefabcdefabcdefab" };
+        var absent = sample with { RunId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
+        return !SaveKey(key, wrongKind, null) && !SaveKey(key, wrongKind, wrongKind) &&
+            !SaveKey(key, absent, absent) && ReadEntry(key, works.RunId)?.ReportedUtc == works.ReportedUtc;
     }
 
     internal static bool VerifyRegistryFixture(RegistryKey key)
@@ -282,15 +327,16 @@ internal sealed class LocalRepairHistoryForm : Form
     // Merge presentation only. Do not copy OneDrive records into the WAM
     // registry key, change its recovery guard, or acquire its write lease.
     private sealed record ListEntry(DateTimeOffset StartedUtc, string Label, string Details,
-        AppOperationEntry? Operation = null)
+        AppOperationEntry? Operation = null, RepairComparison? Repair = null)
     {
+        internal bool CanReportSignIn => Operation?.CanReportSignIn == true || Repair?.CanReportSignIn == true;
         public override string ToString() =>
             StartedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + " | " + Label;
 
         internal static ListEntry FromRepair(RepairComparison value) =>
             new(value.StartedUtc, LocalRepairHistory.ActionLabel(value.Kind) + " | " +
                 LocalRepairHistory.CommandLabel(value) + " | " + value.ReportedApplication +
-                " sign-in: " + value.AppSignIn, value.Format());
+                " sign-in: " + value.AppSignIn, value.Format(), Repair: value);
 
         internal static ListEntry FromAppOperation(AppOperationEntry value) =>
             new(value.StartedUtc, value.Label + " | " + value.Outcome +
@@ -395,24 +441,38 @@ internal sealed class LocalRepairHistoryForm : Form
     {
         output.Text = entries.SelectedItem is ListEntry entry ? entry.Details : "";
         copy.Enabled = !reading && entries.SelectedItem is ListEntry;
-        reportSignIn.Enabled = !reading && entries.SelectedItem is ListEntry { Operation: { CanReportSignIn: true } };
+        reportSignIn.Enabled = !reading && entries.SelectedItem is ListEntry { CanReportSignIn: true };
     }
 
     private async Task ReportSelectedAsync()
     {
         if (reading || !reportSignIn.Enabled ||
-            entries.SelectedItem is not ListEntry { Operation: { } record }) return;
+            entries.SelectedItem is not ListEntry { CanReportSignIn: true } selected ||
+            !UserProfileHealth.IsLimitedCurrentUser()) return;
         int index = entries.SelectedIndex;
         reading = true;
         refresh.Enabled = close.Enabled = copy.Enabled = reportSignIn.Enabled = entries.Enabled = false;
         try
         {
-            var updated = await AppOperationSignInUi.ReportAsync(this, Identity.CurrentSid(), record);
-            if (updated is not null)
+            if (selected.Operation is { } record)
             {
-                entries.Items[index] = ListEntry.FromAppOperation(updated);
-                entries.SelectedIndex = index;
-                status.Text = AppOperationSignInUi.SavedText(updated);
+                var updated = await AppOperationSignInUi.ReportAsync(this, Identity.CurrentSid(), record);
+                if (updated is not null)
+                {
+                    entries.Items[index] = ListEntry.FromAppOperation(updated);
+                    entries.SelectedIndex = index;
+                    status.Text = AppOperationSignInUi.SavedText(updated);
+                }
+            }
+            else if (selected.Repair is { } repair)
+            {
+                var updated = await WamHistorySignInUi.ReportAsync(this, repair);
+                if (updated is not null)
+                {
+                    entries.Items[index] = ListEntry.FromRepair(updated);
+                    entries.SelectedIndex = index;
+                    status.Text = WamHistorySignInUi.SavedText(updated);
+                }
             }
         }
         finally
@@ -482,8 +542,15 @@ internal sealed class LocalRepairHistoryForm : Form
         using var form = new LocalRepairHistoryForm();
         form.CreateControl();
         form.ShowRows(new([RepairComparison.Sample()], "OK", 0));
-        bool selected = form.entries.Items.Count == 1 && form.copy.Enabled && form.output.ReadOnly &&
-            form.output.Text.Contains("MISSING -> PRESENT", StringComparison.Ordinal);
+        bool selected = form.entries.Items.Count == 1 && form.copy.Enabled && form.reportSignIn.Enabled &&
+            form.output.ReadOnly && form.output.Text.Contains("MISSING -> PRESENT", StringComparison.Ordinal);
+        var pending = RepairComparison.Start(GuidedRepairKind.Reset, Guid.NewGuid().ToString("N"),
+            null, RepairComparison.Sample().StartedUtc);
+        form.ShowRows(new([pending], "OK", 0));
+        bool runningBlocked = !form.reportSignIn.Enabled;
+        var multiple = RepairComparison.Sample() with { TargetApplication = SignInApplication.Multiple };
+        form.ShowRows(new([multiple], "OK", 0));
+        bool multiBlocked = !form.reportSignIn.Enabled;
         var now = RepairComparison.Sample().StartedUtc.AddHours(1);
         var sample = new WamTokenSample("EMPTY", false, now, []);
         var oneDrive = OneDriveRecoveryEntry.Start(OneDriveAction.Reset, now, sample)
@@ -510,7 +577,7 @@ internal sealed class LocalRepairHistoryForm : Form
             form.output.Text.Contains("SETUP_EXITED_ZERO_REVIEW_REQUIRED", StringComparison.Ordinal) &&
             form.output.Text.Contains("do not prove actual app sign-in", StringComparison.Ordinal);
         form.ShowRows(new([], "LIMITED_USER_REQUIRED", 0), new("PRESENT", oneDrive), merged);
-        return selected && combined && appCombined && runtimeCombined && form.entries.Items.Count == 0 && !form.copy.Enabled &&
+        return selected && runningBlocked && multiBlocked && combined && appCombined && runtimeCombined && form.entries.Items.Count == 0 && !form.copy.Enabled &&
             !form.reportSignIn.Enabled && form.output.TextLength == 0 && UiIcons.Verify(form) && UiTheme.VerifyButtons(form, 4);
     }
 }

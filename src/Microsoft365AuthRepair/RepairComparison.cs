@@ -125,6 +125,9 @@ internal sealed record RepairComparison(GuidedRepairKind Kind, string RunId,
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? FirstFailureReportedUtc { get; init; }
 
+    internal bool CanReportSignIn => FinishedUtc is not null && Result != RepairComparisonResult.Running &&
+        TargetApplication != SignInApplication.Multiple && LocalRepairHistory.Valid(this);
+
     internal RepairComparison? TryReportApplication(SignInApplication app, SignInTrial trial, DateTimeOffset? reportedAt = null)
     {
         var now = reportedAt ?? DateTimeOffset.UtcNow;

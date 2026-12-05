@@ -44,6 +44,8 @@ internal sealed partial class MainForm : Form
     private bool lastDiagnosticComplete;
     private RepairComparisonSnapshot? lastComparisonSnapshot;
     private RepairComparison? lastComparison;
+    // Expected version last successfully saved by this window.
+    private RepairComparison? lastPersistedComparison;
     private string reportCodeBeforeDirectRepair = "";
     private bool comparisonHistorySaved = true;
     private SignInScenarioEvidence signInScenario = SignInScenarioEvidence.Empty;
@@ -509,6 +511,7 @@ internal sealed partial class MainForm : Form
         {
             if (visualFixture || suppressScopeWizard) return;
             lastComparison = null;
+            lastPersistedComparison = null;
             reportCodeBeforeDirectRepair = "";
             comparisonHistorySaved = true;
             lastComparisonSnapshot = null;
@@ -1376,7 +1379,10 @@ internal sealed partial class MainForm : Form
     private void PersistComparison()
     {
         if (!elevated && scope.SelectedIndex == 0 && lastComparison is not null)
-            comparisonHistorySaved = LocalRepairHistory.TrySave(lastComparison);
+        {
+            comparisonHistorySaved = LocalRepairHistory.TrySave(lastComparison, lastPersistedComparison);
+            if (comparisonHistorySaved) lastPersistedComparison = lastComparison;
+        }
         UpdateComparisonLink();
     }
 
@@ -1916,6 +1922,7 @@ internal sealed partial class MainForm : Form
                 { TargetApplication = AppSignInAttribution.Target(signInScenario) }
             : null;
         comparisonHistorySaved = true;
+        lastPersistedComparison = null;
         lastComparisonSnapshot = null;
         PersistComparison();
         lastDirectRepair = null;
