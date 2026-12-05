@@ -28,6 +28,13 @@ The later release-candidate preparation source `7079a4bed951471b7eec99a8f47db431
 
 For field testing, use a clean disposable Windows desktop with an actual local standard account (not merely an elevated administrator with UAC enabled). The runner's refusal is a useful negative security test, not a successful initialization. Do not change UAC or use another user's token. First test without a tenant using Stage A; reserve Stage B for authorized accounts. Verify package hashes against the exact trusted artifact and retain the commit and digest with results.
 
+## Completed 7.8 normal build and visual review
+
+- Source `7079a4bed951471b7eec99a8f47db4312a37bc82`: [run 47574912806](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47574912806), all 42 normal Windows steps passed. [Packages](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47574912806/artifacts/15956096237), [21 UI renders](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47574912806/artifacts/15955542375), expire 2026-12-19 UTC.
+- The downloaded UI archive contains seven PNGs per language plus geometry, actual 96 DPI and 1024x720 working area, correct LTR/RTL metadata. Visual review of Simple, Advanced, maximized Advanced, DPAPI ready/blocked and Updates shows that the administrator fixture omits OneDrive, Teams and DPAPI entry points. Support may be below the initial viewport. DPAPI ready/blocked buttons and warnings are visible in EN/RU/HE. This is not a genuine standard-user or 200% DPI test.
+- Follow-up fixture improvements expose all app tools with disabled controls, separate screenshots of Applications and Support with viewport checks, and update the local What's new text. These are presentation-only changes; actual privilege/identity and action guards are not substituted. New source CI is still required.
+- Standalone pilot package-cleanup fix `86138d316f0e8dd0a18ee69ae328914d9b3425ea` has its own [run 47576088994](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47576088994). Older packages are not evidence of that fix. Positive limited-user Windows execution, authorized tenant cases, physical DPI and native ARM64 execution remain outstanding.
+
 ## Earlier preview evidence (historical)
 
 - Source: `778210d98db21097956abb454c2b1dc612456f62`.

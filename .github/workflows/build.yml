@@ -303,7 +303,7 @@ jobs:
               if ($p.ExitCode -ne 0) { throw "Visual fixture failed: $language ($($p.ExitCode))" }
               $dir = Join-Path $env:TEMP "M365AuthRepair-UiVisual-$language"
               $pngs = @(Get-ChildItem -LiteralPath $dir -Filter '*.png' -File)
-              $expected = @('simple.png','advanced.png','advanced-maximized.png','updates.png','updates-maximized.png','dpapi-ready.png','dpapi-blocked.png')
+              $expected = @('simple.png','advanced.png','advanced-maximized.png','advanced-apps-layout.png','advanced-support-layout.png','updates.png','updates-maximized.png','dpapi-ready.png','dpapi-blocked.png')
               if ($pngs.Count -ne $expected.Count -or
                   @(Compare-Object -ReferenceObject $expected -DifferenceObject @($pngs.Name) -CaseSensitive).Count -ne 0 -or
                   -not (Test-Path -LiteralPath (Join-Path $dir 'geometry.txt'))) {

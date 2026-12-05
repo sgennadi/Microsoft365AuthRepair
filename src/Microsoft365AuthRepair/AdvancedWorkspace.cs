@@ -103,7 +103,7 @@ internal sealed partial class MainForm
             SectionActions(reset, reinstallTokenBroker), warning: true);
         advancedSupportCard = SectionCard(advancedSupportTitle, advancedSupportNote,
             SectionActions(diagnostics, updates, dpapiTools));
-        dpapiTools.Click += (_, _) =>
+        if (!visualFixture) dpapiTools.Click += (_, _) =>
         {
             if (!CanOpenDpapiTools()) return;
             using var viewer = new DpapiProbeForm(desktopUser.Sid, true);
@@ -244,6 +244,43 @@ internal sealed partial class MainForm
         advancedSupportNote.Text = UpdateUiText.T("Reports, repair history, logs and application updates.",
             "Отчёты, история ремонта, журналы и обновления.", "דוחות, היסטוריית תיקונים, יומנים ועדכונים.");
         ReflowAdvancedActions();
+    }
+
+    // Presentation-only fixture. Never fake Identity.IsElevated(), user
+    // SID, DesktopUser or execution eligibility. All live actions are
+    // unwired in visualFixture mode; these extra controls remain disabled.
+    internal bool ShowVisualFixtureAppTools(bool support)
+    {
+        if (!visualFixture || !advancedMode || StartupUpdateActionsEnabled ||
+            scope.SelectedIndex != 0 || scrollViewport is null ||
+            advancedAppsCard is null || advancedSupportCard is null) return false;
+        outlookTools.Visible = oneDriveTools.Visible = teamsTools.Visible = dpapiTools.Visible = true;
+        outlookTools.Enabled = oneDriveTools.Enabled = teamsTools.Enabled = dpapiTools.Enabled = false;
+        advancedAppsNote.Text = UpdateUiText.T(
+            "Layout fixture only: all application tools shown, actions disabled.",
+            "Только проверка интерфейса: все инструменты показаны, действия отключены.",
+            "בדיקת פריסה בלבד: כל כלי היישומים מוצגים, פעולות מושבתות.");
+        advancedSupportNote.Text = UpdateUiText.T(
+            "Layout fixture only: DPAPI entry shown, no test or repair can run.",
+            "Только проверка интерфейса: DPAPI показан, тест и ремонт не выполняются.",
+            "בדיקת פריסה בלבד: DPAPI מוצג; אין הפעלת בדיקה או תיקון.");
+        ReflowAdvancedActions();
+        advancedActionsGrid?.PerformLayout();
+        mainLayout?.PerformLayout();
+        scrollViewport.PerformLayout();
+        scrollViewport.ScrollControlIntoView(support ? dpapiTools : advancedAppsCard);
+        return true;
+    }
+
+    internal bool VisualFixtureAppToolsGeometryValid(bool support)
+    {
+        if (!visualFixture || scrollViewport is null) return false;
+        var visible = support ? new[] { diagnostics, updates, dpapiTools }
+            : new[] { outlookTools, oneDriveTools, teamsTools };
+        Rectangle viewport = scrollViewport.RectangleToScreen(scrollViewport.ClientRectangle);
+        return visible.All(button => button.Visible && button.Width > 0 &&
+            button.Height > 0 && viewport.Contains(button.RectangleToScreen(button.ClientRectangle))) &&
+            !outlookTools.Enabled && !oneDriveTools.Enabled && !teamsTools.Enabled && !dpapiTools.Enabled;
     }
 
     internal bool AdvancedWorkspaceSelfTest()

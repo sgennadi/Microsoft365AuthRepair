@@ -166,9 +166,9 @@ internal static class UpdateUiText
     }
 
     internal static string CurrentChangelog() => T(
-        "1. Smart Repair: root causes, guided Recovery Plan and separate sign-in results.\n2. WAM and New Outlook: bounded package verification after repair.\n3. Outlook, Teams, OneDrive and WebView2: application-specific tools.\n4. Task Scheduler: verified ownership and safe expired-task cleanup.\n5. Local repair history and bounded current-user sign-in events.\n6. Enterprise CLI: read-only machine diagnostics, including SYSTEM.\n7. Adaptive EN/RU/HE windows, verified update packages and rollback.",
-        "1. Smart Repair: причины ошибок, план восстановления и отдельный результат входа.\n2. WAM и New Outlook: проверка регистрации пакетов после ремонта с ограниченным ожиданием.\n3. Outlook, Teams, OneDrive и WebView2: отдельные инструменты приложений.\n4. Планировщик: проверка принадлежности и безопасная очистка просроченных задач.\n5. Локальная история ремонта и ограниченная выборка событий входа пользователя.\n6. Enterprise CLI: диагностика компьютера без изменений, включая SYSTEM.\n7. Адаптивный интерфейс EN/RU/HE, проверка пакетов обновления и откат.",
-        "1. Smart Repair: גורמי תקלות, תוכנית התאוששות ותוצאת כניסה נפרדת.\n2. WAM ו-New Outlook: אימות רישום החבילות לאחר תיקון בהמתנה מוגבלת.\n3. Outlook, Teams, OneDrive ו-WebView2: כלים ייעודיים ליישומים.\n4. מתזמן משימות: אימות בעלות וניקוי בטוח של משימות שפג תוקפן.\n5. היסטוריית תיקון מקומית ודגימה מוגבלת של אירועי כניסה למשתמש.\n6. Enterprise CLI: אבחון מחשב לקריאה בלבד, כולל SYSTEM.\n7. ממשק מותאם EN/RU/HE, אימות חבילות עדכון ושחזור גרסה.");
+        "1. Smart Repair 7.8: improved cause ranking, recovery advice and separate sign-in results.\n2. Outlook, Teams and OneDrive: refresh diagnostics after local recovery attempts.\n3. Network and WebView2: distinguish transport, Runtime and app observations.\n4. WAM and Entra: recent event evidence, error catalog and repeated-repair review.\n5. Windows profile, TPM and Windows Hello: separate observed blockers from unknown checks.\n6. Optional DPAPI test: current-user synthetic round trip, never part of automatic Check.\n7. Adaptive EN/RU/HE UI, native x64/ARM64 packages and Interactive Pilot. Field sign-in validation remains separate.",
+        "1. Smart Repair 7.8: уточнённый анализ причин, рекомендации и отдельный результат входа.\n2. Outlook, Teams и OneDrive: повторная диагностика после попыток локального восстановления.\n3. Сеть и WebView2: отдельные результаты транспорта, Runtime и приложения.\n4. WAM и Entra: недавние события, справочник ошибок и анализ повторных ремонтов.\n5. Профиль Windows, TPM и Windows Hello: разделение обнаруженных препятствий и непроверенных параметров.\n6. Дополнительный тест DPAPI: тестовое шифрование текущего пользователя вне автоматического Check.\n7. Адаптивный интерфейс EN/RU/HE, пакеты x64/ARM64 и Interactive Pilot. Реальный вход проверяется отдельно.",
+        "1. Smart Repair 7.8: ניתוח גורמים משופר, המלצות ותוצאת כניסה נפרדת.\n2. Outlook, Teams ו-OneDrive: רענון אבחון לאחר ניסיונות שחזור מקומיים.\n3. רשת ו-WebView2: הפרדה בין תעבורה, Runtime ותצפיות יישום.\n4. WAM ו-Entra: אירועים אחרונים, קטלוג שגיאות ובדיקת תיקונים חוזרים.\n5. פרופיל Windows, TPM ו-Windows Hello: הפרדה בין חסמים שנצפו לבדיקות שלא אומתו.\n6. בדיקת DPAPI אופציונלית: הצפנה ופענוח של נתוני בדיקה למשתמש הנוכחי, מחוץ ל-Check האוטומטי.\n7. ממשק מותאם EN/RU/HE, חבילות x64/ARM64 ו-Interactive Pilot. אימות כניסה בפועל נפרד.");
 
     internal static string ForMultilineBox(string text) => text.ReplaceLineEndings(Environment.NewLine);
 
@@ -182,7 +182,9 @@ internal static class UpdateUiText
                 UiStrings.Language = language;
                 var items = ForMultilineBox(CurrentChangelog()).Split(
                     Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
-                if (items.Length != 7 || !items.Select((text, index) =>
+                if (items.Length != 7 || !items[0].Contains("7.8", StringComparison.Ordinal) ||
+                    !items[5].Contains("DPAPI", StringComparison.Ordinal) ||
+                    !items[6].Contains("Interactive Pilot", StringComparison.Ordinal) || !items.Select((text, index) =>
                     text.StartsWith($"{index + 1}. ", StringComparison.Ordinal) &&
                     text.Length > 8).All(valid => valid)) return false;
             }

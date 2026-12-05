@@ -55,6 +55,11 @@ internal static class UiVisualFixture
                     !Capture(main, "advanced")) return 4;
                 main.WindowState = FormWindowState.Maximized;
                 if (!Capture(main, "advanced-maximized")) return 4;
+                if (!main.ShowVisualFixtureAppTools(false) ||
+                    !Capture(main, "advanced-apps-layout") || !main.VisualFixtureAppToolsGeometryValid(false) ||
+                    !main.ShowVisualFixtureAppTools(true) ||
+                    !Capture(main, "advanced-support-layout") || !main.VisualFixtureAppToolsGeometryValid(true))
+                    return 4;
                 main.Close();
             }
             using (var update = new UpdateCenter(visualFixture: true) { ShowInTaskbar = false })
