@@ -1,8 +1,34 @@
 # v1.0.13-preview.1 — Intelligent Diagnostics field acceptance
 
-Evidence checkpoint: 2026-12-05. This is a test plan and record, not a release certification. Public Stable v1.0.10 is unchanged. The v1.0.12 acceptance cases in [PILOT-1.0.12.md](PILOT-1.0.12.md) remain applicable.
+Evidence checkpoint: 2026-12-06. This is a test plan and record, not a release certification. Public Stable v1.0.10 is unchanged. The v1.0.12 acceptance cases in [PILOT-1.0.12.md](PILOT-1.0.12.md) remain applicable.
 
-## Exact available candidate
+## Latest verified preview package (Smart Repair 7.7)
+
+- Exact source: `dfb1efa48833739b46f73bbab50a09dc4b833e7b`.
+- [Windows build 47573930587](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573930587): normal Windows job `145843716450`, 42 successful steps. Includes DPAPI Test, profile diagnosis and the Entra/Hello/TPM changes; package version remains `1.0.13-preview.1`.
+- [Download native x64/ARM64 ZIPs, SHA256SUMS and InteractivePilot](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573930587/artifacts/15955199321). [Synthetic EN/RU/HE renders](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573930587/artifacts/15955726957). Artifacts expire 2026-12-19 UTC.
+- Verified from the job log: DPAPI fixed result protocol and elevated-context refusal PASS; DPAPI explicit-test UI and wrong-context guard PASS; Local-only Entra key evidence PASS; WAM event 1098 comparison PASS; Root Cause Analyzer PASS. No positive native DPAPI round trip is claimed.
+- Separate [controller job 145845079500](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573930587/job/145845079500): `RUNNER_UAC_POLICY=ENABLED`, `BUILTIN_ADMIN_FILTER_POLICY=UNKNOWN`, `administrator=True`, session 2, one same-account Explorer session, `PRODUCTION_WORKER_EXIT=19`, `VM_CONTROLLER_RESULT=BLOCKED_ELEVATED_TOKEN`. The overall workflow failed, as intended for missing positive controller evidence. No controller initialization or Stable publication.
+
+The later release-candidate preparation source `7079a4bed951471b7eec99a8f47db4312a37bc82` adds DPAPI ready/blocked window renders and revised pilot instructions, and has its own [CI run 47574912806](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47574912806). At this checkpoint that run has not completed. Do not substitute the older archive or its evidence for the later commit.
+
+| Acceptance area | Evidence at checkpoint |
+| --- | --- |
+| Native x64/ARM64 package construction, hashes | PASS at exact 7.7 source |
+| x64 automated Windows regression suite | PASS at exact 7.7 source |
+| DPAPI result protocol and wrong/elevated user refusal | PASS at exact 7.7 source |
+| Positive ordinary-user DPAPI round trip | NOT RUN |
+| Positive ordinary-user WebView2 controller | BLOCKED by hosted runner token |
+| Actual Classic/New Outlook, Teams and OneDrive sign-in | NOT RUN (authorized tenant needed) |
+| Actual native ARM64 execution | NOT RUN |
+| Real 200% display-scale acceptance | NOT RUN |
+| Independent publisher signing | NOT VERIFIED |
+| Final 7.8 candidate CI | NOT COMPLETE |
+| Stable publication | NOT AUTHORIZED by acceptance gate; unchanged |
+
+For field testing, use a clean disposable Windows desktop with an actual local standard account (not merely an elevated administrator with UAC enabled). The runner's refusal is a useful negative security test, not a successful initialization. Do not change UAC or use another user's token. First test without a tenant using Stage A; reserve Stage B for authorized accounts. Verify package hashes against the exact trusted artifact and retain the commit and digest with results.
+
+## Earlier preview evidence (historical)
 
 - Source: `778210d98db21097956abb454c2b1dc612456f62`.
 - [Build 47555069307](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47555069307): normal Windows job succeeded, including x64 and ARM64 package verification, x64 GUI smoke, EN/RU/HE window renders, native read-only probes, PowerShell fixture suites and installer trust checks.
@@ -12,7 +38,7 @@ Evidence checkpoint: 2026-12-05. This is a test plan and record, not a release c
 - Follow-up source `e34b9fe1e9513deec5bf683dc042c3370c01f204` changes the VM test harness only. [Build 47560437051](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051): all 39 normal Windows job steps succeeded; [newest verified candidate packages and SHA256SUMS](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051/artifacts/15949942875). [Controller job](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47560437051/job/145801526828) reported UAC policy ENABLED, built-in administrator filter policy UNKNOWN, administrator=True, session=2, exactly one same-account Explorer session, worker exit 19 / BLOCKED_ELEVATED_TOKEN. Overall workflow failed; no actual controller initialization or Stable publication.
 - Outlook pilot protocol fixtures: [47561341095](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561341095) logged all 20 protocol cases and actual elevated-context refusal PASS; workflow step failed because the expected native child exit 19 propagated through the PowerShell runner. Corrected in `1fbdd92778b09b3b54d2cb35cd33c401ec6f9b0a`. [47561412459](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561412459) now reports the Outlook pilot step SUCCESS. Its full normal Windows job subsequently passed 40 steps, with [verified candidate packages](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47561412459/artifacts/15949204784). The separate controller job failed; no Stable publication.
 
-### Latest completed normal Windows evidence (before DPAPI)
+### Historical normal Windows evidence (before DPAPI)
 
 - Source `f5790972de6b52db9c06669c2f5a3573d21bd93a`: [run 47573143342](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573143342), all 42 steps of the normal Windows job passed. [Native packages and pilot kit](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573143342/artifacts/15955212340), [UI fixtures](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47573143342/artifacts/15955700400). Artifacts expire 2026-12-19 UTC.
 - Covers the post-app-tool scan, history-based repeat deferral, mixed symptom handling, WAM sample reporting, full Entra catalog grouping and profile diagnostics. Does not contain DPAPI Test or the later Entra/Hello/TPM changes.
