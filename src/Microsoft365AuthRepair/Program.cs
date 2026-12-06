@@ -194,6 +194,7 @@ internal static class Program
                     ("Sign-in guide", SignInErrorDialog.SelfTest),
                     ("Microsoft Learn knowledge base", SignInKnowledgeBase.SelfTest),
                     ("Native vNext license checks", OfficeLicenseDiagnostics.SelfTest),
+                    ("Shared computer activation and token-roaming configuration categories", SharedComputerActivationProbe.SelfTest),
                     ("Office 2024 Volume product identity", OfficeVolumeLicensing.SelfTest),
                     ("Office report evidence privacy", OfficeDiagnosticEvidence.SelfTest),
                     ("Volume licensing UI", OfficeVolumeLicenseForm.SelfTest),

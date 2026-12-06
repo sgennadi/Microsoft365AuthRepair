@@ -14,6 +14,7 @@ internal sealed record OfficeLicenseSnapshot(
     int? SharedLicenseFiles, bool MicrosoftVNextDiagAvailable)
 {
     internal OfficeUpdateEvidence UpdateEvidence { get; init; } = OfficeUpdateEvidence.Unknown;
+    internal SharedComputerActivationEvidence SharedActivation { get; init; } = SharedComputerActivationEvidence.Unknown;
     internal bool HasLocalLicensingHints =>
         VNextSelected == true || VNextLicenseFiles > 0 || SharedLicenseFiles > 0;
 }
@@ -75,19 +76,22 @@ internal static class OfficeLicenseDiagnostics
         // license blobs. Never recurse into reparse points/roaming links.
         try
         {
-            if (!Directory.Exists(root)) return 0;
+            var state = UserProfileHealth.InspectDirectory(root);
+            if (state == "MISSING") return 0;
+            if (state != "ACCESSIBLE") return null;
             var folders = new List<string> { root };
             if (subfolders)
-                foreach (var folder in Directory.EnumerateDirectories(root).Take(64))
-                {
-                    if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
-                        folders.Add(folder);
-                }
+            {
+                var children = Directory.EnumerateDirectories(root).Take(65).ToArray();
+                if (children.Length > 64) return null;
+                folders.AddRange(children);
+            }
             int count = 0;
             foreach (var folder in folders)
             {
-                if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
-                    return null;
+                // Check ancestors and the leaf again before enumerating.
+                // Refuse redirected/denied/unknown paths; no UNC traversal.
+                if (UserProfileHealth.InspectDirectory(folder) != "ACCESSIBLE") return null;
                 count += Directory.EnumerateFiles(folder, "*", SearchOption.TopDirectoryOnly)
                     .Take(129).Count();
                 if (count > 128) return 128; // cap for UI, never enumerate entire profile
@@ -164,7 +168,11 @@ internal static class OfficeLicenseDiagnostics
 
         return new OfficeLicenseSnapshot(installed, Family(ids), VersionOrUnknown(version),
             sca, device, ownDesktopSession, vnext, vnextFiles, sharedFiles, MicrosoftToolPresent())
-        { UpdateEvidence = installed ? OfficeUpdateEvidence.Capture() : OfficeUpdateEvidence.Unknown };
+        {
+            UpdateEvidence = installed ? OfficeUpdateEvidence.Capture() : OfficeUpdateEvidence.Unknown,
+            SharedActivation = installed && Family(ids) == "Microsoft 365 Apps subscription"
+                ? SharedComputerActivationProbe.Capture() : SharedComputerActivationEvidence.Unknown
+        };
     }
 
     private static string YesNo(bool? value) => value switch
@@ -202,11 +210,13 @@ internal static class OfficeLicenseDiagnostics
         text.AppendLine(info.UpdateEvidence.Format());
         text.AppendLine("SharedComputerLicensing: " + YesNo(info.SharedComputerActivation));
         text.AppendLine("DeviceBasedLicensing: " + YesNo(info.DeviceBasedLicensing));
+        if (info.Installed && info.ProductFamily == "Microsoft 365 Apps subscription")
+            text.AppendLine(info.SharedActivation.Format());
         if (info.UserLicenseScopeChecked)
         {
             text.AppendLine("LicensingNext vNext selected: " + YesNo(info.VNextSelected));
             text.AppendLine("vNext local token file count: " + (info.VNextLicenseFiles?.ToString() ?? "Unknown"));
-            text.AppendLine("Shared activation local token file count: " + (info.SharedLicenseFiles?.ToString() ?? "Unknown"));
+            text.AppendLine("Shared activation local token file count (default folder only): " + (info.SharedLicenseFiles?.ToString() ?? "Unknown"));
         }
         else
             text.AppendLine(T("Current-user licensing: SKIPPED (different desktop user / administrator)",

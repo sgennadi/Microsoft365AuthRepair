@@ -206,7 +206,7 @@ internal static class UserProfileHealth
     // Walk ancestors before opening the leaf; never deliberately follow a
     // junction or UNC path. This is a point-in-time check, not an atomic
     // guarantee against another process changing the directory later.
-    private static string InspectDirectory(string path)
+    internal static string InspectDirectory(string path)
     {
         try
         {
