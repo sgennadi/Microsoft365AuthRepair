@@ -1,11 +1,11 @@
 param([string]$ExpectedSid,[int]$ExpectedSession,[string]$ExpectedExeHash)
 $ErrorActionPreference='Stop'
 $receipt=[ordered]@{
-    protocol=2; sid_match=$false; session_match=$false; ordinary_token=$false
+    protocol=3; sid_match=$false; session_match=$false; ordinary_token=$false
     desktop_owner_match=$false; package_verified=$false; webview2_exit=-1
     webview2_outcome='NOT_RUN'; dpapi_exit=-1; dpapi_state='NOT_RUN'
     dpapi_error='NA'; dpapi_protocol_verified=$false; dpapi_stderr_empty=$false
-    context_reverified=$false; outcome='UNVERIFIED'
+    context_reverified=$false; outlook=$null; outcome='UNVERIFIED'
 }
 $p=$null; $id=$null
 function TestContext {
@@ -102,7 +102,16 @@ try {
     if ($receipt.webview2_exit -eq 0 -and $receipt.webview2_outcome -ceq 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' -and
         $receipt.dpapi_exit -eq 0 -and $receipt.dpapi_protocol_verified -and $receipt.dpapi_stderr_empty -and
         $receipt.dpapi_state -ceq 'Passed' -and $receipt.dpapi_error -ceq '00000000' -and $receipt.context_reverified) {
-        $receipt.outcome='BOTH_WORKERS_VERIFIED'
+        $p.Dispose();$p=$null
+        # Exercise the production observation worker against isolated test
+        # windows only. Genuine Outlook is neither launched nor reset.
+        . (Join-Path $PSScriptRoot 'OutlookDesktopLab.ps1')
+        $receipt.outlook=Invoke-OutlookDesktopLab $exe $ExpectedExeHash $ExpectedSession
+        $receipt.context_reverified=(TestContext) -and ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ieq $ExpectedExeHash)
+        if ($receipt.outlook.outlook_outcome -ceq 'SYNTHETIC_WINDOW_OBSERVATIONS_VERIFIED' -and
+            $receipt.outlook.fixtures_verified -and $receipt.outlook.fixture_cleanup_verified -and $receipt.context_reverified) {
+            $receipt.outcome='WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED'
+        } else {$receipt.outcome='OUTLOOK_FIXTURE_NOT_VERIFIED'}
     } else {$receipt.outcome='ONE_OR_MORE_WORKERS_NOT_PASS'}
 } catch {$receipt.outcome='WORKER_EXCEPTION'}
 finally {

@@ -48,16 +48,24 @@ function Arguments([string]$Sid,[int]$SessionId) {
 function Verify-Receipt {
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $path=Join-Path $root 'result\receipt.json'
-    while ($clock.Elapsed.TotalSeconds -lt 115) {
+    while ($clock.Elapsed.TotalSeconds -lt 260) {
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             $r=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
             Write-Host ('LAB_RECEIPT='+($r | ConvertTo-Json -Compress))
-            if ($r.protocol -ne 2 -or $r.sid_match -ne $true -or $r.session_match -ne $true -or
+            if ($r.protocol -ne 3 -or $r.sid_match -ne $true -or $r.session_match -ne $true -or
                 $r.ordinary_token -ne $true -or $r.desktop_owner_match -ne $true -or $r.package_verified -ne $true -or
                 $r.webview2_exit -ne 0 -or $r.webview2_outcome -cne 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' -or
                 $r.dpapi_exit -ne 0 -or $r.dpapi_state -cne 'Passed' -or $r.dpapi_error -cne '00000000' -or
                 $r.dpapi_protocol_verified -ne $true -or $r.dpapi_stderr_empty -ne $true -or
-                $r.context_reverified -ne $true -or $r.outcome -cne 'BOTH_WORKERS_VERIFIED') { throw 'Production worker or context not verified.' }
+                $r.context_reverified -ne $true -or $r.outlook.fixtures_verified -ne $true -or
+                $r.outlook.fixture_cleanup_verified -ne $true -or
+                $r.outlook.genuine_outlook_launched -ne $false -or $r.outlook.sign_in_verified -ne $false -or
+                $r.outlook.baseline_classic -cne 'NotObserved' -or $r.outlook.baseline_modern -cne 'NotObserved' -or
+                $r.outlook.fixture_a_classic -cne 'Responsive' -or $r.outlook.fixture_a_modern -cne 'NoMainWindow' -or
+                $r.outlook.fixture_b_classic -cne 'NoMainWindow' -or $r.outlook.fixture_b_modern -cne 'Responsive' -or
+                $r.outlook.final_classic -cne 'NotObserved' -or $r.outlook.final_modern -cne 'NotObserved' -or
+                $r.outlook.outlook_outcome -cne 'SYNTHETIC_WINDOW_OBSERVATIONS_VERIFIED' -or
+                $r.outcome -cne 'WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED') { throw 'Production worker or context not verified.' }
             return
         }
         Start-Sleep -Milliseconds 500
@@ -314,6 +322,22 @@ try {
     } finally { $z.Dispose() }
     $exeHash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WebView2DesktopLabWorker.ps1') -Destination $root
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'OutlookDesktopLab.ps1') -Destination $root
+    $stage='SYNTHETIC_OUTLOOK_FIXTURE_BUILD'
+    # Compile test-only Win32 windows inside the ACL-protected scratch root.
+    # No changes to real Office files, package registration or application ZIP.
+    $fixtureDir=Join-Path $root 'fixtures'
+    New-Item -ItemType Directory -Path $fixtureDir | Out-Null
+    $compiler=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {throw 'Local Framework C# compiler unavailable.'}
+    $classicFixture=Join-Path $fixtureDir 'OUTLOOK.exe'
+    $modernFixture=Join-Path $fixtureDir 'olk.exe'
+    $fixtureSource=Join-Path $PSScriptRoot 'OutlookDesktopFixture.cs'
+    & $compiler '/nologo' '/target:winexe' '/platform:x64' '/reference:System.Windows.Forms.dll' '/reference:System.Drawing.dll' ("/out:$classicFixture") $fixtureSource
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $classicFixture -PathType Leaf)) {throw 'Synthetic Outlook fixture compile failed.'}
+    Copy-Item -LiteralPath $classicFixture -Destination $modernFixture
+    if ((Get-FileHash -LiteralPath $classicFixture -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $modernFixture -Algorithm SHA256).Hash) {throw 'Fixture copy mismatch.'}
+    Write-Host 'LAB_OUTLOOK_SYNTHETIC_FIXTURES_BUILT=true'
     # Active DPAPI must use an isolated fresh standard account, never the runner profile.
     if ($admin -and $os.ProductType -eq 3) {
         $stage='RDP_PREFLIGHT'
@@ -385,14 +409,14 @@ try {
         $stage='ORDINARY_INTERACTIVE_TASK'
         $action=New-ScheduledTaskAction -Execute $ps51 -Argument (Arguments $testSid $session) -WorkingDirectory $root
         $principal=New-ScheduledTaskPrincipal -UserId ($env:COMPUTERNAME+'\'+$name) -LogonType Interactive -RunLevel Limited
-        $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 130)
+        $settings=New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 285)
         Register-ScheduledTask -TaskName $task -Action $action -Principal $principal -Settings $settings | Out-Null
         $registered=$true
         Start-ScheduledTask -TaskName $task
         Verify-Receipt
     } else { $outcome='BLOCKED_NO_ORDINARY_DESKTOP'; throw 'No safe isolated server session path.' }
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne $exeHash) { throw 'EXE changed.' }
-    $outcome='BOTH_WORKERS_VERIFIED'
+    $outcome='WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED'
 } catch {
     if ($outcome -eq 'NOT_VERIFIED') { $outcome='LAB_INCOMPLETE' }
     $e=$_.Exception
@@ -457,11 +481,12 @@ try {
     if (Test-Path -LiteralPath $root) { try {Remove-Item -LiteralPath $root -Recurse -Force} catch {$cleanup=$false} }
     $id.Dispose()
     Write-Host "LAB_OUTCOME=$outcome; LAB_CLEANUP_VERIFIED=$cleanup"
-    if ($env:GITHUB_STEP_SUMMARY) { @('## Current-build ordinary desktop lab',"- Outcome: $outcome","- Cleanup verified: $cleanup",'- Strict RDP authentication; exact temporary machine listener trust on disposable VM must be removed. No UAC, listener policy, or production guard changes. Only WebView2 exit 0 plus exact DPAPI Passed/zero-error protocol with verified context and cleanup is PASS.') | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
+    if ($env:GITHUB_STEP_SUMMARY) { @('## Current-build ordinary desktop lab',"- Outcome: $outcome","- Cleanup verified: $cleanup",'- Strict RDP authentication; exact temporary machine listener trust on disposable VM must be removed. No UAC, listener policy, or production guard changes. Require WebView2 exit 0, exact DPAPI Passed/zero-error protocol, synthetic Outlook window observations and verified cleanup. The Outlook fixtures are not Microsoft Outlook and do not verify installation, sign-in or mailbox access.') | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
 }
-if ($outcome -cne 'BOTH_WORKERS_VERIFIED' -or -not $cleanup) {exit 1}
+if ($outcome -cne 'WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED' -or -not $cleanup) {exit 1}
 if ($env:GITHUB_OUTPUT) {
     'release_evidence=CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
     'dpapi_evidence=DPAPI_CURRENT_USER_PASSED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+    'outlook_evidence=SYNTHETIC_WINDOW_OBSERVATIONS_VERIFIED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 }
 exit 0

@@ -138,7 +138,7 @@ public static class LabRdpEvents {
         # owned helper after success or timeout. Never wait on Connect there.
         $clock=[Diagnostics.Stopwatch]::StartNew()
         $previous=-1
-        while ($clock.Elapsed.TotalSeconds -lt 180) {
+        while ($clock.Elapsed.TotalSeconds -lt 420) {
             [Windows.Forms.Application]::DoEvents()
             if ([LabRdpEvents]::WarningDisplayed) {
                 Write-Host 'LAB_RDP_AUTH_WARNING_NOT_APPROVED=true'
