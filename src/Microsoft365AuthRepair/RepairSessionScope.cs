@@ -52,7 +52,11 @@ internal static class RepairSessionScope
 
     internal static void RequireNoObservedConflict()
     {
-        var observation = Capture();
+        // Preserve the original native worker refusal on a failed top-level
+        // enumeration. Only the display probe turns it into unverified data.
+        var observation = Classify(Identity.SessionId(), Identity.CurrentSid(), Native.FindExplorerSessions());
+        if (observation == RepairSessionObservation.Unverified)
+            throw new InvalidOperationException("Current process user/session unavailable.");
         if (Conflict(observation)) throw new InvalidOperationException(
             "Conflicting current or parallel same-user Explorer shell observed. Review Windows sessions before repair.");
     }

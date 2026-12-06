@@ -271,6 +271,16 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & ./tests/Test-PowerShellTaskOwnershipFixtures.ps1 -WorkerPath ./src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1
+      - name: PowerShell session guard fixtures (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/Test-PowerShellSessionGuardFixtures.ps1 -WorkerPath ./src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1
+      - name: PowerShell session guard fixtures (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/Test-PowerShellSessionGuardFixtures.ps1 -WorkerPath ./src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1
       - name: Smoke-test x64 GUI initialization
         shell: pwsh
         run: |

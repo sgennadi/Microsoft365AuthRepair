@@ -92,6 +92,56 @@ function Assert-OrdinaryPath([string] $path, [bool] $allowMissing) {
         }
     }
 }
+# Positive evidence only, not a complete session census. No command lines,
+# credentials, profile storage or other-user files are inspected.
+function Get-SessionConflictCategory([int] $session, [string] $sid, [object[]] $rows, [bool] $incomplete) {
+    if ($session -le 0 -or $sid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z') { return 'UNVERIFIED' }
+    $parallel = $false
+    foreach ($row in $rows) {
+        if ($null -eq $row -or $row.SessionId -le 0 -or
+            $row.Sid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z') {
+            $incomplete = $true
+            continue
+        }
+        if ($row.SessionId -eq $session -and $row.Sid -ine $sid) { return 'CURRENT_SHELL_CONFLICT' }
+        if ($row.SessionId -ne $session -and $row.Sid -ieq $sid) { $parallel = $true }
+    }
+    if ($parallel) { return 'SAME_USER_OTHER_SESSION' }
+    if ($incomplete) { return 'UNVERIFIED' }
+    return 'NOT_OBSERVED'
+}
+function Read-SessionConflictCategory([int] $session, [string] $sid) {
+    $rows = New-Object 'System.Collections.Generic.List[object]'
+    $incomplete = $false
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $shells = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'explorer.exe'" -Property Name,ProcessId,SessionId -OperationTimeoutSec 3 -ErrorAction Stop)
+        if ($shells.Count -gt 64) { $incomplete = $true }
+        $checked = 0
+        foreach ($shell in $shells) {
+            if ($checked -ge 64 -or $clock.Elapsed.TotalSeconds -ge 5) { $incomplete = $true; break }
+            $checked++
+            if ($shell.SessionId -le 0) { continue }
+            try {
+                $owner = Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid -OperationTimeoutSec 3 -ErrorAction Stop
+                if ($null -eq $owner -or $owner.ReturnValue -ne 0 -or
+                    [string]$owner.Sid -cnotmatch '\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z') {
+                    $incomplete = $true
+                    continue
+                }
+                $rows.Add([pscustomobject]@{SessionId=[int]$shell.SessionId; Sid=[string]$owner.Sid})
+            } catch { $incomplete = $true }
+        }
+    } catch { $incomplete = $true }
+    return Get-SessionConflictCategory $session $sid ($rows.ToArray()) $incomplete
+}
+function Assert-NoObservedSessionConflict([int] $session, [string] $sid) {
+    $observation = Read-SessionConflictCategory $session $sid
+    Write-Stage 'INFO' ('Explorer session observation: ' + $observation + '; isolation not verified.')
+    if ($observation -cin @('CURRENT_SHELL_CONFLICT','SAME_USER_OTHER_SESSION')) {
+        throw 'Conflicting current or parallel same-user Explorer shell observed. Review Windows sessions before identity repair.'
+    }
+}
 function Assert-AppsClosed([int] $session) {
     $names = @('WINWORD','EXCEL','POWERPNT','OUTLOOK','ONENOTE','MSACCESS','MSPUB',
         'VISIO','WINPROJ','Teams','ms-teams','olk','OneDrive')
@@ -349,6 +399,7 @@ public static class AuthRepairFixedUserTargets
             [AuthRepairFixedUserTargets]::ValidateCredentialApi()
             [AuthRepairFixedUserTargets]::ValidateCaches()
             Assert-AppsClosed $session
+            Assert-NoObservedSessionConflict $session $actualSid
             Write-Stage 'INFO' 'Preflight passed. No registration before cleanup.'
             $stage = 'Credential Manager'
             try {
@@ -393,6 +444,9 @@ public static class AuthRepairFixedUserTargets
         # Always attempt registration after partial deep cleanup, but never
         # claim success when any stage failed.
         $stage = 'Final AppX registration'
+        # Preserve final recovery registration after partial deep cleanup.
+        # Ordinary re-registration checks before its first identity mutation.
+        if ($Action -eq 'reregister') { Assert-NoObservedSessionConflict $session $actualSid }
         Add-AppxPackage @arguments | Out-Null
         $stage = 'Final AppX verification'
         # Registration is invoked once. A bounded read-only wait allows the
