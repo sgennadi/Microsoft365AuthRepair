@@ -6,7 +6,7 @@ namespace Microsoft365AuthRepair;
 
 // Presentation only: never authorize or run a command or import a past
 // Microsoft account. The existing Smart Repair decision remains authoritative.
-internal enum RecoveryStage { Context, LocalCheck, History, RecommendedAction, PostCheck, AppSignIn, StillFails, TargetedReview, SyncVerification }
+internal enum RecoveryStage { Context, LocalCheck, History, RecommendedAction, PostCheck, AppSignIn, StillFails, TargetedReview, SyncVerification, ScopeReview }
 internal enum RecoveryStageState { Observed, NeedsReview, Next, Conditional, UserReported, NotVerified }
 internal sealed record RecoveryPlanStep(RecoveryStage Stage, RecoveryStageState State, string Instruction);
 
@@ -22,6 +22,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         RecoveryStage.RecommendedAction => T("Recommended action", "Рекомендованное действие", "פעולה מומלצת"),
         RecoveryStage.TargetedReview => T("Application recovery sequence", "Последовательность восстановления приложения", "סדר התאוששות היישום"),
         RecoveryStage.SyncVerification => T("OneDrive synchronization", "Синхронизация OneDrive", "סנכרון OneDrive"),
+        RecoveryStage.ScopeReview => T("Application selection", "Выбор приложения", "בחירת יישום"),
         RecoveryStage.PostCheck => T("Check after changes", "Проверка после изменений", "בדיקה לאחר שינויים"),
         RecoveryStage.AppSignIn => T("Actual app sign-in", "Фактический вход в приложение", "כניסה בפועל ליישום"),
         _ => T("If the problem remains", "Если проблема сохранилась", "אם הבעיה נמשכת")
@@ -124,11 +125,6 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
             return Pause(T("Repeat Check as the affected user before using this sequence.",
                 "Повторите Check от имени проблемного пользователя перед использованием этого плана.",
                 "חזור על Check כמשתמש המושפע לפני שימוש בסדר זה."));
-        if (scenario.Reregister == RepairAttempt.StillFails || scenario.Reset == RepairAttempt.StillFails ||
-            scenario.Deep == RepairAttempt.StillFails)
-            return Pause(T("A previous identity repair did not restore sign-in. Review its history and current error first; do not repeat the repair.",
-                "Предыдущий ремонт авторизации не восстановил вход. Сначала проверьте историю и текущую ошибку; не повторяйте ремонт.",
-                "תיקון זהות קודם לא החזיר את הכניסה. בדוק תחילה היסטוריה ושגיאה נוכחית; אין לחזור על התיקון."));
         var web = target == SignInApplication.Teams ? scenario.TeamsWeb : scenario.OneDriveWeb;
         if (web == SignInTrial.Fails)
             return Pause(T("The same application's web trial failed. Review the account, service and access policy with IT. Do not reset the desktop client for this result.",
@@ -220,16 +216,29 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
                 "לא מומלץ תיקון זהות נוסף למקרה זה. יישומים אחרים וסנכרון לא אומתו."));
             return Finish();
         }
-        if (history is not null || decision.Action == SmartRepairAction.ReviewRepairHistory || scenario.HasPendingOrFailedCommand)
-            Add(RecoveryStage.History, RecoveryStageState.NeedsReview, history?.Format() ?? T(
-                "Review Repair History or Task status & user logs. Do not repeat unresolved operations.",
-                "Проверьте Repair History или Task status & user logs. Не повторяйте операции с неподтверждённым результатом.",
-                "בדוק את היסטוריית התיקונים או מצב המשימות. אין לחזור על פעולות שלא הוכרעו."));
-        // Pending or prior operation review and recorded sign-in outcomes
-        // take precedence over the optional targeted sequence.
-        var target = !awaitingSignIn && !reportedWorking && history is null &&
-            !scenario.HasPendingOrFailedCommand && !appReported
-            ? ScopedOutlook(decision, scenario) : SignInApplication.Unspecified;
+        bool appReview = decision.Action is SmartRepairAction.ReviewOutlook or SmartRepairAction.ReviewTeams
+            or SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewWebView2;
+        bool priorRepairFailed = scenario.Reregister == RepairAttempt.StillFails ||
+            scenario.Reset == RepairAttempt.StillFails || scenario.Deep == RepairAttempt.StillFails;
+        bool historyReview = history is not null || decision.Action == SmartRepairAction.ReviewRepairHistory ||
+            scenario.HasPendingOrFailedCommand || (appReview && (priorRepairFailed || awaitingSignIn));
+        if (historyReview)
+            Add(RecoveryStage.History, RecoveryStageState.NeedsReview, (history is null ? "" :
+                history.Format() + Environment.NewLine) + T(
+                "Review Repair History or Task status & user logs. Do not repeat unresolved or unsuccessful operations.",
+                "Проверьте Repair History или Task status & user logs. Не повторяйте незавершённые или неудачные операции.",
+                "בדוק את היסטוריית התיקונים או מצב המשימות. אין לחזור על פעולות שלא הוכרעו או נכשלו."));
+        bool ambiguousApp = appReview && AppSignInAttribution.Target(scenario) == SignInApplication.Multiple;
+        if (ambiguousApp)
+            Add(RecoveryStage.ScopeReview, RecoveryStageState.NeedsReview, T(
+                "Several affected clients are reported. Isolate one application's symptom and repeat Check. Do not use one app's result to justify another app's repair.",
+                "Указано несколько проблемных клиентов. Выделите симптом одного приложения и повторите Check. Результат одного приложения не обосновывает ремонт другого.",
+                "דווחו כמה יישומים מושפעים. בודד תסמין של יישום אחד וחזור על Check. תוצאה של יישום אחד אינה מצדיקה תיקון של אחר."));
+        // Use the same stop gate for both targeted and generic app advice.
+        // An administrator/policy decision outside app review remains visible.
+        bool deferAppRecommendation = appReview && (historyReview || ambiguousApp || reportedWorking);
+        bool canOfferSequence = !deferAppRecommendation && !awaitingSignIn && !reportedWorking && !appReported;
+        var target = canOfferSequence ? ScopedOutlook(decision, scenario) : SignInApplication.Unspecified;
         if (target != SignInApplication.Unspecified)
         {
             if (!OutlookDecisionEvidence.Fresh(scanStarted, evaluatedUtc ?? DateTimeOffset.UtcNow))
@@ -250,9 +259,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
             }
             Add(RecoveryStage.TargetedReview, RecoveryStageState.Conditional, OutlookSequence(target, decision.Action));
         }
-        var appTarget = !awaitingSignIn && !reportedWorking && history is null &&
-            !scenario.HasPendingOrFailedCommand && !appReported
-            ? ScopedTeamsOrOneDrive(decision, scenario) : SignInApplication.Unspecified;
+        var appTarget = canOfferSequence ? ScopedTeamsOrOneDrive(decision, scenario) : SignInApplication.Unspecified;
         if (appTarget != SignInApplication.Unspecified)
         {
             var next = TeamsOrOneDriveSequence(appTarget, decision.Action, scenario, scanStarted,
@@ -260,7 +267,8 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
             steps.Add(next.Step);
             if (next.Stop) return Finish();
         }
-        if (decision.Action is not (SmartRepairAction.VerifyAppSignIn or SmartRepairAction.ReviewRepairHistory))
+        if (!deferAppRecommendation && decision.Action is not (SmartRepairAction.None or
+            SmartRepairAction.VerifyAppSignIn or SmartRepairAction.ReviewRepairHistory))
             Add(RecoveryStage.RecommendedAction, RecoveryStageState.Next, decision.Heading + Environment.NewLine + decision.NextAction +
                 (decision.SafeToOfferRepair ? Environment.NewLine + T(
                     "Use the existing confirmation and safety checks.", "Используйте существующее подтверждение и проверки безопасности.", "השתמש באישור ובבדיקות הבטיחות הקיימים.") : "") +
@@ -273,7 +281,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
                 "A complete local post-check was recorded after this session's direct repair. Compare Before / After.",
                 "После локального ремонта в этом сеансе зафиксирован полный повторный Check. Сравните Before / After.",
                 "תועדה בדיקה חוזרת מלאה לאחר התיקון הישיר בהפעלה זו. השווה לפני ואחרי."));
-        else if (awaitingSignIn || decision.Action != SmartRepairAction.VerifyAppSignIn)
+        else if (awaitingSignIn || decision.Action is not (SmartRepairAction.VerifyAppSignIn or SmartRepairAction.None))
             Add(RecoveryStage.PostCheck, RecoveryStageState.Conditional, T(
                 "After an approved change or failed operation, run Check again. A queued task is not a completed repair.",
                 "После подтверждённого изменения или ошибки операции повторите Check. Назначенное задание не означает завершённый ремонт.",
@@ -405,7 +413,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
                         Targeted(Make(scenario, action, working: true)) is not null ||
                         Targeted(Make(scenario, action, awaiting: true)) is not null ||
                         Targeted(Make(scenario with { Reset = RepairAttempt.Queued }, action)) is not null ||
-                        Targeted(Make(scenario with { Deep = RepairAttempt.StillFails }, action))?.State != RecoveryStageState.NeedsReview ||
+                        Make(scenario with { Deep = RepairAttempt.StillFails }, action).Steps.All(x => x.Stage != RecoveryStage.History) ||
                         Targeted(Make(scenario, action, history: new(now.AddHours(-1), "App", RecentRepairState.SignInStillFails))) is not null ||
                         Targeted(Make(scenario, SmartRepairAction.ReviewPolicy)) is not null ||
                         Targeted(Make(scenario with { ClassicOutlook = SignInTrial.Fails }, action)) is not null)
@@ -428,7 +436,66 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
                 if (Targeted(signedIn) is not null ||
                     signedIn.Steps.Single(x => x.Stage == RecoveryStage.AppSignIn).State != RecoveryStageState.UserReported ||
                     signedIn.Steps.Single(x => x.Stage == RecoveryStage.SyncVerification).State != RecoveryStageState.NotVerified ||
-                    contradictory.Steps.All(x => x.Stage != RecoveryStage.SyncVerification)) return false;
+                    contradictory.Steps.All(x => x.Stage != RecoveryStage.SyncVerification) ||
+                    contradictory.Steps.Any(x => x.Stage is RecoveryStage.RecommendedAction or RecoveryStage.PostCheck)) return false;
+            }
+            return true;
+        }
+        finally { UiStrings.Language = previous; }
+    }
+
+    private static bool AppReviewStopSelfTest(DateTimeOffset now)
+    {
+        var empty = SignInScenarioEvidence.Empty;
+        var cases = new[]
+        {
+            (empty with { Outlook = OutlookSymptom.ClassicLoading, Browser = SignInTrial.Works }, SmartRepairAction.ReviewOutlook),
+            (empty with { Outlook = OutlookSymptom.NewLoading, Browser = SignInTrial.Works }, SmartRepairAction.ReviewWebView2),
+            (empty with { Teams = TeamsSymptom.Loading, TeamsWeb = SignInTrial.Works }, SmartRepairAction.ReviewTeams),
+            (empty with { Teams = TeamsSymptom.Loading, TeamsWeb = SignInTrial.Works }, SmartRepairAction.ReviewWebView2),
+            (empty with { OneDrive = OneDriveSymptom.SyncFails, OneDriveWeb = SignInTrial.Works }, SmartRepairAction.ReviewOneDrive)
+        };
+        bool Has(RecoveryPlan plan, RecoveryStage stage) => plan.Steps.Any(x => x.Stage == stage);
+        bool Deferred(RecoveryPlan plan) => !Has(plan, RecoveryStage.RecommendedAction) && !Has(plan, RecoveryStage.TargetedReview);
+        string previous = UiStrings.Language;
+        try
+        {
+            foreach (string language in new[] { "en", "ru", "he" })
+            {
+                UiStrings.Language = language;
+                foreach (var (scenario, action) in cases)
+                {
+                    var decision = new SmartRepairDecision(action, "review", "", "next", false, false);
+                    RecoveryPlan Plan(SignInScenarioEvidence s, RecentRepairHint? history = null, bool awaiting = false,
+                        SmartRepairDecision? d = null) => Build(d ?? decision, s, true, true, false,
+                            SignInApplication.Unspecified, SignInTrial.Unknown, awaiting, false, now, history, now);
+                    if (!Has(Plan(scenario), RecoveryStage.RecommendedAction)) return false;
+                    foreach (var state in Enum.GetValues<RecentRepairState>())
+                    {
+                        var p = Plan(scenario, new(now.AddHours(-1), "App", state));
+                        if (!Deferred(p) || !Has(p, RecoveryStage.History)) return false;
+                    }
+                    foreach (var attempt in new[] { RepairAttempt.Queued, RepairAttempt.CommandFailed,
+                        RepairAttempt.AwaitingSignIn, RepairAttempt.StillFails })
+                    {
+                        foreach (var changed in new[] { scenario with { Reregister = attempt },
+                            scenario with { Reset = attempt }, scenario with { Deep = attempt } })
+                        {
+                            var p = Plan(changed);
+                            if (!Deferred(p) || !Has(p, RecoveryStage.History)) return false;
+                        }
+                    }
+                    var waiting = Plan(scenario, awaiting: true);
+                    var multiple = Plan(scenario.HasClassicOutlookScenario
+                        ? scenario with { NewOutlook = SignInTrial.Fails }
+                        : scenario with { ClassicOutlook = SignInTrial.Fails });
+                    var policy = Plan(scenario with { Reset = RepairAttempt.Queued },
+                        d: decision with { Action = SmartRepairAction.ReviewPolicy, NeedsAdminReview = true });
+                    if (!Deferred(waiting) || !Has(waiting, RecoveryStage.History) ||
+                        !Deferred(multiple) || !Has(multiple, RecoveryStage.ScopeReview) ||
+                        !Has(policy, RecoveryStage.RecommendedAction) || !Has(policy, RecoveryStage.History))
+                        return false;
+                }
             }
             return true;
         }
@@ -449,12 +516,13 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         var pending = Make(SmartRepairAction.ReviewRepairHistory, awaiting: true, post: true);
         var resolved = Make(SmartRepairAction.None, works: true, app: SignInApplication.Teams, trial: SignInTrial.Works);
         var unrelated = Make(SmartRepairAction.ReviewPolicy, works: true, app: SignInApplication.Teams, trial: SignInTrial.Works);
-        return OutlookSequenceSelfTest(now) && TeamsOneDriveSequenceSelfTest(now) && normal.Steps.Select(x => x.Stage).SequenceEqual(new[] { RecoveryStage.Context, RecoveryStage.LocalCheck,
+        return OutlookSequenceSelfTest(now) && TeamsOneDriveSequenceSelfTest(now) && AppReviewStopSelfTest(now) && normal.Steps.Select(x => x.Stage).SequenceEqual(new[] { RecoveryStage.Context, RecoveryStage.LocalCheck,
                 RecoveryStage.TargetedReview, RecoveryStage.RecommendedAction, RecoveryStage.PostCheck, RecoveryStage.AppSignIn, RecoveryStage.StillFails }) &&
             normal.Format().Contains("Open Teams tools", StringComparison.Ordinal) &&
             Make(SmartRepairAction.ReviewTeams, own: false).Steps.Length == 1 &&
             Make(SmartRepairAction.ReviewTeams, complete: false).Steps.Length == 2 &&
             history.Steps[2].Stage == RecoveryStage.History &&
+            history.Steps.All(x => x.Stage != RecoveryStage.RecommendedAction) &&
             pending.Steps.Single(x => x.Stage == RecoveryStage.PostCheck).State == RecoveryStageState.Observed &&
             pending.Steps.All(x => x.Stage != RecoveryStage.RecommendedAction) &&
             resolved.Steps.Length == 3 && resolved.Steps[^1].State == RecoveryStageState.UserReported &&
