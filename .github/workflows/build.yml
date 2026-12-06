@@ -763,13 +763,13 @@ jobs:
           }
           & "$env:WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -STA -File .\tests\WebView2DesktopLab.ps1
           if ($LASTEXITCODE -ne 0) { throw 'Ordinary desktop lab not passed.' }
-      - name: Upload verified actual 192 DPI fixture renders
-        if: matrix.mode == 'hidpi'
+      - name: Upload HiDPI synthetic render evidence (including geometry failures)
+        if: always() && matrix.mode == 'hidpi'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: Microsoft365AuthRepair-192DPI-${{ matrix.os }}-EN-RU-HE
           path: hidpi-renders/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
 
   # v1.0.13 was already published and its tag/assets are immutable.

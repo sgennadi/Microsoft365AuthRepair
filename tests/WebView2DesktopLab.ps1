@@ -49,7 +49,7 @@ function Arguments([string]$Sid,[int]$SessionId) {
     '-NoLogo -NoProfile -NonInteractive -File "'+(Join-Path $root 'WebView2DesktopLabWorker.ps1')+'" -ExpectedSid "'+$Sid+'" -ExpectedSession '+$SessionId+' -ExpectedExeHash "'+$exeHash+'" -LabMode '+$mode
 }
 # Only expected render artifacts from the disposable user's fixture.
-function Copy-VerifiedHiDpiArtifacts {
+function Copy-VerifiedHiDpiArtifacts([bool]$Require192) {
     $source=Join-Path $root 'result\hidpi'
     $target=Join-Path $env:GITHUB_WORKSPACE 'hidpi-renders'
     if (Test-Path -LiteralPath $target) {throw 'Artifact target already exists.'}
@@ -70,7 +70,8 @@ function Copy-VerifiedHiDpiArtifacts {
         $dest=Join-Path $target $language
         New-Item -ItemType Directory -Path $dest | Out-Null
         $geometry=@(Get-Content -LiteralPath (Join-Path $dir 'geometry.txt'))
-        if ($geometry.Count -ne 9 -or @($geometry | Where-Object {$_ -cnotmatch '^[a-z-]+: DPI=192; width=[0-9]{1,4}; height=[0-9]{1,4}; work=[0-9]{1,4}x[0-9]{1,4}; RTL=(True|False)$'}).Count) {throw 'Actual DPI geometry mismatch.'}
+        if ($geometry.Count -ne 9 -or @($geometry | Where-Object {$_ -cnotmatch '^[a-z-]+: DPI=[0-9]{1,4}; width=[0-9]{1,4}; height=[0-9]{1,4}; work=[0-9]{1,4}x[0-9]{1,4}; RTL=(True|False)$'}).Count) {throw 'Invalid geometry evidence.'}
+        if ($Require192 -and @($geometry | Where-Object {$_ -cnotmatch ': DPI=192;'}).Count) {throw 'Actual DPI geometry mismatch.'}
         foreach ($line in $geometry) {Write-Host ('LAB_HIDPI_'+$language.ToUpperInvariant()+' '+$line)}
         foreach ($file in $files) {Copy-Item -LiteralPath $file.FullName -Destination $dest}
     }
@@ -81,8 +82,15 @@ function Verify-Receipt {
     while ($clock.Elapsed.TotalSeconds -lt 260) {
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             $r=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-            Write-Host ('LAB_RECEIPT='+($r | ConvertTo-Json -Compress))
+            Write-Host ('LAB_RECEIPT='+($r | ConvertTo-Json -Compress -Depth 8))
             if ($mode -ceq 'hidpi') {
+                # Export complete, bounded synthetic diagnostics even on a
+                # failing geometry gate, after verifying context and package.
+                if ($r.protocol -eq 4 -and $r.sid_match -eq $true -and $r.session_match -eq $true -and
+                    $r.ordinary_token -eq $true -and $r.desktop_owner_match -eq $true -and $r.package_verified -eq $true -and
+                    $r.context_reverified -eq $true -and $r.hidpi.render_count -eq 27) {
+                    Copy-VerifiedHiDpiArtifacts ($r.hidpi.outcome -ceq 'ACTUAL_192_DPI_FIXTURES_VERIFIED')
+                }
                 if ($r.protocol -ne 4 -or $r.sid_match -ne $true -or $r.session_match -ne $true -or
                     $r.ordinary_token -ne $true -or $r.desktop_owner_match -ne $true -or $r.package_verified -ne $true -or
                     $r.context_reverified -ne $true -or $r.hidpi.outcome -cne 'ACTUAL_192_DPI_FIXTURES_VERIFIED' -or
@@ -458,10 +466,6 @@ try {
         $registered=$true
         Start-ScheduledTask -TaskName $task
         Verify-Receipt
-        if ($mode -ceq 'hidpi') {
-            $stage='HIDPI_ARTIFACT_VALIDATION'
-            Copy-VerifiedHiDpiArtifacts
-        }
     } else { $outcome='BLOCKED_NO_ORDINARY_DESKTOP'; throw 'No safe isolated server session path.' }
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne $exeHash) { throw 'EXE changed.' }
     $outcome=if ($mode -ceq 'hidpi') {'HIDPI_192_VERIFIED'} else {'WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED'}

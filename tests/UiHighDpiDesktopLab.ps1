@@ -1,6 +1,6 @@
 # CI-only real RDP desktop fixture. Never capture a real user's desktop.
 function Invoke-UiHighDpiLab([string]$Executable,[string]$Digest) {
-    $r=[ordered]@{expected_dpi=192; en='NOT_RUN';ru='NOT_RUN';he='NOT_RUN';render_count=0;geometry_verified=$false;outcome='NOT_VERIFIED'}
+    $r=[ordered]@{expected_dpi=192; en='NOT_RUN';ru='NOT_RUN';he='NOT_RUN';render_count=0;geometry_verified=$false;geometry=@();outcome='NOT_VERIFIED'}
     $names=@('simple','advanced','advanced-maximized','advanced-apps-layout','advanced-support-layout','updates','updates-maximized','dpapi-ready','dpapi-blocked')
     $target=Join-Path $PSScriptRoot 'result\hidpi'
     try {
@@ -73,16 +73,16 @@ function Invoke-UiHighDpiLab([string]$Executable,[string]$Digest) {
                 Copy-Item -LiteralPath $png -Destination $dest
                 $r.render_count++
                 # All fields are fixed names, bounded numbers and RTL only.
-                Write-Host ('LAB_HIDPI_'+$language.ToUpperInvariant()+' '+$line)
+                $r.geometry+=@([pscustomobject]@{language=$language;window=$name;dpi=$dpi;width=$width;height=$height;work_width=$workW;work_height=$workH;rtl=$m.Groups[7].Value;allowed_margin=$margin})
             }
             Copy-Item -LiteralPath (Join-Path $dir 'geometry.txt') -Destination $dest
             Remove-Item -LiteralPath $dir -Recurse -Force
             if (Test-Path -LiteralPath $dir) {throw 'Render scratch cleanup unverified.'}
-            if (-not $allDpi) {$r[$language]='ACTUAL_DPI_NOT_192';return [pscustomobject]$r}
-            if (-not $allGeometry) {$r[$language]='GEOMETRY_NOT_VERIFIED';return [pscustomobject]$r}
-            $r[$language]='PASS'
+            if (-not $allDpi) {$r[$language]='ACTUAL_DPI_NOT_192'}
+            elseif (-not $allGeometry) {$r[$language]='GEOMETRY_NOT_VERIFIED'}
+            else {$r[$language]='PASS'}
         }
-        if ((TestContext) -and (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash -ieq $Digest -and $r.render_count -eq 27) {
+        if ((TestContext) -and (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash -ieq $Digest -and $r.render_count -eq 27 -and $r.en -ceq 'PASS' -and $r.ru -ceq 'PASS' -and $r.he -ceq 'PASS') {
             $r.geometry_verified=$true
             $r.outcome='ACTUAL_192_DPI_FIXTURES_VERIFIED'
         }
