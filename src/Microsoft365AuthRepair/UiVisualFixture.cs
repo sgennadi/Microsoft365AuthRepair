@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace Microsoft365AuthRepair;
@@ -10,6 +11,27 @@ namespace Microsoft365AuthRepair;
 // update check, receipt consumption, repair actions or account information.
 internal static class UiVisualFixture
 {
+    // DWM's extended frame bounds describe the visible window, excluding
+    // the invisible resize border included in WinForms Form.Bounds.
+    // The fixture runs in a PerMonitorV2-aware process; coordinates are physical.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute,
+        out NativeRect rect, int size);
+
+    private static string VisibleFrame(Form form, Rectangle work)
+    {
+        const int ExtendedFrameBounds = 9;
+        if (DwmGetWindowAttribute(form.Handle, ExtendedFrameBounds,
+            out NativeRect rect, Marshal.SizeOf<NativeRect>()) != 0 ||
+            rect.Right <= rect.Left || rect.Bottom <= rect.Top)
+            return "UNVERIFIED";
+        return FormattableString.Invariant(
+            $"{rect.Left - work.Left},{rect.Top - work.Top},{rect.Right - work.Left},{rect.Bottom - work.Top}");
+    }
+
     internal static int Run(string language)
     {
         if (language is not ("en" or "ru" or "he") ||
@@ -43,7 +65,8 @@ internal static class UiVisualFixture
                     bitmap.Save(stream, ImageFormat.Png);
                 report.Add(name + ": DPI=" + form.DeviceDpi + "; width=" + form.Width +
                     "; height=" + form.Height + "; work=" + work.Width + "x" + work.Height +
-                    "; RTL=" + rtl);
+                    "; RTL=" + rtl + "; state=" + form.WindowState +
+                    "; visible=" + VisibleFrame(form, work));
                 return true;
             }
             using (var main = new MainForm(visualFixture: true) { ShowInTaskbar = false })

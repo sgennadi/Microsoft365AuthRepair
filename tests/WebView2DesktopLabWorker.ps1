@@ -131,6 +131,6 @@ finally {
     }
     if ($id) {$id.Dispose()}
     $path=Join-Path $PSScriptRoot 'result\receipt.json'
-    $receipt | ConvertTo-Json -Compress | Set-Content -LiteralPath ($path+'.tmp') -Encoding UTF8
+    $receipt | ConvertTo-Json -Compress -Depth 8 | Set-Content -LiteralPath ($path+'.tmp') -Encoding UTF8
     Move-Item -LiteralPath ($path+'.tmp') -Destination $path
 }

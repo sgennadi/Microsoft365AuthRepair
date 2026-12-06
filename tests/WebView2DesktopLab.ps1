@@ -70,7 +70,7 @@ function Copy-VerifiedHiDpiArtifacts([bool]$Require192) {
         $dest=Join-Path $target $language
         New-Item -ItemType Directory -Path $dest | Out-Null
         $geometry=@(Get-Content -LiteralPath (Join-Path $dir 'geometry.txt'))
-        if ($geometry.Count -ne 9 -or @($geometry | Where-Object {$_ -cnotmatch '^[a-z-]+: DPI=[0-9]{1,4}; width=[0-9]{1,4}; height=[0-9]{1,4}; work=[0-9]{1,4}x[0-9]{1,4}; RTL=(True|False)$'}).Count) {throw 'Invalid geometry evidence.'}
+        if ($geometry.Count -ne 9 -or @($geometry | Where-Object {$_ -cnotmatch '^[a-z-]+: DPI=[0-9]{1,4}; width=[0-9]{1,4}; height=[0-9]{1,4}; work=[0-9]{1,4}x[0-9]{1,4}; RTL=(True|False); state=(Normal|Maximized|Minimized); visible=(UNVERIFIED|-?[0-9]{1,5},-?[0-9]{1,5},-?[0-9]{1,5},-?[0-9]{1,5})$'}).Count) {throw 'Invalid geometry evidence.'}
         if ($Require192 -and @($geometry | Where-Object {$_ -cnotmatch ': DPI=192;'}).Count) {throw 'Actual DPI geometry mismatch.'}
         foreach ($line in $geometry) {Write-Host ('LAB_HIDPI_'+$language.ToUpperInvariant()+' '+$line)}
         foreach ($file in $files) {Copy-Item -LiteralPath $file.FullName -Destination $dest}

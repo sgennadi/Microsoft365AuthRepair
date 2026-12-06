@@ -49,7 +49,7 @@ function Invoke-UiHighDpiLab([string]$Executable,[string]$Digest) {
             $allDpi=$true
             $allGeometry=$true
             foreach ($line in $geometry) {
-                $m=[regex]::Match($line,'\A([a-z-]+): DPI=([0-9]{1,4}); width=([0-9]{1,4}); height=([0-9]{1,4}); work=([0-9]{1,4})x([0-9]{1,4}); RTL=(True|False)\z')
+                $m=[regex]::Match($line,'\A([a-z-]+): DPI=([0-9]{1,4}); width=([0-9]{1,4}); height=([0-9]{1,4}); work=([0-9]{1,4})x([0-9]{1,4}); RTL=(True|False); state=(Normal|Maximized|Minimized); visible=(UNVERIFIED|-?[0-9]{1,5},-?[0-9]{1,5},-?[0-9]{1,5},-?[0-9]{1,5})\z')
                 if (-not $m.Success) {throw 'Invalid geometry protocol.'}
                 $name=$m.Groups[1].Value
                 if ($name -cnotin $names -or $name -cin $seen) {throw 'Unexpected window name.'}
@@ -58,11 +58,21 @@ function Invoke-UiHighDpiLab([string]$Executable,[string]$Digest) {
                 $width=[int]$m.Groups[3].Value;$height=[int]$m.Groups[4].Value
                 $workW=[int]$m.Groups[5].Value;$workH=[int]$m.Groups[6].Value
                 if ($dpi -ne 192) {$allDpi=$false}
-                # Maximized WinForms bounds can include invisible frame
-                # margins. Check non-maximized bounds strictly; allow only
-                # a small measured-frame margin for explicitly maximized views.
-                $margin=if ($name -in @('advanced-maximized','updates-maximized')) {32} else {0}
-                if ($width -lt 1 -or $height -lt 1 -or $width -gt ($workW+$margin) -or $height -gt ($workH+$margin) -or
+                # Validate actual window state AND the measured visible DWM
+                # frame in physical coordinates relative to the working area.
+                # No arbitrary margin; invisible resize borders are excluded.
+                $state=$m.Groups[8].Value
+                $expectedState=if ($name -cin @('advanced-maximized','advanced-apps-layout','advanced-support-layout','updates-maximized')) {'Maximized'} else {'Normal'}
+                $visible=$m.Groups[9].Value
+                $frameFits=$false
+                if ($visible -cne 'UNVERIFIED') {
+                    $edges=@($visible.Split(',') | ForEach-Object {[int]$_})
+                    $frameFits=$edges[0] -ge 0 -and $edges[1] -ge 0 -and
+                        $edges[2] -gt $edges[0] -and $edges[3] -gt $edges[1] -and
+                        $edges[2] -le $workW -and $edges[3] -le $workH
+                }
+                if ($width -lt 1 -or $height -lt 1 -or $workW -lt 1 -or $workH -lt 1 -or
+                    $state -cne $expectedState -or -not $frameFits -or
                     ($m.Groups[7].Value -ceq 'True') -ne ($language -ceq 'he')) {$allGeometry=$false}
                 $png=Join-Path $dir ($name+'.png')
                 if ((Get-Item -LiteralPath $png).Length -gt 32MB) {throw 'Render exceeds size bound.'}
@@ -73,7 +83,7 @@ function Invoke-UiHighDpiLab([string]$Executable,[string]$Digest) {
                 Copy-Item -LiteralPath $png -Destination $dest
                 $r.render_count++
                 # All fields are fixed names, bounded numbers and RTL only.
-                $r.geometry+=@([pscustomobject]@{language=$language;window=$name;dpi=$dpi;width=$width;height=$height;work_width=$workW;work_height=$workH;rtl=$m.Groups[7].Value;allowed_margin=$margin})
+                $r.geometry+=@([pscustomobject]@{language=$language;window=$name;dpi=$dpi;width=$width;height=$height;work_width=$workW;work_height=$workH;rtl=$m.Groups[7].Value;state=$state;visible=$visible;frame_fits=$frameFits})
             }
             Copy-Item -LiteralPath (Join-Path $dir 'geometry.txt') -Destination $dest
             Remove-Item -LiteralPath $dir -Recurse -Force
