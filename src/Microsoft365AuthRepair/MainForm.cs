@@ -30,6 +30,7 @@ internal sealed partial class MainForm : Form
     private RepairPreflight? lastPreflight;
     private WebView2RuntimeSnapshot? lastWebView2;
     private OutlookProcessSnapshot? lastOutlookProcesses;
+    private ClassicOutlookEvidence? lastClassicOutlook;
     private RecentRepairSnapshot? lastRecentHistory;
     private TpmBitLockerSnapshot? lastDeviceProtection;
     // The device card may push Activity below the fold on smaller 200%-DPI
@@ -519,6 +520,7 @@ internal sealed partial class MainForm : Form
             UpdateComparisonLink();
             lastWebView2 = null;
             lastOutlookProcesses = null;
+            lastClassicOutlook = null;
             lastRecentHistory = null;
             // Changing scope invalidates authorization from the previous
             // scan. Historical details may still be viewed as incomplete.
@@ -958,7 +960,11 @@ internal sealed partial class MainForm : Form
         if (IsDisposed || Disposing) return;
         // Both Advanced and guided entry points use the same invalidation.
         lastRecentHistory = null;
-        if (IsOutlookApp(changed) || sharedAccountReview) lastOutlookProcesses = null;
+        if (IsOutlookApp(changed) || sharedAccountReview)
+        {
+            lastOutlookProcesses = null;
+            lastClassicOutlook = null;
+        }
         if (ShouldRecheckAfterAppTools(attempted, elevated,
                 desktopUser.Verified && desktopUser.SameAsProcess, scope.SelectedIndex == 0))
         {
@@ -1193,10 +1199,13 @@ internal sealed partial class MainForm : Form
             signInScenario.HasOutlookScenario &&
             OutlookDecisionEvidence.Fresh(diagnosticStartedUtc, DateTimeOffset.UtcNow)
             ? lastOutlookProcesses : null;
+        var classic = scope.SelectedIndex == 0 && !elevated && desktopUser.Verified && desktopUser.SameAsProcess &&
+            signInScenario.HasClassicOutlookScenario && OutlookDecisionEvidence.Fresh(diagnosticStartedUtc, DateTimeOffset.UtcNow)
+            ? lastClassicOutlook : null;
         lastSmartDecision = SmartRepairEngine.EvaluateScenario(report, lastOfficeLicense,
             lastPreflight, ownSession, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
-            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime, outlook);
+            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime, outlook, classic);
         if (scope.SelectedIndex == 0 && !elevated && desktopUser.Verified && desktopUser.SameAsProcess &&
             lastDiagnosticComplete && !appSignInReportedWorking)
             lastSmartDecision = RecentRepairAdvice.DeferRepeatedWam(lastSmartDecision,
@@ -2052,6 +2061,7 @@ internal sealed partial class MainForm : Form
         lastRawDiagnostic = null;
         lastWebView2 = null;
         lastOutlookProcesses = null;
+        lastClassicOutlook = null;
         lastRecentHistory = null;
         lastDiagnosticComplete = false;
         lastOfficeLicense = null;
@@ -2335,6 +2345,7 @@ internal sealed partial class MainForm : Form
         lastRawDiagnostic = null;
         lastWebView2 = null;
         lastOutlookProcesses = null;
+        lastClassicOutlook = null;
         lastRecentHistory = null;
         lastDiagnosticComplete = false;
         lastOfficeLicense = null;
@@ -2433,7 +2444,8 @@ internal sealed partial class MainForm : Form
             });
             var data = await ReadOnlyDiagnosticScan.RunAsync(
                 ownAccount, sectionProgress, request.Token, deviceProgress,
-                webView2Target: scope.SelectedIndex == 0 && !elevated && desktopUser.SameAsProcess ? desktopUser : null);
+                webView2Target: scope.SelectedIndex == 0 && !elevated && desktopUser.SameAsProcess ? desktopUser : null,
+                reviewClassicOutlook: signInScenario.HasClassicOutlookScenario);
             acceptingProgress = false;
             if (IsDisposed || Disposing || request.IsCancellationRequested) return;
 
@@ -2467,6 +2479,7 @@ internal sealed partial class MainForm : Form
             lastRawDiagnostic = data.WamReport;
             lastWebView2 = data.WebView2;
             lastOutlookProcesses = data.OutlookProcesses;
+            lastClassicOutlook = data.ClassicOutlook;
             lastRecentHistory = data.RecentHistory;
             lastDiagnosticComplete = data.UnverifiedSections.Length == 0 && !data.ReachedDeadline;
             lastOfficeLicense = data.OfficeLicense;
@@ -2549,6 +2562,7 @@ internal sealed partial class MainForm : Form
             lastRawDiagnostic = null;
             lastWebView2 = null;
             lastOutlookProcesses = null;
+            lastClassicOutlook = null;
             lastRecentHistory = null;
             lastDiagnosticComplete = false;
             lastOfficeLicense = null;

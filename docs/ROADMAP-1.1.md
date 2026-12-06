@@ -5,8 +5,9 @@ Stable v1.0.14 is published and its exact x64 package passed both ordinary-user 
 ## Smart Repair 8.0 development — first increment
 
 - Distinguish all six Outlook local process-window states and give state-specific, localized review guidance. Require a single affected client and no conflicting reported trial; existing repair eligibility, policy and context guards remain unchanged.
-- Add actual hung-window synthetic fixture to both Classic and New Outlook process probes in the ordinary-user VM lab. A timeout is not an authentication diagnosis. CI pending for this increment.
-- Next: typed Classic profile and Autodiscover evidence, targeted recovery sequence with fresh evidence and stop conditions, then Teams/OneDrive. Keep two primary buttons and Advanced; no new automatic disruptive repair.
+- Add actual hung-window synthetic fixture to both Classic and New Outlook process probes in the ordinary-user VM lab. A timeout is not an authentication diagnosis. [CI 47663852704](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47663852704): all five jobs passed; both standard-user labs verified repeated timeouts for both synthetic clients and cleanup.
+- Second increment: typed Classic profile/default-reference and local Autodiscover policy evidence enriches the existing review-only decision in the selected Classic scenario, with two-minute freshness and current-user guards. Existing approved transport sample gains status-specific guidance. CI pending for this increment.
+- Next: targeted recovery sequence with fresh evidence and stop conditions, then Teams/OneDrive. Keep two primary buttons and Advanced; no new automatic disruptive repair.
 - Main is a build-only 1.1.0 development line; no public Preview or Stable publication until reviewed.
 
 Version names below are proposed milestones, not promises of release dates. Historical milestones retain their original scope. Use a single consolidated change set per reviewed release. Keep Check / Repair as the main two actions and place specialist workflows in Advanced. Preserve least privilege, explicit confirmations, categorical evidence and fail-closed handling of unknown results.

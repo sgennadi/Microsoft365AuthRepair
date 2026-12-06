@@ -19,6 +19,7 @@ internal sealed record ReadOnlyDiagnosticResult(
     internal WebView2RuntimeSnapshot? WebView2 { get; init; }
     internal RecentRepairSnapshot? RecentHistory { get; init; }
     internal OutlookProcessSnapshot? OutlookProcesses { get; init; }
+    internal ClassicOutlookEvidence? ClassicOutlook { get; init; }
 }
 
 internal sealed record DiagnosticSectionProgress(int Completed, int Total, string LastCompleted, bool Verified);
@@ -37,6 +38,7 @@ internal static class ReadOnlyDiagnosticScan
     private static Task<WebView2RuntimeSnapshot?>? webView2InFlight;
     private static Task<RecentRepairSnapshot?>? historyInFlight;
     private static Task<OutlookProcessSnapshot?>? outlookInFlight;
+    private static Task<ClassicOutlookEvidence?>? classicOutlookInFlight;
 
     internal static Task<RecentRepairSnapshot?> StartHistory(DesktopUser target) =>
         SingleFlight(ref historyInFlight, () => RecentRepairAdvice.Capture(target));
@@ -98,7 +100,7 @@ internal static class ReadOnlyDiagnosticScan
         CancellationToken cancellationToken = default,
         IProgress<DeviceProbeProgress>? deviceProgress = null,
         TimeSpan? maxWait = null,
-        DesktopUser? webView2Target = null)
+        DesktopUser? webView2Target = null, bool reviewClassicOutlook = false)
     {
         var wait = maxWait ?? TimeSpan.FromSeconds(MaxWaitSeconds);
         if (wait <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(maxWait));
@@ -133,6 +135,11 @@ internal static class ReadOnlyDiagnosticScan
         var outlook = currentDesktopUser && webView2Target is { } outlookTarget
             ? SingleFlight(ref outlookInFlight, () => OutlookProcessHealth.Capture(outlookTarget.Sid))
             : Task.FromResult<OutlookProcessSnapshot?>(null);
+        // Only when the selected GUI symptom concerns Classic Outlook.
+        // Fixed HKCU keys, no network or new required scan section.
+        var classic = currentDesktopUser && reviewClassicOutlook && webView2Target is { } classicTarget
+            ? SingleFlight(ref classicOutlookInFlight, () => ClassicOutlookProfileProbe.CaptureReview(classicTarget))
+            : Task.FromResult<ClassicOutlookEvidence?>(null);
         var tpm = IsolatedDeviceProbe.CaptureAsync(deviceProgress,
             cancellationToken);
         var network = Task.Run(async () =>
@@ -186,7 +193,7 @@ internal static class ReadOnlyDiagnosticScan
             missing.ToArray(), deadlineReached)
         {
             WebView2 = Successful(webView2), RecentHistory = Successful(history),
-            OutlookProcesses = Successful(outlook)
+            OutlookProcesses = Successful(outlook), ClassicOutlook = Successful(classic)
         };
     }
 
@@ -216,7 +223,7 @@ internal static class ReadOnlyDiagnosticScan
             merged.OsVolumeProtection == "UNKNOWN" &&
             IsolatedDeviceProbe.SelfTest() &&
             TotalSections == 4 && MaxWaitSeconds == 60 &&
-            source.WebView2 is null && source.OutlookProcesses is null &&
+            source.WebView2 is null && source.OutlookProcesses is null && source.ClassicOutlook is null &&
             source.ReachedDeadline && source.UnverifiedSections.Length == 1 &&
             source.WamReport.Contains("UNKNOWN", StringComparison.Ordinal);
     }

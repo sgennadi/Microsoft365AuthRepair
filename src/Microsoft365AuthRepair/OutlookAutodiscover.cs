@@ -143,12 +143,80 @@ internal static class OutlookAutodiscoverProbe
         return result;
     }
 
+    // Interpret only known categorical results of the explicitly approved
+    // sample. HTTP challenges and redirects are not failed sign-in evidence.
+    private static string Advice(Observation observation)
+    {
+        string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
+        if (observation.Dns is not ("RESOLVED" or "NO_ADDRESS" or "TIMEOUT" or "RESOLUTION_FAILED" or "UNAVAILABLE") ||
+            (observation.Status is int code
+                ? code is < 100 or > 599 || observation.Https != ClassifyStatus(code)
+                : !MicrosoftNetworkProbe.IsKnownOutcome(observation.Https) ||
+                  observation.Https is "HTTPS_RESPONSE" or "HTTP_REVIEW" or "PROXY_AUTH_REQUIRED"))
+            return T("Transport evidence unverified.", "Сетевые данные не подтверждены.", "נתוני תעבורה לא אומתו.");
+        string finding = observation.Https switch
+        {
+            "PROXY_AUTH_REQUIRED" or "PROXY_TUNNEL_ERROR" => T(
+                "Review the approved proxy route/authentication with IT; do not bypass it.",
+                "Проверьте разрешённый маршрут и авторизацию proxy с IT; не обходите его.",
+                "בדוק את נתיב ואימות ה-proxy המאושר עם IT; אין לעקוף אותו."),
+            "TLS_ERROR" => T(
+                "Review system time, certificate trust and TLS inspection; never disable validation.",
+                "Проверьте время, доверие сертификатам и TLS-инспекцию; не отключайте проверку.",
+                "בדוק שעון, אמון בתעודות ובדיקת TLS; אין לבטל אימות."),
+            "DNS_ERROR" => T(
+                "Review DNS/VPN and proxy name resolution.",
+                "Проверьте DNS/VPN и разрешение имён proxy.",
+                "בדוק DNS/VPN ופתרון שמות proxy."),
+            "AUTH_REQUIRED" => T(
+                "HTTP 401 may be expected for an unauthenticated request; it does not test credentials.",
+                "HTTP 401 может быть ожидаемым без авторизации; учётные данные не проверялись.",
+                "HTTP 401 עשוי להיות צפוי ללא אימות; פרטי כניסה לא נבדקו."),
+            "REDIRECT_NOT_FOLLOWED" => T(
+                "A redirect was received, not followed. Review the intended Exchange discovery route with IT.",
+                "Получено перенаправление, переход не выполнялся. Сверьте маршрут Autodiscover с IT.",
+                "התקבלה הפניה שלא בוצעה. בדוק את נתיב הגילוי מול IT."),
+            "PATH_NOT_FOUND" or "METHOD_NOT_ALLOWED" => T(
+                "This HEAD path or method was not accepted. Actual Autodiscover uses a different exchange; this is not proof of a broken service.",
+                "Этот путь или метод HEAD не принят. Реальный Autodiscover использует другой обмен; это не доказывает неисправность сервиса.",
+                "נתיב או שיטת HEAD לא התקבלו. גילוי בפועל משתמש בחילוף אחר; אין זו הוכחה לשירות פגום."),
+            "THROTTLED" or "SERVER_ERROR" => T(
+                "Review the service route with IT and retry later, without repeated identity resets.",
+                "Проверьте маршрут сервиса с IT и повторите позже, без повторных сбросов авторизации.",
+                "בדוק את נתיב השירות עם IT ונסה מאוחר יותר ללא איפוסי זהות חוזרים."),
+            "ACCESS_DENIED" => T(
+                "The route returned HTTP 403. Review access restrictions; no account sign-in was attempted.",
+                "Маршрут вернул HTTP 403. Проверьте ограничения доступа; вход в аккаунт не выполнялся.",
+                "הנתיב החזיר HTTP 403. בדוק הגבלות גישה; לא בוצעה כניסה לחשבון."),
+            "RESPONSE_RECEIVED" => T(
+                "HTTPS replied; the real discovery protocol and sign-in remain unverified.",
+                "HTTPS ответил; фактический протокол Autodiscover и вход не подтверждены.",
+                "HTTPS הגיב; פרוטוקול הגילוי והכניסה בפועל לא אומתו."),
+            "TIMEOUT" or "CONNECTION_ERROR" => T(
+                "Review connectivity and the configured proxy/VPN route; repeat the sample when stable.",
+                "Проверьте соединение и маршрут proxy/VPN; повторите тест после стабилизации.",
+                "בדוק קישוריות ונתיב proxy/VPN וחזור על הדגימה לאחר התייצבות."),
+            _ => T("Review this transport result with IT; it is not an authentication diagnosis.",
+                "Проверьте этот сетевой результат с IT; это не диагноз авторизации.",
+                "בדוק תוצאת תעבורה זו עם IT; אין זו אבחנת אימות.")
+        };
+        return observation.Status.HasValue && observation.Dns != "RESOLVED"
+            ? finding + " " + T("Local DNS is unverified; a proxy may resolve the destination independently.",
+                "Локальный DNS не подтверждён; proxy может разрешать имя самостоятельно.",
+                "DNS מקומי לא אומת; ייתכן שה-proxy פותר את היעד בעצמו.")
+            : finding;
+    }
+
     internal static string Format(Observation[] observations)
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("Autodiscover transport sample (unauthenticated HTTPS HEAD)");
         sb.AppendLine();
-        foreach (var observation in observations) sb.AppendLine(observation.Format());
+        foreach (var observation in observations)
+        {
+            sb.AppendLine(observation.Format());
+            sb.AppendLine(Advice(observation));
+        }
         sb.AppendLine();
         sb.Append("DNS uses the local resolver; a configured HTTP proxy may resolve independently. HTTP responses indicate a response on this route, not successful discovery. " +
             "Redirects are not followed. No mailbox address, body, cookie or supplied credentials. Normal certificate validation; no proxy bypass. " +
@@ -182,6 +250,12 @@ internal static class OutlookAutodiscoverProbe
             ClassifyStatus(403) == "ACCESS_DENIED" && ClassifyStatus(404) == "PATH_NOT_FOUND" &&
             ClassifyStatus(405) == "METHOD_NOT_ALLOWED" && ClassifyStatus(407) == "PROXY_AUTH_REQUIRED" &&
             ClassifyStatus(429) == "THROTTLED" && ClassifyStatus(503) == "SERVER_ERROR" &&
+            Advice(new("Microsoft commercial cloud", "RESOLVED", "AUTH_REQUIRED", 401)) !=
+                Advice(new("Microsoft commercial cloud", "RESOLVED", "PROXY_AUTH_REQUIRED", 407)) &&
+            Advice(new("Microsoft commercial cloud", "TIMEOUT", "AUTH_REQUIRED", 401)).Length >
+                Advice(new("Microsoft commercial cloud", "RESOLVED", "AUTH_REQUIRED", 401)).Length &&
+            Advice(new("Microsoft commercial cloud", "RESOLVED", "AUTH_REQUIRED", 403)) ==
+                Advice(new("Microsoft commercial cloud", "UNAVAILABLE", "UNAVAILABLE", 999)) &&
             report.Contains("REDIRECT_NOT_FOLLOWED", StringComparison.Ordinal) &&
             !report.Contains("example.com", StringComparison.OrdinalIgnoreCase);
     }

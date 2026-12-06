@@ -103,6 +103,57 @@ internal static class ClassicOutlookProfileProbe
         return "NO_LISTED_OVERRIDES_DETECTED";
     }
 
+    // Convert the same fixed registry reads into immutable categorical
+    // evidence, without parsing a translated report or exporting names.
+    private static ClassicOutlookEvidence Summarize(ProfileSummary profiles, string[] user, string[] policy)
+    {
+        var profile = profiles.State is "UNKNOWN" or "LIMIT_EXCEEDED"
+            ? ClassicProfileFinding.Unverified
+            : profiles.DefaultState switch
+            {
+                "NOT_FOUND" => ClassicProfileFinding.DefaultNotFound,
+                "OTHER" => ClassicProfileFinding.DefaultInvalid,
+                "MATCHES_LOCAL_PROFILE" => ClassicProfileFinding.DefaultMatches,
+                "NOT_SET" when profiles.State == "NONE_DETECTED" => ClassicProfileFinding.NoProfiles,
+                "NOT_SET" when profiles.State == "PRESENT" => ClassicProfileFinding.DefaultNotSet,
+                _ => ClassicProfileFinding.Unverified
+            };
+        var discovery = ReviewState(user, policy) switch
+        {
+            "INCOMPLETE_OR_UNRECOGNIZED" => ClassicDiscoveryFinding.Unverified,
+            "GROUP_POLICY_HINTS_PRESENT" when user.Zip(policy).Any(pair =>
+                pair.First is "0" or "1" && pair.Second is "0" or "1" && pair.First != pair.Second)
+                => ClassicDiscoveryFinding.DifferingUserPolicyHints,
+            "GROUP_POLICY_HINTS_PRESENT" => ClassicDiscoveryFinding.PolicyHints,
+            "USER_HINTS_PRESENT" => ClassicDiscoveryFinding.UserHints,
+            "NO_LISTED_OVERRIDES_DETECTED" => ClassicDiscoveryFinding.NoListedOverrides,
+            _ => ClassicDiscoveryFinding.Unverified
+        };
+        return new(profile, discovery);
+    }
+
+    internal static ClassicOutlookEvidence CaptureReview(DesktopUser target)
+    {
+        // Optional Smart Repair observation only. Never borrow another
+        // administrator's HKCU. Recheck the same user/session after reading.
+        try
+        {
+            int session = Identity.SessionId();
+            bool Own() => session != 0 && Identity.SessionId() == session &&
+                target.Verified && target.SameAsProcess &&
+                UserProfileHealth.IsLimitedCurrentUser() &&
+                string.Equals(target.Sid, Identity.CurrentSid(), StringComparison.OrdinalIgnoreCase);
+            if (!Own()) return ClassicOutlookEvidence.Unknown;
+            OutlookToolsService.RequireTarget(target.Sid);
+            using var root = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default);
+            var evidence = Summarize(ReadProfiles(root), ReadFlags(root, UserPath), ReadFlags(root, PolicyPath));
+            OutlookToolsService.RequireTarget(target.Sid);
+            return Own() ? evidence : ClassicOutlookEvidence.Unknown;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        { return ClassicOutlookEvidence.Unknown; }
+    }
+
     private static string Format(ProfileSummary profiles, string[] user, string[] policy)
     {
         var report = new System.Text.StringBuilder();
@@ -116,6 +167,7 @@ internal static class ClassicOutlookProfileProbe
         for (int i = 0; i < FlagNames.Length; i++)
             report.AppendLine(FlagNames[i] + ": User=" + user[i] + "; GroupPolicy=" + policy[i]);
 
+        report.AppendLine(ClassicOutlookReview.Describe(Summarize(profiles, user, policy)));
         report.Append(UpdateUiText.T(
             "Read-only hints. Missing profiles may be normal before setup. Review configured discovery methods against your Exchange environment; exclusions may be intentional. No effective policy, server reachability, mailbox access or profile health is verified. No names or account properties exported.",
             "Только локальные признаки. До настройки отсутствие профилей может быть нормальным. Сверьте методы обнаружения с вашей конфигурацией Exchange: исключения могут быть намеренными. Итоговые политики, доступность сервера, почта и здоровье профиля не проверены. Имена и свойства аккаунтов не экспортируются.",
@@ -151,7 +203,17 @@ internal static class ClassicOutlookProfileProbe
         user[direct] = "1";
         policy[direct] = "0";
         string report = Format(match, user, policy);
-        return match == new ProfileSummary("PRESENT", 2, "MATCHES_LOCAL_PROFILE") &&
+        return Summarize(match, user, policy) == new ClassicOutlookEvidence(
+                ClassicProfileFinding.DefaultMatches, ClassicDiscoveryFinding.DifferingUserPolicyHints) &&
+            Summarize(missing, allUnset, allUnset).Profile == ClassicProfileFinding.DefaultNotFound &&
+            Summarize(unset, allUnset, allUnset).Profile == ClassicProfileFinding.DefaultNotSet &&
+            Summarize(none, allUnset, allUnset).Profile == ClassicProfileFinding.NoProfiles &&
+            Summarize(UnknownProfile, UnknownFlags(), policy) == ClassicOutlookEvidence.Unknown &&
+            Summarize(match, allUnset, policy).Discovery == ClassicDiscoveryFinding.PolicyHints &&
+            Summarize(match, user, allUnset).Discovery == ClassicDiscoveryFinding.UserHints &&
+            Summarize(match, allUnset, allUnset).Discovery == ClassicDiscoveryFinding.NoListedOverrides &&
+            CaptureReview(new DesktopUser("fixture", "", false)) == ClassicOutlookEvidence.Unknown &&
+            match == new ProfileSummary("PRESENT", 2, "MATCHES_LOCAL_PROFILE") &&
             unset == new ProfileSummary("PRESENT", 1, "NOT_SET") &&
             missing.DefaultState == "NOT_FOUND" && none == new ProfileSummary("NONE_DETECTED", 0, "NOT_SET") &&
             ClassifyProfiles([], "profile", RegistryValueKind.String).DefaultState == "NOT_FOUND" &&
