@@ -8,6 +8,9 @@ if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hos
     $env:GITHUB_REF -cne 'refs/heads/main' -or $env:GITHUB_EVENT_NAME -cnotin @('push','workflow_dispatch') -or
     $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne 'X64') { throw 'Isolated hosted lab required.' }
 # Require the current trusted main build artifact, not an arbitrary download.
+$mode=$env:M365LAB_MODE
+if ([string]::IsNullOrEmpty($mode)) {$mode='baseline'}
+if ($mode -cnotin @('baseline','hidpi')) {throw 'Unknown lab mode.'}
 $zip=$env:M365LAB_ZIP
 $expected=$env:M365LAB_EXPECTED_SHA256
 if ($env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or $env:M365LAB_SOURCE_SHA -cne $env:GITHUB_SHA -or
@@ -43,7 +46,34 @@ function LabAcl([string]$Path,[string]$Sid,[bool]$Write) {
     Set-Acl -LiteralPath $Path -AclObject $acl
 }
 function Arguments([string]$Sid,[int]$SessionId) {
-    '-NoLogo -NoProfile -NonInteractive -File "'+(Join-Path $root 'WebView2DesktopLabWorker.ps1')+'" -ExpectedSid "'+$Sid+'" -ExpectedSession '+$SessionId+' -ExpectedExeHash "'+$exeHash+'"'
+    '-NoLogo -NoProfile -NonInteractive -File "'+(Join-Path $root 'WebView2DesktopLabWorker.ps1')+'" -ExpectedSid "'+$Sid+'" -ExpectedSession '+$SessionId+' -ExpectedExeHash "'+$exeHash+'" -LabMode '+$mode
+}
+# Only expected render artifacts from the disposable user's fixture.
+function Copy-VerifiedHiDpiArtifacts {
+    $source=Join-Path $root 'result\hidpi'
+    $target=Join-Path $env:GITHUB_WORKSPACE 'hidpi-renders'
+    if (Test-Path -LiteralPath $target) {throw 'Artifact target already exists.'}
+    $names=@('simple','advanced','advanced-maximized','advanced-apps-layout','advanced-support-layout','updates','updates-maximized','dpapi-ready','dpapi-blocked')
+    foreach ($path in @((Join-Path $root 'result'),$source)) {
+        $item=Get-Item -LiteralPath $path
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid render root.'}
+    }
+    New-Item -ItemType Directory -Path $target | Out-Null
+    foreach ($language in @('en','ru','he')) {
+        $dir=Join-Path $source $language
+        $item=Get-Item -LiteralPath $dir
+        if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw 'Invalid language directory.'}
+        $files=@(Get-ChildItem -LiteralPath $dir -Force)
+        $expected=@($names | ForEach-Object {$_+'.png'})+@('geometry.txt')
+        if ($files.Count -ne 10 -or @(Compare-Object -ReferenceObject $expected -DifferenceObject @($files.Name) -CaseSensitive).Count -or
+            @($files | Where-Object {$_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $_.Length -gt 32MB}).Count) {throw 'Render artifact file set mismatch.'}
+        $dest=Join-Path $target $language
+        New-Item -ItemType Directory -Path $dest | Out-Null
+        $geometry=@(Get-Content -LiteralPath (Join-Path $dir 'geometry.txt'))
+        if ($geometry.Count -ne 9 -or @($geometry | Where-Object {$_ -cnotmatch '^[a-z-]+: DPI=192; width=[0-9]{1,4}; height=[0-9]{1,4}; work=[0-9]{1,4}x[0-9]{1,4}; RTL=(True|False)$'}).Count) {throw 'Actual DPI geometry mismatch.'}
+        foreach ($line in $geometry) {Write-Host ('LAB_HIDPI_'+$language.ToUpperInvariant()+' '+$line)}
+        foreach ($file in $files) {Copy-Item -LiteralPath $file.FullName -Destination $dest}
+    }
 }
 function Verify-Receipt {
     $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -52,6 +82,16 @@ function Verify-Receipt {
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             $r=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
             Write-Host ('LAB_RECEIPT='+($r | ConvertTo-Json -Compress))
+            if ($mode -ceq 'hidpi') {
+                if ($r.protocol -ne 4 -or $r.sid_match -ne $true -or $r.session_match -ne $true -or
+                    $r.ordinary_token -ne $true -or $r.desktop_owner_match -ne $true -or $r.package_verified -ne $true -or
+                    $r.context_reverified -ne $true -or $r.hidpi.outcome -cne 'ACTUAL_192_DPI_FIXTURES_VERIFIED' -or
+                    $r.hidpi.expected_dpi -ne 192 -or $r.hidpi.render_count -ne 27 -or
+                    $r.hidpi.geometry_verified -ne $true -or $r.hidpi.en -cne 'PASS' -or
+                    $r.hidpi.ru -cne 'PASS' -or $r.hidpi.he -cne 'PASS' -or
+                    $r.outcome -cne 'HIDPI_192_VERIFIED') {throw 'Actual 192 DPI evidence not verified.'}
+                return
+            }
             if ($r.protocol -ne 3 -or $r.sid_match -ne $true -or $r.session_match -ne $true -or
                 $r.ordinary_token -ne $true -or $r.desktop_owner_match -ne $true -or $r.package_verified -ne $true -or
                 $r.webview2_exit -ne 0 -or $r.webview2_outcome -cne 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' -or
@@ -323,6 +363,9 @@ try {
     $exeHash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WebView2DesktopLabWorker.ps1') -Destination $root
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'OutlookDesktopLab.ps1') -Destination $root
+    if ($mode -ceq 'hidpi') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'UiHighDpiDesktopLab.ps1') -Destination $root
+    } else {
     $stage='SYNTHETIC_OUTLOOK_FIXTURE_BUILD'
     # Compile test-only Win32 windows inside the ACL-protected scratch root.
     # No changes to real Office files, package registration or application ZIP.
@@ -338,6 +381,7 @@ try {
     Copy-Item -LiteralPath $classicFixture -Destination $modernFixture
     if ((Get-FileHash -LiteralPath $classicFixture -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $modernFixture -Algorithm SHA256).Hash) {throw 'Fixture copy mismatch.'}
     Write-Host 'LAB_OUTLOOK_SYNTHETIC_FIXTURES_BUILT=true'
+    }
     # Active DPAPI must use an isolated fresh standard account, never the runner profile.
     if ($admin -and $os.ProductType -eq 3) {
         $stage='RDP_PREFLIGHT'
@@ -390,7 +434,7 @@ try {
         $rdpStderr=$rdpProcess.StandardError.ReadToEndAsync()
         AssertLocalName $serverName
         if ((LocalListenerHash) -cne $listenerHash) {throw 'Listener changed before connection.'}
-        $request=@{name=$name;password=$password;port=$port;server=$serverName} | ConvertTo-Json -Compress
+        $request=@{name=$name;password=$password;port=$port;server=$serverName;mode=$mode} | ConvertTo-Json -Compress
         try { $rdpProcess.StandardInput.WriteLine($request); $rdpProcess.StandardInput.Close() }
         finally { $request=$null; $password=$null }
         $stage='RDP_LOGON_WAIT'
@@ -414,9 +458,13 @@ try {
         $registered=$true
         Start-ScheduledTask -TaskName $task
         Verify-Receipt
+        if ($mode -ceq 'hidpi') {
+            $stage='HIDPI_ARTIFACT_VALIDATION'
+            Copy-VerifiedHiDpiArtifacts
+        }
     } else { $outcome='BLOCKED_NO_ORDINARY_DESKTOP'; throw 'No safe isolated server session path.' }
     if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne $exeHash) { throw 'EXE changed.' }
-    $outcome='WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED'
+    $outcome=if ($mode -ceq 'hidpi') {'HIDPI_192_VERIFIED'} else {'WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED'}
 } catch {
     if ($outcome -eq 'NOT_VERIFIED') { $outcome='LAB_INCOMPLETE' }
     $e=$_.Exception
@@ -481,9 +529,15 @@ try {
     if (Test-Path -LiteralPath $root) { try {Remove-Item -LiteralPath $root -Recurse -Force} catch {$cleanup=$false} }
     $id.Dispose()
     Write-Host "LAB_OUTCOME=$outcome; LAB_CLEANUP_VERIFIED=$cleanup"
-    if ($env:GITHUB_STEP_SUMMARY) { @('## Current-build ordinary desktop lab',"- Outcome: $outcome","- Cleanup verified: $cleanup",'- Strict RDP authentication; exact temporary machine listener trust on disposable VM must be removed. No UAC, listener policy, or production guard changes. Require WebView2 exit 0, exact DPAPI Passed/zero-error protocol, synthetic Outlook window observations and verified cleanup. The Outlook fixtures are not Microsoft Outlook and do not verify installation, sign-in or mailbox access.') | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
+    if ($env:GITHUB_STEP_SUMMARY) { @('## Current-build ordinary desktop lab',"- Mode: $mode","- Outcome: $outcome","- Cleanup verified: $cleanup",'- Strict RDP authentication; exact temporary machine listener trust on disposable VM must be removed. No UAC, listener policy, or production guard changes. Baseline requires WebView2, DPAPI and Outlook fixture evidence. HiDPI requires 27 actual 192 DPI fixture renders and geometry evidence. Both require verified cleanup. The Outlook fixtures are not Microsoft Outlook and do not verify installation, sign-in or mailbox access.') | Out-File -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append }
 }
-if ($outcome -cne 'WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED' -or -not $cleanup) {exit 1}
+if (-not $cleanup) {exit 1}
+if ($mode -ceq 'hidpi') {
+    if ($outcome -cne 'HIDPI_192_VERIFIED') {exit 1}
+    if ($env:GITHUB_OUTPUT) {'hidpi_evidence=ACTUAL_192_DPI_FIXTURES_VERIFIED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append}
+    exit 0
+}
+if ($outcome -cne 'WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED') {exit 1}
 if ($env:GITHUB_OUTPUT) {
     'release_evidence=CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
     'dpapi_evidence=DPAPI_CURRENT_USER_PASSED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append

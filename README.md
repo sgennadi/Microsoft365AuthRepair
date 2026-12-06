@@ -19,6 +19,8 @@ See [v1.0.13 release notes](docs/releases/v1.0.13.md), [field acceptance](docs/P
 
 Extract the ZIP and run **`Microsoft365AuthRepair.exe`**. No installer or separate .NET runtime is required. The application targets Windows x64/ARM64 with a declared Windows platform floor of 10.0.17763 (Windows 10 LTSC 2019); supported operating-system servicing and actual API availability still matter. The build runs on Windows Server 2025, with actual ordinary-user x64 WebView2 and DPAPI tests on Server 2022 and 2025; Windows client builds and native ARM64 execution require separate validation.
 
+The [ordinary-desktop Outlook observation CI](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47585645010) also passed synthetic process/window tests for both client names on Server 2022 and 2025. No genuine Outlook client or cloud sign-in was verified. See [Outlook tools](docs/OUTLOOK-TOOLS.md) for exact evidence and limits.
+
 ## Features
 
 - **Native First:** ordinary Check, native WAM/Office identity repair, Task Scheduler and event-log inspection no longer require PowerShell. Explicit optional PowerShell subscription checks, Outlook reset and legacy scheduled-worker mode remain available in Advanced. No policy bypass or silent fallback.

@@ -1,11 +1,11 @@
-param([string]$ExpectedSid,[int]$ExpectedSession,[string]$ExpectedExeHash)
+param([string]$ExpectedSid,[int]$ExpectedSession,[string]$ExpectedExeHash,[ValidateSet('baseline','hidpi')][string]$LabMode='baseline')
 $ErrorActionPreference='Stop'
 $receipt=[ordered]@{
     protocol=3; sid_match=$false; session_match=$false; ordinary_token=$false
     desktop_owner_match=$false; package_verified=$false; webview2_exit=-1
     webview2_outcome='NOT_RUN'; dpapi_exit=-1; dpapi_state='NOT_RUN'
     dpapi_error='NA'; dpapi_protocol_verified=$false; dpapi_stderr_empty=$false
-    context_reverified=$false; outlook=$null; outcome='UNVERIFIED'
+    context_reverified=$false; outlook=$null; hidpi=$null; outcome='UNVERIFIED'
 }
 $p=$null; $id=$null
 function TestContext {
@@ -59,6 +59,14 @@ try {
     $exe=Join-Path $PSScriptRoot 'Microsoft365AuthRepair.exe'
     $receipt.package_verified=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ieq $ExpectedExeHash
     if (-not $receipt.package_verified) {$receipt.outcome='PACKAGE_MISMATCH'; return}
+    if ($LabMode -ceq 'hidpi') {
+        $receipt.protocol=4
+        . (Join-Path $PSScriptRoot 'UiHighDpiDesktopLab.ps1')
+        $receipt.hidpi=Invoke-UiHighDpiLab $exe $ExpectedExeHash
+        $receipt.context_reverified=(TestContext) -and ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ieq $ExpectedExeHash)
+        $receipt.outcome=if ($receipt.hidpi.outcome -ceq 'ACTUAL_192_DPI_FIXTURES_VERIFIED' -and $receipt.context_reverified) {'HIDPI_192_VERIFIED'} else {'HIDPI_NOT_VERIFIED'}
+        return
+    }
     $p=Start-Process -FilePath $exe -ArgumentList '--webview2-init-probe' -WorkingDirectory $PSScriptRoot -PassThru
     if (-not $p.WaitForExit(45000)) {
         $receipt.webview2_outcome='WORKER_TIMEOUT'

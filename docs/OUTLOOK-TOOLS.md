@@ -19,3 +19,20 @@ References:
 - https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings-app
 
 The UI and command-plan tests are non-destructive. Actual repair/reset and switching require a Windows workstation with the relevant Outlook installations.
+
+## Ordinary-user Outlook process observation CI — 2026-12-06
+
+[Main CI run 47585645010](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47585645010) passed all three jobs for source `47c930b0b7e7d993ab2f7dde8f38578e207dc837`. Both ordinary desktop jobs tested current-run x64 ZIP SHA-256 `1ed2c31c3bf5541e556462b4d701e6edb06edea3fe7ab1951c54f0c44d804d4b`.
+
+| Tested case | [Server 2022](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47585645010/job/145880799683) | [Server 2025](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47585645010/job/145880799633) |
+| --- | --- | --- |
+| No matching processes (before and after) | NotObserved / NotObserved | NotObserved / NotObserved |
+| Synthetic Classic responsive / New headless | Responsive / NoMainWindow | Responsive / NoMainWindow |
+| Synthetic Classic headless / New responsive | NoMainWindow / Responsive | NoMainWindow / Responsive |
+| Production WebView2 controller and DPAPI round trip | PASS | PASS |
+| Fixture and lab cleanup | PASS | PASS |
+
+Both ordinary-user receipts reported protocol 3, all identity/session/package checks true, `SYNTHETIC_WINDOW_OBSERVATIONS_VERIFIED`, `genuine_outlook_launched=false`, `sign_in_verified=false` and `LAB_CLEANUP_VERIFIED=True`. Both returned installation hints `NoCommonPathFound` for Classic and `NotRegistered` for New in the fresh test user's context. These limited hints are not definitive machine-wide absence.
+
+The test-only Win32 fixture is compiled in protected temporary storage from tests/OutlookDesktopFixture.cs. Its two process names are recognized by the unchanged production process-health worker. This verifies real Win32 window observation under a standard-user desktop, not Microsoft Outlook health. Neither genuine client was launched or repaired. Actual Outlook Loading, hang/timeouts, configured profile behavior, authorized sign-in and synchronization remain separate field tests. The published Stable tag and ZIPs are unchanged.
+

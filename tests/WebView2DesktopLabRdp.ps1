@@ -14,7 +14,7 @@ try {
     $request=$inputJson | ConvertFrom-Json
     $inputJson=$null
     if ($request.name -cnotmatch '^m365lab[a-f0-9]{10}$' -or $request.password.Length -ne 48 -or
-        $request.port -lt 1 -or $request.port -gt 65535 -or $request.server -ine $env:COMPUTERNAME -or
+        $request.mode -cnotin @('baseline','hidpi') -or $request.port -lt 1 -or $request.port -gt 65535 -or $request.server -ine $env:COMPUTERNAME -or
         $request.server -notmatch '^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$') { throw 'Invalid disposable account request.' }
     $local=@(Get-NetIPAddress -ErrorAction Stop | ForEach-Object {try {[Net.IPAddress]::Parse($_.IPAddress)} catch {}})
     $addresses=@([Net.Dns]::GetHostAddresses([string]$request.server))
@@ -111,6 +111,21 @@ public static class LabRdpEvents {
         [LabRdpEvents]::Subscribe($client,$interop)
         Set-Rdp $client 'IMsTscAx' 'Server' $request.server
         Set-Rdp $client 'IMsTscAx' 'Domain' $env:COMPUTERNAME
+        if ($request.mode -ceq 'hidpi') {
+            Set-Rdp $client 'IMsTscAx' 'DesktopWidth' 3840
+            Set-Rdp $client 'IMsTscAx' 'DesktopHeight' 2160
+            $stage='RDP_HIDPI_PROPERTIES'
+            # The indexed COM VARIANT property is different from ordinary
+            # properties. Use the imported interface, not late-bound IDispatch.
+            $property=InteropProperty 'IMsRdpExtendedSettings' 'Property'
+            if (-not $property.CanWrite -or -not $property.CanRead) {throw 'Scale property unavailable.'}
+            foreach ($scale in @(@{name='DesktopScaleFactor';value=[uint32]200},@{name='DeviceScaleFactor';value=[uint32]180})) {
+                $index=[object[]]@([string]$scale.name)
+                $property.SetValue($client,[object]$scale.value,$index)
+                if ([uint32]$property.GetValue($client,$index) -ne $scale.value) {throw 'Scale property mismatch.'}
+                Write-Host ('LAB_RDP_PROPERTY_SET='+$scale.name)
+            }
+        }
         Set-Rdp $client 'IMsRdpClientNonScriptable4' 'AllowCredentialSaving' $false
         Set-Rdp $client 'IMsRdpClientNonScriptable5' 'AllowPromptingForCredentials' $false
         $adv=Read-Rdp $client 'IMsRdpClient8' 'AdvancedSettings9'
