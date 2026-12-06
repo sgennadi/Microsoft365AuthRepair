@@ -39,6 +39,7 @@ internal static class ReadOnlyDiagnosticScan
     private static Task<RecentRepairSnapshot?>? historyInFlight;
     private static Task<OutlookProcessSnapshot?>? outlookInFlight;
     private static Task<ClassicOutlookEvidence?>? classicOutlookInFlight;
+    private static Task<DesktopEnvironmentSnapshot?>? desktopEnvironmentInFlight;
 
     internal static Task<RecentRepairSnapshot?> StartHistory(DesktopUser target) =>
         SingleFlight(ref historyInFlight, () => RecentRepairAdvice.Capture(target));
@@ -140,6 +141,11 @@ internal static class ReadOnlyDiagnosticScan
         var classic = currentDesktopUser && reviewClassicOutlook && webView2Target is { } classicTarget
             ? SingleFlight(ref classicOutlookInFlight, () => ClassicOutlookProfileProbe.CaptureReview(classicTarget))
             : Task.FromResult<ClassicOutlookEvidence?>(null);
+        // Optional, single-flight evidence with no added required section
+        // or wait. Never return a late observation from an earlier scan.
+        var environment = currentDesktopUser && webView2Target is { } environmentTarget
+            ? SingleFlight(ref desktopEnvironmentInFlight, () => DesktopEnvironmentProbe.Capture(environmentTarget))
+            : Task.FromResult<DesktopEnvironmentSnapshot?>(null);
         var tpm = IsolatedDeviceProbe.CaptureAsync(deviceProgress,
             cancellationToken);
         var network = Task.Run(async () =>
@@ -175,6 +181,8 @@ internal static class ReadOnlyDiagnosticScan
         var officeInfo = Successful(office);
         var deviceInfo = tpm.IsCompletedSuccessfully ? tpm.Result : null;
         var networkInfo = Successful(network);
+        if (networkInfo is not null && currentDesktopUser && webView2Target is not null)
+            networkInfo = networkInfo with { DesktopEnvironment = Successful(environment) ?? DesktopEnvironmentSnapshot.Unknown };
         var missing = new List<string>();
         if (wamReport is null || !WamHealthAnalysis.HasCompleteCoreEvidence(wamReport))
             missing.Add("WAM_ENTRA");

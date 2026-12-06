@@ -14,6 +14,8 @@ internal sealed record RepairPreflight(
     internal bool NeedsPolicyReview => AppxDeploymentRestricted == true || EnterprisePolicy?.NeedsRepairReview == true;
     internal WamServiceSnapshot? Services { get; init; }
     internal UserProfileHealthSnapshot? ProfileHealth { get; init; }
+    // Optional local GUI evidence; never participates in repair eligibility.
+    internal DesktopEnvironmentSnapshot? DesktopEnvironment { get; init; }
     internal NetworkEndpointResult? LoginTransport { get; init; }
     internal bool BlocksFullReset =>
         !CurrentUserContext || ClockAcceptable == false || OfficeAppsRunning ||

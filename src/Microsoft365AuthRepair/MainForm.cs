@@ -1238,6 +1238,8 @@ internal sealed partial class MainForm : Form
             detail.Text += Environment.NewLine + Environment.NewLine + services.Format();
         if (lastPreflight?.ProfileHealth is { } profileHealth)
             detail.Text += Environment.NewLine + Environment.NewLine + profileHealth.Format();
+        if (lastPreflight?.DesktopEnvironment is { } environment)
+            detail.Text += Environment.NewLine + Environment.NewLine + environment.Format();
         if (lastPreflight?.EnterprisePolicy is { } policy)
             detail.Text += Environment.NewLine + Environment.NewLine + policy.Format();
         if (lastPreflight?.LoginTransport is { } transport)
