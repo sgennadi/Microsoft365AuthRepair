@@ -16,7 +16,7 @@ internal static class AppToolsLayout
     internal static Button CloseButton() =>
         UiTheme.CreateActionButton(T("Close", "Закрыть", "סגור"));
 
-    internal static void Configure(Form form, string app)
+    internal static void Configure(Form form, string app, bool compact = false)
     {
         form.Text = "Microsoft 365 Auth Repair v" + Repair.Version + " - " + Title(app);
         form.Font = UiTheme.BodyFont();
@@ -24,9 +24,20 @@ internal static class AppToolsLayout
         form.BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
         form.StartPosition = FormStartPosition.CenterParent;
         form.MinimumSize = new Size(520, 420);
-        form.Size = new Size(900, 650);
-        ResponsiveLayout.FitInitialWindow(form, new Size(900, 650), new Size(1120, 820),
-            widthFraction: 0.82, heightFraction: 0.78);
+        // Short diagnostic dialogs need less initial empty evidence space.
+        // Keep the common scrolling body, fixed footer and user resizing.
+        if (compact)
+        {
+            form.Size = new Size(720, 460);
+            ResponsiveLayout.FitInitialWindow(form, new Size(720, 460), new Size(800, 500),
+                widthFraction: 0.50, heightFraction: 0.48);
+        }
+        else
+        {
+            form.Size = new Size(900, 650);
+            ResponsiveLayout.FitInitialWindow(form, new Size(900, 650), new Size(1120, 820),
+                widthFraction: 0.82, heightFraction: 0.78);
+        }
     }
 
     internal static FlowLayoutPanel Actions(params Control[] controls)

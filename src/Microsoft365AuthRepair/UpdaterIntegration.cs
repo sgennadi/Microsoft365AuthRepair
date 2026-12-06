@@ -256,11 +256,11 @@ internal sealed class UpdateCenter : Form
         Font = UiTheme.BodyFont();
         AutoScaleMode = AutoScaleMode.Dpi;
         MinimumSize = new Size(760, 520);
-        Size = new Size(1140, 780);
+        Size = new Size(900, 610);
         BackColor = SystemInformation.HighContrast ? SystemColors.Window : UiTheme.Canvas;
         StartPosition = FormStartPosition.CenterParent;
-        ResponsiveLayout.FitInitialWindow(this, new Size(1140, 780),
-            new Size(1440, 1040), widthFraction: 0.90, heightFraction: 0.92);
+        ResponsiveLayout.FitInitialWindow(this, new Size(900, 610),
+            new Size(1000, 660), widthFraction: 0.55, heightFraction: 0.60);
         var root = new TableLayoutPanel { Dock = DockStyle.Top,
             Padding = new Padding(18), ColumnCount = 1, RowCount = 8 };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));

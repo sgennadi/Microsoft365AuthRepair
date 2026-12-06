@@ -50,6 +50,13 @@ internal static class UiVisualFixture
             Directory.CreateDirectory(root);
             var report = new List<string>();
             bool rtl = language == "he";
+            static bool CompactInitialSize(Form form, int maxLogicalWidth, int maxLogicalHeight)
+            {
+                double scale = Math.Max(96, form.DeviceDpi) / 96d;
+                return form.WindowState == FormWindowState.Normal &&
+                    form.Width <= Math.Ceiling(maxLogicalWidth * scale) &&
+                    form.Height <= Math.Ceiling(maxLogicalHeight * scale);
+            }
             bool Capture(Form form, string name)
             {
                 form.PerformLayout();
@@ -88,7 +95,8 @@ internal static class UiVisualFixture
             using (var update = new UpdateCenter(visualFixture: true) { ShowInTaskbar = false })
             {
                 update.Show();
-                if (!Capture(update, "updates") || !update.ChangeListStartsUnselected) return 4;
+                if (!Capture(update, "updates") || !update.ChangeListStartsUnselected ||
+                    !CompactInitialSize(update, 1000, 660)) return 4;
                 update.WindowState = FormWindowState.Maximized;
                 if (!Capture(update, "updates-maximized") || !update.ChangeListStartsUnselected) return 4;
                 update.Close();
@@ -99,7 +107,8 @@ internal static class UiVisualFixture
             {
                 using var dpapi = new DpapiProbeForm("", allowed) { ShowInTaskbar = false };
                 dpapi.Show();
-                if (!Capture(dpapi, allowed ? "dpapi-ready" : "dpapi-blocked")) return 4;
+                if (!Capture(dpapi, allowed ? "dpapi-ready" : "dpapi-blocked") ||
+                    !CompactInitialSize(dpapi, 800, 500)) return 4;
                 dpapi.Close();
             }
             File.WriteAllLines(Path.Combine(root, "geometry.txt"), report);

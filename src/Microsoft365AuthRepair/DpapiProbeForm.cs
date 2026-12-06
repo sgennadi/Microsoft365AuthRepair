@@ -20,7 +20,7 @@ internal sealed class DpapiProbeForm : Form
     {
         sid = targetSid;
         allowed = allowedContext;
-        AppToolsLayout.Configure(this, "DPAPI");
+        AppToolsLayout.Configure(this, "DPAPI", compact: true);
         test.Text = ActionTitle;
         var description = UiTheme.Caption(T(
             "Optional active current-user test: protect and unprotect 32 random bytes. Windows may create or back up a DPAPI master key during normal operation. No existing key files, credentials or Office caches are read by this tool. No automatic repair.",
