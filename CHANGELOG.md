@@ -1,6 +1,6 @@
 ## 1.1.0-preview.1 — Development (not published)
 
-Smart Repair 8.0 first increment: Outlook review guidance distinguishes all six process-window states, including bounded timeouts, with single-client and reported-trial guards. Real hung-window synthetic fixtures added for both client names. EN/RU/HE regression cases and full Windows CI required. First-increment CI passed all five jobs. Second increment adds typed Classic profile/default-reference and Autodiscover policy guidance, optional selected-scenario Check integration, and interpretation of the existing explicitly approved network sample. No automatic repair change; new tests pending. Stable v1.0.14 remains unchanged.
+Smart Repair 8.0 first increment: Outlook review guidance distinguishes all six process-window states, including bounded timeouts, with single-client and reported-trial guards. Real hung-window synthetic fixtures added for both client names. EN/RU/HE regression cases and full Windows CI required. First-increment CI passed all five jobs. Second increment adds typed Classic profile/default-reference and Autodiscover policy guidance, optional selected-scenario Check integration, and interpretation of the existing explicitly approved network sample. Second-increment CI passed all five jobs. Third increment adds localized, scoped Outlook recovery sequences, fresh Check/browser prerequisites and explicit stop conditions in Recovery Plan. New regression fixtures pending CI. No automatic repair change. Stable v1.0.14 remains unchanged.
 
 ## 1.0.14 — Stable release build (2026-12-06)
 
