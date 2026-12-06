@@ -17,7 +17,51 @@ internal sealed record DesktopEnvironmentSnapshot(
         "UNVERIFIED", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN",
         "UNKNOWN", "UNKNOWN", "UNKNOWN");
 
+    internal string ProfileReason { get; init; } = "UNKNOWN";
+    internal string OdfcMachineReason { get; init; } = "UNKNOWN";
+    internal string OdfcUserReason { get; init; } = "UNKNOWN";
+
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
+
+    // No success classification. This is advisory interpretation of records,
+    // which may refer to an earlier session or configuration.
+    internal string Review()
+    {
+        if (Context != "CURRENT_USER")
+            return T("Current-user desktop evidence unavailable.", "Данные текущего сеанса недоступны.", "מידע על ההפעלה הנוכחית אינו זמין.");
+        var messages = new List<string>();
+        var states = new[] { ProfileRecord, OdfcMachineRecord, OdfcUserRecord };
+        var reasons = new[] { ProfileReason, OdfcMachineReason, OdfcUserReason };
+        if (states.Contains("OPEN_ATTACH_ERROR_RECORDED"))
+            messages.Add(T("Recorded open/attach error: ask IT to review FSLogix logs, container availability, permissions and storage connectivity. Do not detach or reset the profile.",
+                "Записана ошибка открытия/подключения: проверьте с IT журналы FSLogix, доступность контейнера, права и связь с хранилищем. Не отключайте контейнер и не сбрасывайте профиль.",
+                "נרשמה שגיאת פתיחה או חיבור: בדוק עם IT יומני FSLogix, זמינות מכולה, הרשאות וקישוריות לאחסון. אין לנתק או לאפס פרופיל."));
+        if (states.Contains("SESSION_LIMIT_RECORDED"))
+            messages.Add(T("Recorded session limit: ask IT to review concurrent sessions and container access mode. Do not log off another session.",
+                "Записано достижение лимита сеансов: проверьте с IT параллельные сеансы и режим доступа к контейнеру. Не завершайте другой сеанс.",
+                "נרשמה מגבלת הפעלות: בדוק עם IT הפעלות מקבילות ומצב גישה למכולה. אין לסיים הפעלה אחרת."));
+        if (states.Contains("OTHER_DOCUMENTED_ERROR_RECORDED"))
+            messages.Add(T("A recorded FSLogix error requires review of the relevant session logs.", "Записанная ошибка FSLogix требует проверки журналов соответствующего сеанса.", "שגיאת FSLogix שנרשמה דורשת בדיקת יומני ההפעלה המתאימה."));
+        if (states.Contains("SETUP_PENDING_RECORDED"))
+            messages.Add(T("Setup was recorded as pending. Recheck after the intended session has stabilized.", "Записано незавершённое подключение. Повторите Check после стабилизации нужного сеанса.", "נרשמה הגדרה ממתינה. חזור על Check לאחר התייצבות ההפעלה."));
+        if (reasons.Any(x => x is "TEMP_PROFILE_RECORDED" or "PROFILE_LOAD_FAILED_RECORDED"))
+            messages.Add(T("Recorded profile-load/temporary-profile reason: compare Windows User Profile Health and FSLogix logs before identity repair.",
+                "Записана причина временного профиля/ошибки загрузки: до ремонта авторизации сопоставьте Windows User Profile Health и журналы FSLogix.",
+                "נרשמה סיבת פרופיל זמני או כשל טעינה: השווה בריאות פרופיל Windows ויומני FSLogix לפני תיקון זהות."));
+        if (reasons.Any(x => x is "INCLUDE_GROUP_MISMATCH_RECORDED" or "EXCLUDED_GROUP_RECORDED" or "LOCAL_PROFILE_EXISTS_RECORDED"))
+            messages.Add(T("A recorded eligibility/local-profile reason may explain why a container was not used. Review intended configuration with IT; do not remove the local profile or change group membership.",
+                "Записанная причина отбора или наличия локального профиля может объяснить неиспользование контейнера. Сверьте конфигурацию с IT; не удаляйте профиль и не меняйте группы.",
+                "סיבת התאמה או פרופיל מקומי שנרשמה עשויה להסביר אי שימוש במכולה. בדוק תצורה עם IT; אין למחוק פרופיל או לשנות קבוצות."));
+        if (RoamIdentity == "ENABLED")
+            messages.Add(T("Legacy identity roaming is explicitly configured. Review Microsoft guidance; do not enable it on Intune-managed or Entra-joined devices and do not change this value automatically.",
+                "Явно настроен устаревший перенос данных авторизации. Проверьте рекомендации Microsoft: не включайте его на устройствах под Intune или Entra joined; не меняйте параметр автоматически.",
+                "נדידת זהות מדור קודם מוגדרת במפורש. בדוק הנחיות Microsoft; אין להפעילה במכשירים מנוהלי Intune או מצורפים ל-Entra, ואין לשנות ערך זה אוטומטית."));
+        if (messages.Count == 0)
+            messages.Add(T("No specific review finding was established; current container state and cloud sign-in remain unverified.",
+                "Конкретный признак для проверки не установлен; фактическое состояние контейнера и облачный вход не подтверждены.",
+                "לא נקבע ממצא מסוים לבדיקה; מצב המכולה בפועל והכניסה בענן לא אומתו."));
+        return string.Join(Environment.NewLine, messages);
+    }
 
     internal string Format() => string.Join(Environment.NewLine, new[]
     {
@@ -28,9 +72,10 @@ internal sealed record DesktopEnvironmentSnapshot(
         "Profile Enabled: " + ProfileEnabled,
         "ODFC Enabled: " + OdfcEnabled,
         "Profile RoamIdentity: " + RoamIdentity,
-        "Profile record (current user): " + ProfileRecord,
-        "ODFC machine record (current user): " + OdfcMachineRecord,
-        "ODFC user record: " + OdfcUserRecord,
+        "Profile record (current user): " + ProfileRecord + " / " + ProfileReason,
+        "ODFC machine record (current user): " + OdfcMachineRecord + " / " + OdfcMachineReason,
+        "ODFC user record: " + OdfcUserRecord + " / " + OdfcUserReason,
+        Review(),
         T("Registry records are hints and can be stale or shared across this user's sessions. RDP is not proof of RDS/AVD/VDI topology. Missing or inaccessible records, policy defaults, and recorded success do not verify a mounted or healthy container.",
             "Записи реестра — признаки: они могут быть устаревшими или общими для сеансов этого пользователя. RDP не доказывает топологию RDS/AVD/VDI. Отсутствие записи, отказ доступа, значения по умолчанию и записанный успех не подтверждают подключение или исправность контейнера.",
             "רשומות הרישום הן רמזים ועשויות להיות ישנות או משותפות להפעלות של משתמש זה. RDP אינו מוכיח טופולוגיית RDS/AVD/VDI. רשומות חסרות או לא נגישות, ברירות מחדל והצלחה רשומה אינן מוכיחות חיבור או תקינות מכולה."),
@@ -82,7 +127,7 @@ internal static class DesktopEnvironmentProbe
     };
 
     // Only documented values are interpreted. Nonzero normal status codes
-    // are NOT errors. No raw status, Reason, Windows Error or path is exported.
+    // are NOT errors. No raw status, reason, Windows Error or path is exported.
     private static string Status(int value) => value switch
     {
         0 => "SUCCESS_RECORDED",
@@ -93,6 +138,49 @@ internal static class DesktopEnvironmentProbe
         >= 1 and <= 28 => "OTHER_DOCUMENTED_ERROR_RECORDED",
         _ => "UNRECOGNIZED"
     };
+
+    private static string Reason(int value) => value switch
+    {
+        0 => "ATTACHED_RECORDED",
+        1 => "INCLUDE_GROUP_MISMATCH_RECORDED",
+        2 => "EXCLUDED_GROUP_RECORDED",
+        3 => "LOCAL_PROFILE_EXISTS_RECORDED",
+        4 => "USER_TYPE_NOT_ELIGIBLE_RECORDED",
+        5 => "UNSET_RECORDED",
+        6 => "LEGACY_COMPONENT_DISABLED_RECORDED",
+        7 => "TEMP_PROFILE_RECORDED",
+        8 => "NOT_AVD_SESSION_RECORDED",
+        9 => "PROFILE_LOAD_FAILED_RECORDED",
+        _ => "UNRECOGNIZED"
+    };
+
+    // Microsoft's Reason codes clarify normal Status codes only.
+    private static bool ReasonApplicable(int? status) => status is 0 or 100 or 200 or 300;
+
+    private static int? ReadDword(RegistryKey key, string name)
+    {
+        var value = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+        return value is int number && key.GetValueKind(name) == RegistryValueKind.DWord ? number : null;
+    }
+
+    private static (string Status, string Reason) ReadRecord(RegistryKey root, string path)
+    {
+        try
+        {
+            using var key = root.OpenSubKey(path, writable: false);
+            if (key is null) return ("NO_RECORD", "NO_RECORD");
+            var raw = key.GetValue("Status", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            var category = Classify(raw, raw is null ? null : key.GetValueKind("Status"), Status);
+            if (raw is not int number || !ReasonApplicable(number) || category == "UNRECOGNIZED")
+                return (category, "NOT_EVALUATED");
+            // Detect a changing Status around the Reason read. Equal samples
+            // are not an atomic transaction or evidence of a current attach.
+            var value = key.GetValue("Reason", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            var reason = Classify(value, value is null ? null : key.GetValueKind("Reason"), Reason);
+            return ReadDword(key, "Status") == number ? (category, reason) : ("UNKNOWN", "UNKNOWN");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return ("UNKNOWN", "UNKNOWN"); }
+    }
 
     private static string Classify(object? value, RegistryValueKind? kind, Func<int, string> classifier) =>
         value is null ? "NOT_SET" :
@@ -141,14 +229,20 @@ internal static class DesktopEnvironmentProbe
                 return DesktopEnvironmentSnapshot.Unknown;
             using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
             using var user = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry64);
+            var profileRecord = ReadRecord(machine, Profiles + @"\Sessions\" + sid);
+            var odfcRecord = ReadRecord(machine, Odfc + @"\Sessions\" + sid);
+            var userRecord = ReadRecord(user, OdfcUser);
             var result = new DesktopEnvironmentSnapshot(
                 "CURRENT_USER", ReadProtocol(session), Registration(machine),
                 ReadValue(machine, Profiles, "Enabled", Flag, "NOT_SET"),
                 ReadValue(machine, Odfc, "Enabled", Flag, "NOT_SET"),
                 ReadValue(machine, Profiles, "RoamIdentity", Flag, "NOT_SET"),
-                ReadValue(machine, Profiles + @"\Sessions\" + sid, "Status", Status, "NO_RECORD"),
-                ReadValue(machine, Odfc + @"\Sessions\" + sid, "Status", Status, "NO_RECORD"),
-                ReadValue(user, OdfcUser, "Status", Status, "NO_RECORD"));
+                profileRecord.Status, odfcRecord.Status, userRecord.Status)
+            {
+                ProfileReason = profileRecord.Reason,
+                OdfcMachineReason = odfcRecord.Reason,
+                OdfcUserReason = userRecord.Reason
+            };
             return Own(target, session, sid) ? result : DesktopEnvironmentSnapshot.Unknown;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -168,6 +262,13 @@ internal static class DesktopEnvironmentProbe
             Status(12) != "OPEN_ATTACH_ERROR_RECORDED" || Status(25) != "SESSION_LIMIT_RECORDED" ||
             Status(28) != "OTHER_DOCUMENTED_ERROR_RECORDED" || Status(29) != "UNRECOGNIZED" ||
             Status(-1) != "UNRECOGNIZED" ||
+            !ReasonApplicable(0) || !ReasonApplicable(100) || !ReasonApplicable(200) ||
+            !ReasonApplicable(300) || ReasonApplicable(null) || ReasonApplicable(11) ||
+            ReasonApplicable(25) || ReasonApplicable(999) ||
+            Reason(0) != "ATTACHED_RECORDED" || Reason(1) != "INCLUDE_GROUP_MISMATCH_RECORDED" ||
+            Reason(2) != "EXCLUDED_GROUP_RECORDED" || Reason(3) != "LOCAL_PROFILE_EXISTS_RECORDED" ||
+            Reason(7) != "TEMP_PROFILE_RECORDED" || Reason(9) != "PROFILE_LOAD_FAILED_RECORDED" ||
+            Reason(10) != "UNRECOGNIZED" || Reason(-1) != "UNRECOGNIZED" ||
             Classify(null, null, Flag) != "NOT_SET" ||
             Classify("private@example.invalid", RegistryValueKind.String, Flag) != "UNRECOGNIZED" ||
             Classify(1L, RegistryValueKind.QWord, Flag) != "UNRECOGNIZED" ||
@@ -181,7 +282,14 @@ internal static class DesktopEnvironmentProbe
             foreach (string language in new[] { "en", "ru", "he" })
             {
                 UiStrings.Language = language;
-                if (!texts.Add(fixture.Format()) || !fixture.Format().Contains("OPEN_ATTACH_ERROR_RECORDED", StringComparison.Ordinal) ||
+                var baseline = fixture with { ProfileRecord = "SUCCESS_RECORDED", ProfileReason = "ATTACHED_RECORDED" };
+                var limit = baseline with { ProfileRecord = "SESSION_LIMIT_RECORDED", ProfileReason = "NOT_EVALUATED" };
+                var temporary = baseline with { ProfileReason = "TEMP_PROFILE_RECORDED" };
+                var group = baseline with { ProfileReason = "EXCLUDED_GROUP_RECORDED" };
+                var roaming = baseline with { RoamIdentity = "ENABLED" };
+                var reviews = new[] { baseline.Review(), fixture.Review(), limit.Review(), temporary.Review(), group.Review(), roaming.Review() };
+                if (reviews.Distinct(StringComparer.Ordinal).Count() != reviews.Length ||
+                    !texts.Add(fixture.Format()) || !fixture.Format().Contains("OPEN_ATTACH_ERROR_RECORDED", StringComparison.Ordinal) ||
                     !unknown.Format().Contains("UNKNOWN", StringComparison.Ordinal) ||
                     fixture.Format().Contains("private@example.invalid", StringComparison.Ordinal))
                     return false;
