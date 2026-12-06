@@ -1,6 +1,6 @@
 # Microsoft 365 Auth Repair
 
-**v1.0.14 Stable release build** · See latest published release · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
+**Published Stable v1.0.14** · Main development: 1.1.0-preview.1 (build-only) · See latest published release · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
 
 A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM), Office sign-in and Office licensing**. It explains what needs attention before offering a repair. Read-only checks do not change account, TPM or BitLocker settings.
 

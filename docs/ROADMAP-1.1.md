@@ -1,6 +1,15 @@
-# Roadmap after v1.0.12 — targeted recovery and enterprise readiness
+# Roadmap after Stable v1.0.14 — targeted recovery and enterprise readiness
 
-The v1.0.12 build is a feature freeze. Version names below are proposed milestones, not promises of release dates. Use a single consolidated change set per reviewed release. Keep Check / Repair as the main two actions and place specialist workflows in Advanced. Preserve least privilege, explicit confirmations, categorical evidence and fail-closed handling of unknown results.
+Stable v1.0.14 is published and its exact x64 package passed both ordinary-user Windows Server VM images, including 192 DPI EN/RU/HE. [Release](https://github.com/sgennadi/Microsoft365AuthRepair/releases/tag/v1.0.14) · [Final CI](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47591559849). Actual tenant, genuine Outlook and native ARM64 acceptance remain open.
+
+## Smart Repair 8.0 development — first increment
+
+- Distinguish all six Outlook local process-window states and give state-specific, localized review guidance. Require a single affected client and no conflicting reported trial; existing repair eligibility, policy and context guards remain unchanged.
+- Add actual hung-window synthetic fixture to both Classic and New Outlook process probes in the ordinary-user VM lab. A timeout is not an authentication diagnosis. CI pending for this increment.
+- Next: typed Classic profile and Autodiscover evidence, targeted recovery sequence with fresh evidence and stop conditions, then Teams/OneDrive. Keep two primary buttons and Advanced; no new automatic disruptive repair.
+- Main is a build-only 1.1.0 development line; no public Preview or Stable publication until reviewed.
+
+Version names below are proposed milestones, not promises of release dates. Historical milestones retain their original scope. Use a single consolidated change set per reviewed release. Keep Check / Repair as the main two actions and place specialist workflows in Advanced. Preserve least privilege, explicit confirmations, categorical evidence and fail-closed handling of unknown results.
 
 | Priority | Milestone | Scope | Acceptance |
 | --- | --- | --- | --- |

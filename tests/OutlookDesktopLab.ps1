@@ -67,7 +67,7 @@ function Invoke-OutlookFixturePair([string]$Executable,[string]$Digest,[string]$
                 $p.Refresh()
                 if ($p.HasExited -or $p.SessionId -ne $Session) {throw 'Synthetic process context changed.'}
                 if ((Test-Path -LiteralPath $marker -PathType Leaf) -and (Get-Content -LiteralPath $marker -Raw) -ceq 'READY' -and
-                    (($p.MainWindowHandle -ne [IntPtr]::Zero) -eq ($spec.mode -ceq 'responsive'))) {$ready=$true;break}
+                    (($p.MainWindowHandle -ne [IntPtr]::Zero) -eq ($spec.mode -cne 'headless'))) {$ready=$true;break}
                 Start-Sleep -Milliseconds 150
             }
             if (-not $ready) {throw 'Synthetic window not ready.'}
@@ -97,6 +97,7 @@ function Invoke-OutlookDesktopLab([string]$Executable,[string]$Digest,[int]$Sess
         baseline_classic='Unverified';baseline_modern='Unverified'
         fixture_a_classic='Unverified';fixture_a_modern='Unverified'
         fixture_b_classic='Unverified';fixture_b_modern='Unverified'
+        fixture_c_classic='Unverified';fixture_c_modern='Unverified'
         final_classic='Unverified';final_modern='Unverified'
         fixtures_verified=$false;fixture_cleanup_verified=$false
         genuine_outlook_launched=$false;sign_in_verified=$false
@@ -119,6 +120,10 @@ function Invoke-OutlookDesktopLab([string]$Executable,[string]$Digest,[int]$Sess
         $b=Invoke-OutlookFixturePair $Executable $Digest 'headless' 'responsive' $Session
         $r.fixture_b_classic=$b.classic;$r.fixture_b_modern=$b.modern
         if ($b.classic -cne 'NoMainWindow' -or $b.modern -cne 'Responsive') {return [pscustomobject]$r}
+        $r.outlook_outcome='FIXTURE_C_TIMEOUT_NOT_VERIFIED'
+        $c=Invoke-OutlookFixturePair $Executable $Digest 'hung' 'hung' $Session
+        $r.fixture_c_classic=$c.classic;$r.fixture_c_modern=$c.modern
+        if ($c.classic -cne 'RepeatedTimeout' -or $c.modern -cne 'RepeatedTimeout') {return [pscustomobject]$r}
         $r.fixtures_verified=$true
         $r.outlook_outcome='FINAL_BASELINE_NOT_VERIFIED'
         $final=Invoke-OutlookObservation $Executable $Digest

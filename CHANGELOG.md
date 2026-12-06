@@ -1,3 +1,7 @@
+## 1.1.0-preview.1 — Development (not published)
+
+Smart Repair 8.0 first increment: Outlook review guidance distinguishes all six process-window states, including bounded timeouts, with single-client and reported-trial guards. Real hung-window synthetic fixtures added for both client names. EN/RU/HE regression cases and full Windows CI required. No automatic repair change. Stable v1.0.14 remains unchanged.
+
 ## 1.0.14 — Stable release build (2026-12-06)
 
 Compact DPAPI and Update Center; actual isolated ordinary-user desktop acceptance for WebView2, synthetic DPAPI and Outlook fixtures; EN/RU/HE 192 DPI on both hosted Windows Server images. The preceding source passed all five jobs; final-version publication requires its own successful complete CI and independent draft asset verification. Existing repair and security guards retained. [Release notes](docs/releases/v1.0.14.md) · [Field checklist](docs/PILOT-1.0.14.md).

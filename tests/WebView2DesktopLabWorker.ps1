@@ -1,7 +1,7 @@
 param([string]$ExpectedSid,[int]$ExpectedSession,[string]$ExpectedExeHash,[ValidateSet('baseline','hidpi')][string]$LabMode='baseline')
 $ErrorActionPreference='Stop'
 $receipt=[ordered]@{
-    protocol=3; sid_match=$false; session_match=$false; ordinary_token=$false
+    protocol=5; sid_match=$false; session_match=$false; ordinary_token=$false
     desktop_owner_match=$false; package_verified=$false; webview2_exit=-1
     webview2_outcome='NOT_RUN'; dpapi_exit=-1; dpapi_state='NOT_RUN'
     dpapi_error='NA'; dpapi_protocol_verified=$false; dpapi_stderr_empty=$false

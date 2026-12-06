@@ -100,7 +100,7 @@ function Verify-Receipt {
                     $r.outcome -cne 'HIDPI_192_VERIFIED') {throw 'Actual 192 DPI evidence not verified.'}
                 return
             }
-            if ($r.protocol -ne 3 -or $r.sid_match -ne $true -or $r.session_match -ne $true -or
+            if ($r.protocol -ne 5 -or $r.sid_match -ne $true -or $r.session_match -ne $true -or
                 $r.ordinary_token -ne $true -or $r.desktop_owner_match -ne $true -or $r.package_verified -ne $true -or
                 $r.webview2_exit -ne 0 -or $r.webview2_outcome -cne 'CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' -or
                 $r.dpapi_exit -ne 0 -or $r.dpapi_state -cne 'Passed' -or $r.dpapi_error -cne '00000000' -or
@@ -111,6 +111,7 @@ function Verify-Receipt {
                 $r.outlook.baseline_classic -cne 'NotObserved' -or $r.outlook.baseline_modern -cne 'NotObserved' -or
                 $r.outlook.fixture_a_classic -cne 'Responsive' -or $r.outlook.fixture_a_modern -cne 'NoMainWindow' -or
                 $r.outlook.fixture_b_classic -cne 'NoMainWindow' -or $r.outlook.fixture_b_modern -cne 'Responsive' -or
+                $r.outlook.fixture_c_classic -cne 'RepeatedTimeout' -or $r.outlook.fixture_c_modern -cne 'RepeatedTimeout' -or
                 $r.outlook.final_classic -cne 'NotObserved' -or $r.outlook.final_modern -cne 'NotObserved' -or
                 $r.outlook.outlook_outcome -cne 'SYNTHETIC_WINDOW_OBSERVATIONS_VERIFIED' -or
                 $r.outcome -cne 'WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED') { throw 'Production worker or context not verified.' }

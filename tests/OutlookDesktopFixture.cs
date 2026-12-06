@@ -6,7 +6,7 @@ using System.Windows.Forms;
 internal static class OutlookDesktopFixture {
     [STAThread]
     private static int Main(string[] args) {
-        if (args.Length != 2 || (args[0] != "responsive" && args[0] != "headless")) return 2;
+        if (args.Length != 2 || (args[0] != "responsive" && args[0] != "headless" && args[0] != "hung")) return 2;
         string root = Path.GetDirectoryName(Application.ExecutablePath);
         string ready = Path.GetFullPath(args[1]);
         string allowed = Path.GetFullPath(Path.Combine(root, "..", "result"));
@@ -28,6 +28,9 @@ internal static class OutlookDesktopFixture {
             form.Shown += delegate {
                 form.BeginInvoke((Action)delegate {
                     File.WriteAllText(ready, "READY");
+                    // Deliberately block only this synthetic UI thread.
+                    // The parent owns the exact process and checks cleanup.
+                    if (args[0] == "hung") Thread.Sleep(20000);
                     lifetime.Start();
                 });
             };
