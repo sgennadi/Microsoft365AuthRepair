@@ -43,6 +43,14 @@ internal static class SmartRepairEngine
                   "Запустите программу без повышения прав от нужного пользователя; не сбрасывайте чужой профиль.",
                   "הפעל כמשתמש הרלוונטי ללא הרשאות מנהל."), false, false);
 
+        if (preflight?.HasObservedSessionConflict == true)
+            return new(SmartRepairAction.ReviewSession,
+                T("Windows session conflict", "Конфликт сеансов Windows", "התנגשות הפעלות Windows"),
+                RepairSessionScope.Summary(preflight.SessionObservation),
+                T("Review the affected user's sessions with IT before identity changes.",
+                    "Проверьте сеансы пользователя с IT до изменения авторизации.",
+                    "בדוק הפעלות של המשתמש עם IT לפני שינוי זהות."), false, true);
+
         if (preflight?.ProfileHealth is { ReadyForCleanup: false } profile)
             return new(SmartRepairAction.ReviewUserProfile,
                 T("Windows user profile needs review", "Требуется проверка профиля Windows", "יש לבדוק את פרופיל Windows"),
@@ -255,6 +263,7 @@ internal static class SmartRepairEngine
         var basic = Evaluate(wam, office, preflight, ownDesktopAccount, deviceProtection);
         if (!completeScan || !ownDesktopAccount || preflight?.CurrentUserContext == false)
             return basic with { SafeToOfferRepair = false };
+        if (preflight?.HasObservedSessionConflict == true) return basic;
         if (basic.Action is SmartRepairAction.ReviewDeviceTrust or SmartRepairAction.ReviewTpmState
             or SmartRepairAction.ReviewTpmAttestation or SmartRepairAction.ReviewWritableDc
             or SmartRepairAction.ReviewBitLocker or SmartRepairAction.ReviewNetwork
@@ -459,7 +468,7 @@ internal static class SmartRepairEngine
         decision is { SafeToOfferRepair: true, NeedsAdminReview: false } && decision.Action == expected &&
         preflight is { CurrentUserContext: true, MicrosoftLoginReachable: true,
             ClockAcceptable: true, OfficeAppsRunning: false } &&
-        !preflight.NeedsPolicyReview &&
+        !preflight.NeedsPolicyReview && !preflight.HasObservedSessionConflict &&
         preflight.Services?.CoreReadyForReview == true &&
         preflight.ProfileHealth?.ReadyForCleanup == true;
 
@@ -493,6 +502,8 @@ internal static class SmartRepairEngine
             !Check(ready with { MicrosoftLoginReachable = null }, decision) &&
             !Check(ready with { ClockAcceptable = false }, decision) &&
             !Check(ready with { OfficeAppsRunning = true }, decision) &&
+            !Check(ready with { SessionObservation = RepairSessionObservation.SameUserOtherSession }, decision) &&
+            !Check(ready with { SessionObservation = RepairSessionObservation.CurrentShellConflict }, decision) &&
             !Check(ready with { AppxDeploymentRestricted = true }, decision) &&
             !Check(ready with { Services = null }, decision) &&
             !Check(ready with { ProfileHealth = UserProfileHealthSnapshot.Unknown }, decision);

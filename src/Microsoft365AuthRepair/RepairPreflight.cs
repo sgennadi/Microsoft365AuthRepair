@@ -17,8 +17,10 @@ internal sealed record RepairPreflight(
     // Optional local GUI evidence; never participates in repair eligibility.
     internal DesktopEnvironmentSnapshot? DesktopEnvironment { get; init; }
     internal NetworkEndpointResult? LoginTransport { get; init; }
+    internal RepairSessionObservation SessionObservation { get; init; }
+    internal bool HasObservedSessionConflict => RepairSessionScope.Conflict(SessionObservation);
     internal bool BlocksFullReset =>
-        !CurrentUserContext || ClockAcceptable == false || OfficeAppsRunning ||
+        !CurrentUserContext || HasObservedSessionConflict || ClockAcceptable == false || OfficeAppsRunning ||
         ProfileHealth is { ReadyForCleanup: false };
     internal bool NeedsNetworkReview => MicrosoftLoginReachable == false;
 }
@@ -52,6 +54,7 @@ internal static class RepairPreflightProbe
         var services = WamServiceProbe.CaptureAsync(cancellationToken);
         var profile = UserProfileHealth.CaptureAsync(currentUserContext, cancellationToken);
         var running = DetectOfficeApps();
+        var session = currentUserContext ? RepairSessionScope.Capture() : RepairSessionObservation.Unverified;
         var policy = EnterprisePolicyProbe.Capture(currentUserContext);
         var transport = await MicrosoftNetworkProbe.CheckLoginAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -59,6 +62,7 @@ internal static class RepairPreflightProbe
             running.Item1, running.Item2, policy.AppxRestricted, transport.Summary())
         {
             EnterprisePolicy = policy,
+            SessionObservation = session,
             Services = await services.ConfigureAwait(false),
             ProfileHealth = await profile.ConfigureAwait(false),
             LoginTransport = transport
@@ -75,6 +79,8 @@ internal static class RepairPreflightProbe
                !(network with { MicrosoftLoginReachable = null }).NeedsNetworkReview &&
                (ok with { CurrentUserContext = false }).BlocksFullReset &&
                (ok with { ClockAcceptable = false }).BlocksFullReset &&
+               (ok with { SessionObservation = RepairSessionObservation.SameUserOtherSession }).BlocksFullReset &&
+               (ok with { SessionObservation = RepairSessionObservation.CurrentShellConflict }).BlocksFullReset &&
                (ok with { ProfileHealth = UserProfileHealthSnapshot.Unknown }).BlocksFullReset;
     }
 }

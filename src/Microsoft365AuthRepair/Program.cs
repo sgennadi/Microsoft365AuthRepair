@@ -238,6 +238,7 @@ internal static class Program
                     ("Advanced security explicit confirmation and buttons",
                         advancedSecurity.SelfTest),
                     ("User scope", UserScopeSupport.SelfTest),
+                    ("Observed parallel same-user sessions", RepairSessionScope.SelfTest),
                     ("Scheduled worker resource", Scheduling.SelfTest),
                     ("Native scheduler fixed plan, bounded protocol and own-task guards", NativeTaskScheduler.SelfTest),
                     ("Protected worker maintenance rules", ScheduledWorkerMaintenance.SelfTest),

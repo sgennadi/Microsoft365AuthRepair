@@ -1366,6 +1366,7 @@ internal sealed partial class MainForm : Form
         return UpdateUiText.T("PREFLIGHT", "ПРЕДВАРИТЕЛЬНАЯ ПРОВЕРКА", "בדיקה מוקדמת") +
             ": " + network + " · " + clock + Environment.NewLine + apps +
             Environment.NewLine + services +
+            (check.HasObservedSessionConflict ? Environment.NewLine + RepairSessionScope.Summary(check.SessionObservation) : "") +
             (check.ProfileHealth is { } profile ? Environment.NewLine + profile.Summary() : "") +
             (check.EnterprisePolicy is { } policy ? Environment.NewLine + policy.Summary() : "");
     }
@@ -1869,6 +1870,11 @@ internal sealed partial class MainForm : Form
         finally { if (!IsDisposed && !Disposing) SetBusy(false); }
         if (IsDisposed || Disposing) return;
         lastPreflight = beforeRepair;
+        if (!everyone && beforeRepair?.HasObservedSessionConflict == true)
+        {
+            ShowStatus(RepairSessionScope.Summary(beforeRepair.SessionObservation), UiGlyph.Info);
+            return;
+        }
         if (guided && !GuidedRepairReady(expectedGuidedAction, beforeRepair))
         {
             ShowGuidedRepairPaused();

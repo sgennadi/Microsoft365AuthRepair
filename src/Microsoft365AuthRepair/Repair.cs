@@ -24,11 +24,8 @@ internal static class Repair
     internal static int Run(bool quiet, string? runId = null)
     {
         Identity.RequireInteractiveUser();
-        var ownSid = Identity.CurrentSid();
         var session = Identity.SessionId();
-        var shells = Native.FindExplorerSessions();
-        if (shells.TryGetValue(session, out var owners) && owners.Count > 0 && !owners.Contains(ownSid))
-            throw new InvalidOperationException("Process user differs from the desktop owner. Launch normally, not with Run as different user.");
+        RepairSessionScope.RequireNoObservedConflict();
 
         using var log = new RepairLog(quiet, runId);
         log.Info($"Microsoft 365 Auth Repair {Version}, session={session}, account={Environment.UserDomainName}\\{Environment.UserName}");
@@ -51,8 +48,10 @@ internal static class Repair
         // Force the broker to release resources, as successfully tested in an interactive user session.
         try
         {
+            RepairSessionScope.RequireNoObservedConflict();
             RegisterAppx(manifest);
             UserProfileHealth.RequireSafeForCleanup();
+            RepairSessionScope.RequireNoObservedConflict();
             log.Info("Pre-reset WAM registration/shutdown and profile preflight complete.");
         }
         catch (Exception ex)
@@ -98,11 +97,8 @@ internal static class Repair
     internal static int ReinstallTokenBroker(bool quiet, string? runId = null)
     {
         Identity.RequireInteractiveUser();
-        var sid = Identity.CurrentSid();
         var session = Identity.SessionId();
-        var shells = Native.FindExplorerSessions();
-        if (shells.TryGetValue(session, out var owners) && owners.Count > 0 && !owners.Contains(sid))
-            throw new InvalidOperationException("Process account differs from the desktop owner.");
+        RepairSessionScope.RequireNoObservedConflict();
         using var log = new RepairLog(quiet, runId);
         log.Info("Scope: current execution user only. All-profile scheduling requires administrator rights; the worker deliberately uses the target user's interactive token.");
         log.Warn("DEEP WAM REPAIR (TokenBroker): Microsoft generic credentials and three identity caches will be removed for this user; sign-in will be required again.");
@@ -128,6 +124,7 @@ internal static class Repair
             // starting the cleanup-first sequence.
             if (RepairPreflightProbe.DetectOfficeApps(session).Item1)
                 throw new InvalidOperationException("Close Office, Outlook, Teams and OneDrive before cleanup.");
+            RepairSessionScope.RequireNoObservedConflict();
         }
         catch (Exception ex)
         {
@@ -218,10 +215,7 @@ internal static class Repair
     internal static int ReRegister(bool quiet, string? runId = null)
     {
         Identity.RequireInteractiveUser();
-        var sid = Identity.CurrentSid();
-        var shells = Native.FindExplorerSessions();
-        if (shells.TryGetValue(Identity.SessionId(), out var owners) && owners.Count > 0 && !owners.Contains(sid))
-            throw new InvalidOperationException("Process account differs from the desktop owner. Run under the actual signed-in user.");
+        RepairSessionScope.RequireNoObservedConflict();
         using var log = new RepairLog(quiet, runId);
         var manifest = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "SystemApps", "Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy", "AppxManifest.xml");
@@ -232,6 +226,7 @@ internal static class Repair
         }
         try
         {
+            RepairSessionScope.RequireNoObservedConflict();
             RegisterAppx(manifest);
             log.Ok("WAM/AAD BrokerPlugin registration VERIFIED for this user. No sign-out required unless problems persist.");
         }
