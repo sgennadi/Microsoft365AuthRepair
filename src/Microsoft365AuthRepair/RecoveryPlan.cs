@@ -6,7 +6,7 @@ namespace Microsoft365AuthRepair;
 
 // Presentation only: never authorize or run a command or import a past
 // Microsoft account. The existing Smart Repair decision remains authoritative.
-internal enum RecoveryStage { Context, LocalCheck, History, RecommendedAction, PostCheck, AppSignIn, StillFails, TargetedReview }
+internal enum RecoveryStage { Context, LocalCheck, History, RecommendedAction, PostCheck, AppSignIn, StillFails, TargetedReview, SyncVerification }
 internal enum RecoveryStageState { Observed, NeedsReview, Next, Conditional, UserReported, NotVerified }
 internal sealed record RecoveryPlanStep(RecoveryStage Stage, RecoveryStageState State, string Instruction);
 
@@ -20,7 +20,8 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         RecoveryStage.LocalCheck => T("Local diagnosis", "Локальная диагностика", "אבחון מקומי"),
         RecoveryStage.History => T("Previous operations", "Предыдущие операции", "פעולות קודמות"),
         RecoveryStage.RecommendedAction => T("Recommended action", "Рекомендованное действие", "פעולה מומלצת"),
-        RecoveryStage.TargetedReview => T("Outlook recovery sequence", "Последовательность восстановления Outlook", "סדר התאוששות Outlook"),
+        RecoveryStage.TargetedReview => T("Application recovery sequence", "Последовательность восстановления приложения", "סדר התאוששות היישום"),
+        RecoveryStage.SyncVerification => T("OneDrive synchronization", "Синхронизация OneDrive", "סנכרון OneDrive"),
         RecoveryStage.PostCheck => T("Check after changes", "Проверка после изменений", "בדיקה לאחר שינויים"),
         RecoveryStage.AppSignIn => T("Actual app sign-in", "Фактический вход в приложение", "כניסה בפועל ליישום"),
         _ => T("If the problem remains", "Если проблема сохранилась", "אם הבעיה נמשכת")
@@ -97,6 +98,77 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
             "3) לאחר שינוי שאושר בנפרד, חזור על Check ובדוק את אותו חשבון בלקוח Outlook שנבחר. עצור אם הכניסה מצליחה; אחרת תעד את השגיאה במקום לחזור על איפוס.");
     }
 
+    private static SignInApplication ScopedTeamsOrOneDrive(SmartRepairDecision decision, SignInScenarioEvidence scenario)
+    {
+        if (decision.SafeToOfferRepair || decision.NeedsAdminReview)
+            return SignInApplication.Unspecified;
+        var target = AppSignInAttribution.Target(scenario);
+        if (target == SignInApplication.Teams && scenario.HasTeamsScenario &&
+            decision.Action is (SmartRepairAction.ReviewTeams or SmartRepairAction.ReviewWebView2))
+            return target;
+        if (target == SignInApplication.OneDrive && scenario.HasOneDriveScenario &&
+            decision.Action == SmartRepairAction.ReviewOneDrive)
+            return target;
+        return SignInApplication.Unspecified;
+    }
+
+    // Presentation-only step. The existing app tools remain responsible for
+    // rechecking user/session, history, packages, eligibility and consent.
+    private static (RecoveryPlanStep Step, bool Stop) TeamsOrOneDriveSequence(
+        SignInApplication target, SmartRepairAction action, SignInScenarioEvidence scenario,
+        DateTimeOffset started, DateTimeOffset now)
+    {
+        (RecoveryPlanStep, bool) Pause(string instruction, RecoveryStageState state = RecoveryStageState.NeedsReview) =>
+            (new(RecoveryStage.TargetedReview, state, AppSignInAttribution.Label(target) + " — " + instruction), true);
+        if (!OutlookDecisionEvidence.Fresh(started, now))
+            return Pause(T("Repeat Check as the affected user before using this sequence.",
+                "Повторите Check от имени проблемного пользователя перед использованием этого плана.",
+                "חזור על Check כמשתמש המושפע לפני שימוש בסדר זה."));
+        if (scenario.Reregister == RepairAttempt.StillFails || scenario.Reset == RepairAttempt.StillFails ||
+            scenario.Deep == RepairAttempt.StillFails)
+            return Pause(T("A previous identity repair did not restore sign-in. Review its history and current error first; do not repeat the repair.",
+                "Предыдущий ремонт авторизации не восстановил вход. Сначала проверьте историю и текущую ошибку; не повторяйте ремонт.",
+                "תיקון זהות קודם לא החזיר את הכניסה. בדוק תחילה היסטוריה ושגיאה נוכחית; אין לחזור על התיקון."));
+        var web = target == SignInApplication.Teams ? scenario.TeamsWeb : scenario.OneDriveWeb;
+        if (web == SignInTrial.Fails)
+            return Pause(T("The same application's web trial failed. Review the account, service and access policy with IT. Do not reset the desktop client for this result.",
+                "Проверка этого приложения в браузере не прошла. Проверьте аккаунт, сервис и политику доступа с IT. Не сбрасывайте настольный клиент из-за этого результата.",
+                "הבדיקה בדפדפן עבור יישום זה נכשלה. בדוק חשבון, שירות ומדיניות גישה עם IT. אין לאפס את היישום המקומי בשל תוצאה זו."));
+        if (web != SignInTrial.Works)
+            return Pause(T("Verify the same account in this application's web version, record its result in Sign-in symptoms & attempts, and repeat Check. Do not change the client yet.",
+                "Проверьте тот же аккаунт в веб-версии именно этого приложения, запишите результат в Sign-in symptoms & attempts и повторите Check. Пока не меняйте клиент.",
+                "בדוק את אותו חשבון בגרסת הדפדפן של יישום זה, תעד את התוצאה בתסמיני כניסה וניסיונות וחזור על Check. אין לשנות עדיין את היישום."),
+                web == SignInTrial.Unknown ? RecoveryStageState.Next : RecoveryStageState.NeedsReview);
+        string first = target == SignInApplication.Teams
+            ? action == SmartRepairAction.ReviewWebView2
+                ? T("1) Open WebView2 Tools first. Review a fresh local check and, only with separate approval, an isolated initialization test. Do not reinstall shared Runtime automatically.",
+                    "1) Сначала откройте WebView2 Tools. Выполните свежий Check и только отдельно согласованный тест запуска. Не переустанавливайте общий Runtime автоматически.",
+                    "1) התחל בכלי WebView2. בצע בדיקה מקומית חדשה ובדיקת אתחול מבודדת באישור נפרד בלבד. אין להתקין מחדש Runtime משותף אוטומטית.")
+                : T("1) Open Teams Tools and review the current-user package and WebView2. If the tool verifies eligibility, consider Windows app Repair, not Reset.",
+                    "1) Откройте Teams Tools, проверьте пакет текущего пользователя и WebView2. Если инструмент подтвердит допустимость, рассмотрите штатный Repair Windows, но не Reset.",
+                    "1) פתח כלי Teams ובדוק את החבילה של המשתמש הנוכחי ואת WebView2. אם הכלי מאמת התאמה, שקול תיקון Windows, לא איפוס.")
+            : scenario.OneDrive == OneDriveSymptom.SyncFails
+                ? T("1) Protect unsynced work. In OneDrive Repair review account, installation, network and pending operations. In the client check paused sync, reported sync errors and available storage; do not unlink the account or delete local files.",
+                    "1) Сохраните несинхронизированные данные. В OneDrive Repair проверьте аккаунт, установку, сеть и незавершённые операции. В клиенте проверьте паузу синхронизации, ошибки и свободное место; не отвязывайте аккаунт и не удаляйте локальные файлы.",
+                    "1) הגן על עבודה שלא סונכרנה. ב-OneDrive Repair בדוק חשבון, התקנה, רשת ופעולות ממתינות. ביישום בדוק השהיית סנכרון, שגיאות ומקום פנוי; אין לנתק חשבון או למחוק קבצים מקומיים.")
+                : T("1) Open OneDrive Repair and review fresh account, installation, network and pending-operation evidence. Protect unsynced work; consider a normal restart only if the existing tool allows it and you approve.",
+                    "1) Откройте OneDrive Repair, проверьте актуальные данные аккаунта, установки, сети и незавершённых операций. Сохраните несинхронизированные данные; штатный Restart — только если инструмент разрешает и вы согласны.",
+                    "1) פתח OneDrive Repair ובדוק מידע עדכני על חשבון, התקנה, רשת ופעולות ממתינות. הגן על עבודה שלא סונכרנה; שקול הפעלה מחדש רגילה רק אם הכלי מאפשר ובאישורך.");
+        string last = target == SignInApplication.OneDrive && scenario.OneDrive == OneDriveSymptom.SyncFails
+            ? T("3) After any approved change, repeat Check. Verify actual sign-in AND synchronization separately in OneDrive; report sync errors even when sign-in works.",
+                "3) После любого согласованного изменения повторите Check. Отдельно проверьте фактический вход И синхронизацию OneDrive; запишите ошибки синхронизации даже при рабочем входе.",
+                "3) לאחר שינוי מאושר חזור על Check. אמת כניסה וסנכרון בנפרד ב-OneDrive; דווח על שגיאות סנכרון גם אם הכניסה פועלת.")
+            : T("3) After any approved change, repeat Check and verify actual desktop sign-in with the same account. Stop further identity repair when it works; if it fails, record the error instead of repeating a reset.",
+                "3) После согласованного изменения повторите Check и проверьте фактический вход в клиент с тем же аккаунтом. Если вход работает, остановите ремонт авторизации; если нет — запишите ошибку вместо повторного сброса.",
+                "3) לאחר שינוי מאושר חזור על Check ואמת כניסה בפועל ליישום עם אותו חשבון. עצור תיקון זהות נוסף כשהכניסה פועלת; אם לא, תעד את השגיאה במקום לחזור על איפוס.");
+        string instruction = first + Environment.NewLine + T(
+            "2) Stop if the account or session changes, policy blocks the operation, evidence is inconclusive or an earlier operation is unresolved. No automatic reset.",
+            "2) Остановитесь при смене аккаунта или сеанса, блокировке политикой, неполных данных или незавершённой предыдущей операции. Без автоматического сброса.",
+            "2) עצור אם החשבון או ההפעלה משתנים, מדיניות חוסמת, המידע אינו מספיק או פעולה קודמת לא הוכרעה. ללא איפוס אוטומטי.") +
+            Environment.NewLine + last;
+        return (new(RecoveryStage.TargetedReview, RecoveryStageState.Conditional, instruction), false);
+    }
+
     internal static RecoveryPlan Build(SmartRepairDecision decision, SignInScenarioEvidence scenario,
         bool ownLimitedContext, bool completeScan, bool reportedWorking,
         SignInApplication reportedApp, SignInTrial reportedTrial,
@@ -132,7 +204,10 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
             "הבדיקה הראשית הושלמה. אין זו הוכחה לתקינות הרכיבים. מידע אופציונלי עשוי להישאר לא מאומת."));
         bool appReported = AppSignInAttribution.IsSpecific(reportedApp) &&
             reportedTrial is (SignInTrial.Works or SignInTrial.Fails);
-        bool resolved = reportedWorking && appReported && reportedTrial == SignInTrial.Works;
+        bool syncScenario = scenario.OneDrive == OneDriveSymptom.SyncFails &&
+            AppSignInAttribution.Target(scenario) == SignInApplication.OneDrive;
+        // A sign-in report cannot resolve a synchronization complaint.
+        bool resolved = reportedWorking && appReported && reportedTrial == SignInTrial.Works && !syncScenario;
         string report = appReported ? AppSignInAttribution.Label(reportedApp) + " — " +
             (reportedTrial == SignInTrial.Works
                 ? T("sign-in works (user reported).", "вход работает (со слов пользователя).", "הכניסה פועלת לפי דיווח המשתמש.")
@@ -175,6 +250,16 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
             }
             Add(RecoveryStage.TargetedReview, RecoveryStageState.Conditional, OutlookSequence(target, decision.Action));
         }
+        var appTarget = !awaitingSignIn && !reportedWorking && history is null &&
+            !scenario.HasPendingOrFailedCommand && !appReported
+            ? ScopedTeamsOrOneDrive(decision, scenario) : SignInApplication.Unspecified;
+        if (appTarget != SignInApplication.Unspecified)
+        {
+            var next = TeamsOrOneDriveSequence(appTarget, decision.Action, scenario, scanStarted,
+                evaluatedUtc ?? DateTimeOffset.UtcNow);
+            steps.Add(next.Step);
+            if (next.Stop) return Finish();
+        }
         if (decision.Action is not (SmartRepairAction.VerifyAppSignIn or SmartRepairAction.ReviewRepairHistory))
             Add(RecoveryStage.RecommendedAction, RecoveryStageState.Next, decision.Heading + Environment.NewLine + decision.NextAction +
                 (decision.SafeToOfferRepair ? Environment.NewLine + T(
@@ -197,12 +282,21 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
             appReported ? RecoveryStageState.UserReported :
                 awaitingSignIn || decision.Action == SmartRepairAction.VerifyAppSignIn ? RecoveryStageState.Next : RecoveryStageState.NotVerified,
             (appReported ? report + Environment.NewLine : "") +
-            (resolved ? T("Review the separate current finding; other apps and sync remain unverified.",
+            (syncScenario && appReported && reportedApp == SignInApplication.OneDrive && reportedTrial == SignInTrial.Works
+            ? T("Sign-in was reported working. Synchronization is a separate, unverified outcome.",
+                "Вход работает по словам пользователя. Синхронизация — отдельный, неподтверждённый результат.",
+                "הכניסה פועלת לפי דיווח המשתמש. סנכרון הוא תוצאה נפרדת שלא אומתה.")
+            : resolved ? T("Review the separate current finding; other apps and sync remain unverified.",
                 "Проверьте отдельный текущий признак; другие приложения и синхронизация не подтверждены.",
                 "בדוק את הממצא הנפרד; יישומים אחרים וסנכרון לא אומתו.")
             : T("Open the affected desktop app with the same Microsoft account. Record its actual sign-in result. A working browser, installer exit or local Check does not replace this test.",
                 "Откройте проблемное настольное приложение с тем же аккаунтом Microsoft. Подтвердите фактический результат входа. Браузер, завершение установщика и Check не заменяют этот тест.",
                 "פתח את יישום שולחן העבודה המושפע עם אותו חשבון Microsoft ודווח על תוצאת הכניסה בפועל. דפדפן עובד, מתקין או בדיקה מקומית אינם תחליף.")));
+        if (syncScenario)
+            Add(RecoveryStage.SyncVerification, RecoveryStageState.NotVerified, T(
+                "Check OneDrive's actual sync status and errors for the affected account; preserve unsynced data. Local Check, a running client and successful sign-in are not evidence of completed uploads or downloads.",
+                "Проверьте фактическое состояние синхронизации и ошибки OneDrive для проблемного аккаунта; сохраните несинхронизированные данные. Локальный Check, запущенный клиент и успешный вход не подтверждают завершение загрузки или скачивания.",
+                "בדוק את מצב הסנכרון והשגיאות בפועל עבור החשבון המושפע; הגן על נתונים שלא סונכרנו. בדיקה מקומית, יישום פועל וכניסה מוצלחת אינם הוכחה להשלמת העלאה או הורדה."));
         if (!resolved)
             Add(RecoveryStage.StillFails, RecoveryStageState.Conditional, T(
                 "Record the current error and affected app in Sign-in symptoms & attempts. Review local history and Entra logs if authorized. Do not automatically escalate to deeper reset.",
@@ -269,6 +363,78 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         finally { UiStrings.Language = previous; }
     }
 
+    private static bool TeamsOneDriveSequenceSelfTest(DateTimeOffset now)
+    {
+        var teams = SignInScenarioEvidence.Empty with { Teams = TeamsSymptom.Loading, TeamsWeb = SignInTrial.Works };
+        var one = SignInScenarioEvidence.Empty with { OneDrive = OneDriveSymptom.Loading, OneDriveWeb = SignInTrial.Works };
+        var sync = one with { OneDrive = OneDriveSymptom.SyncFails };
+        var review = new SmartRepairDecision(SmartRepairAction.ReviewTeams, "review", "", "next", false, false);
+        RecoveryPlan Make(SignInScenarioEvidence scenario, SmartRepairAction action,
+            DateTimeOffset? scan = null, bool own = true, bool complete = true, bool working = false,
+            bool awaiting = false, RecentRepairHint? history = null, SignInTrial trial = SignInTrial.Unknown,
+            SignInApplication app = SignInApplication.Unspecified, bool admin = false, bool eligible = false) =>
+            Build(review with { Action = action, NeedsAdminReview = admin, SafeToOfferRepair = eligible },
+                scenario, own, complete, working, app, trial, awaiting, false, scan ?? now, history, now);
+        RecoveryPlanStep? Targeted(RecoveryPlan p) => p.Steps.SingleOrDefault(x => x.Stage == RecoveryStage.TargetedReview);
+        var t = SmartRepairAction.ReviewTeams;
+        var o = SmartRepairAction.ReviewOneDrive;
+        var w = SmartRepairAction.ReviewWebView2;
+        string previous = UiStrings.Language;
+        try
+        {
+            foreach (string language in new[] { "en", "ru", "he" })
+            {
+                UiStrings.Language = language;
+                var syncPlan = Make(sync, o);
+                var texts = new[] { Targeted(Make(teams, t)), Targeted(Make(teams, w)),
+                    Targeted(Make(one, o)), Targeted(syncPlan) };
+                if (texts.Any(x => x is not { State: RecoveryStageState.Conditional }) ||
+                    texts.Select(x => x!.Instruction).Distinct(StringComparer.Ordinal).Count() != 4 ||
+                    syncPlan.Steps.Single(x => x.Stage == RecoveryStage.SyncVerification).State != RecoveryStageState.NotVerified ||
+                    Make(one, o).Steps.Any(x => x.Stage == RecoveryStage.SyncVerification)) return false;
+                foreach (var (scenario, action) in new[] { (teams, t), (one, o) })
+                {
+                    var stale = Make(scenario, action, scan: now.AddMinutes(-2).AddTicks(-1));
+                    if (stale.Steps.Length != 3 || Targeted(stale)?.State != RecoveryStageState.NeedsReview ||
+                        Targeted(Make(scenario, action, scan: now.AddMinutes(-2)))?.State != RecoveryStageState.Conditional ||
+                        Targeted(Make(scenario, action, scan: now.AddTicks(1)))?.State != RecoveryStageState.NeedsReview ||
+                        Targeted(Make(scenario, action, own: false)) is not null ||
+                        Targeted(Make(scenario, action, complete: false)) is not null ||
+                        Targeted(Make(scenario, action, admin: true)) is not null ||
+                        Targeted(Make(scenario, action, eligible: true)) is not null ||
+                        Targeted(Make(scenario, action, working: true)) is not null ||
+                        Targeted(Make(scenario, action, awaiting: true)) is not null ||
+                        Targeted(Make(scenario with { Reset = RepairAttempt.Queued }, action)) is not null ||
+                        Targeted(Make(scenario with { Deep = RepairAttempt.StillFails }, action))?.State != RecoveryStageState.NeedsReview ||
+                        Targeted(Make(scenario, action, history: new(now.AddHours(-1), "App", RecentRepairState.SignInStillFails))) is not null ||
+                        Targeted(Make(scenario, SmartRepairAction.ReviewPolicy)) is not null ||
+                        Targeted(Make(scenario with { ClassicOutlook = SignInTrial.Fails }, action)) is not null)
+                        return false;
+                }
+                var unknownTeams = Make(teams with { TeamsWeb = SignInTrial.Unknown, Browser = SignInTrial.Works }, t);
+                var unknownOne = Make(one with { OneDriveWeb = SignInTrial.Unknown, TeamsWeb = SignInTrial.Works }, o);
+                var failedTeams = Make(teams with { TeamsWeb = SignInTrial.Fails }, t);
+                var failedOne = Make(one with { OneDriveWeb = SignInTrial.Fails }, o);
+                if (Targeted(unknownTeams)?.State != RecoveryStageState.Next || unknownTeams.Steps.Length != 3 ||
+                    Targeted(unknownOne)?.State != RecoveryStageState.Next || unknownOne.Steps.Length != 3 ||
+                    Targeted(failedTeams)?.State != RecoveryStageState.NeedsReview || failedTeams.Steps.Length != 3 ||
+                    Targeted(failedOne)?.State != RecoveryStageState.NeedsReview || failedOne.Steps.Length != 3 ||
+                    Targeted(Make(one with { OneDriveWeb = SignInTrial.NotAvailable }, o))?.State != RecoveryStageState.NeedsReview ||
+                    Targeted(Make(one, w)) is not null ||
+                    Targeted(Make(teams with { OneDrive = OneDriveSymptom.Loading }, t)) is not null)
+                    return false;
+                var signedIn = Make(sync, o, working: true, trial: SignInTrial.Works, app: SignInApplication.OneDrive);
+                var contradictory = Make(sync, SmartRepairAction.None, working: true, trial: SignInTrial.Works, app: SignInApplication.OneDrive);
+                if (Targeted(signedIn) is not null ||
+                    signedIn.Steps.Single(x => x.Stage == RecoveryStage.AppSignIn).State != RecoveryStageState.UserReported ||
+                    signedIn.Steps.Single(x => x.Stage == RecoveryStage.SyncVerification).State != RecoveryStageState.NotVerified ||
+                    contradictory.Steps.All(x => x.Stage != RecoveryStage.SyncVerification)) return false;
+            }
+            return true;
+        }
+        finally { UiStrings.Language = previous; }
+    }
+
     internal static bool SelfTest()
     {
         var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -277,14 +443,14 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         RecoveryPlan Make(SmartRepairAction action, bool own = true, bool complete = true,
             bool works = false, SignInApplication app = SignInApplication.Unspecified, SignInTrial trial = SignInTrial.Unknown,
             bool awaiting = false, bool post = false, RecentRepairHint? hint = null) =>
-            Build(decision with { Action = action }, scenario, own, complete, works, app, trial, awaiting, post, now, hint);
+            Build(decision with { Action = action }, scenario, own, complete, works, app, trial, awaiting, post, now, hint, now);
         var normal = Make(SmartRepairAction.ReviewTeams);
         var history = Make(SmartRepairAction.ReviewTeams, hint: new(now.AddHours(-1), "Teams", RecentRepairState.SignInStillFails));
         var pending = Make(SmartRepairAction.ReviewRepairHistory, awaiting: true, post: true);
         var resolved = Make(SmartRepairAction.None, works: true, app: SignInApplication.Teams, trial: SignInTrial.Works);
         var unrelated = Make(SmartRepairAction.ReviewPolicy, works: true, app: SignInApplication.Teams, trial: SignInTrial.Works);
-        return OutlookSequenceSelfTest(now) && normal.Steps.Select(x => x.Stage).SequenceEqual(new[] { RecoveryStage.Context, RecoveryStage.LocalCheck,
-                RecoveryStage.RecommendedAction, RecoveryStage.PostCheck, RecoveryStage.AppSignIn, RecoveryStage.StillFails }) &&
+        return OutlookSequenceSelfTest(now) && TeamsOneDriveSequenceSelfTest(now) && normal.Steps.Select(x => x.Stage).SequenceEqual(new[] { RecoveryStage.Context, RecoveryStage.LocalCheck,
+                RecoveryStage.TargetedReview, RecoveryStage.RecommendedAction, RecoveryStage.PostCheck, RecoveryStage.AppSignIn, RecoveryStage.StillFails }) &&
             normal.Format().Contains("Open Teams tools", StringComparison.Ordinal) &&
             Make(SmartRepairAction.ReviewTeams, own: false).Steps.Length == 1 &&
             Make(SmartRepairAction.ReviewTeams, complete: false).Steps.Length == 2 &&
