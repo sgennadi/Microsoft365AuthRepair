@@ -1216,7 +1216,9 @@ internal sealed partial class MainForm : Form
             lastPreflight, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
             scope.SelectedIndex == 0 && ownSession && desktopUser.SameAsProcess,
-            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime, outlook);
+            lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime, outlook,
+            enterpriseEvidenceFresh: scope.SelectedIndex == 0 && !elevated && desktopUser.Verified &&
+                desktopUser.SameAsProcess && OutlookDecisionEvidence.Fresh(diagnosticStartedUtc, DateTimeOffset.UtcNow));
         detail.Text = causes.Format() + Environment.NewLine + Environment.NewLine + detail.Text;
         if (appSignInReportedWorking && lastSmartDecision.Action == SmartRepairAction.None &&
             AppSignInAttribution.IsSpecific(lastReportedApplication))

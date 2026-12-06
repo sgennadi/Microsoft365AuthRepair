@@ -27,7 +27,7 @@ internal sealed record SharedComputerActivationEvidence(SharedActivationSource C
         return explicitFlags.Count() > 1;
     }
 
-    internal string Review()
+    internal string[] ReviewFindings()
     {
         var findings = new List<string>();
         var sources = Sources;
@@ -49,11 +49,17 @@ internal sealed record SharedComputerActivationEvidence(SharedActivationSource C
             findings.Add(T("Some registry evidence is unavailable or unrecognized. Do not assume that shared activation or roaming is disabled.",
                 "Часть данных реестра недоступна или не распознана. Не считайте общую активацию или перенос токенов отключёнными.",
                 "חלק מנתוני הרישום אינו זמין או לא מוכר. אין להניח שהפעלה משותפת או נדידה כבויות."));
-        if (findings.Count == 0)
-            findings.Add(T("No specific registry inconsistency established. For shared RDS/VDI deployments, review SCA requirements and verify actual activation in Office File > Account.",
+        return findings.ToArray();
+    }
+
+    internal string Review()
+    {
+        var findings = ReviewFindings();
+        return findings.Length == 0
+            ? T("No specific registry inconsistency established. For shared RDS/VDI deployments, review SCA requirements and verify actual activation in Office File > Account.",
                 "Конкретное противоречие в реестре не установлено. Для общих RDS/VDI проверьте требования SCA и фактическую активацию в Office: Файл > Учётная запись.",
-                "לא נקבעה סתירה מסוימת ברישום. בפריסת RDS/VDI משותפת בדוק דרישות SCA והפעלה בפועל ב-Office תחת חשבון."));
-        return string.Join(Environment.NewLine, findings);
+                "לא נקבעה סתירה מסוימת ברישום. בפריסת RDS/VDI משותפת בדוק דרישות SCA והפעלה בפועל ב-Office תחת חשבון.")
+            : string.Join(Environment.NewLine, findings);
     }
 
     internal string Format()

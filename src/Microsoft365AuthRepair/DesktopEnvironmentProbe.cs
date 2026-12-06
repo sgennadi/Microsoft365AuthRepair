@@ -25,10 +25,11 @@ internal sealed record DesktopEnvironmentSnapshot(
 
     // No success classification. This is advisory interpretation of records,
     // which may refer to an earlier session or configuration.
-    internal string Review()
+    // Findings are selected by categorical inputs, not by parsing UI text.
+    // The detailed report retains its neutral fallback when nothing is found.
+    internal string[] ReviewFindings()
     {
-        if (Context != "CURRENT_USER")
-            return T("Current-user desktop evidence unavailable.", "Данные текущего сеанса недоступны.", "מידע על ההפעלה הנוכחית אינו זמין.");
+        if (Context != "CURRENT_USER") return [];
         var messages = new List<string>();
         var states = new[] { ProfileRecord, OdfcMachineRecord, OdfcUserRecord };
         var reasons = new[] { ProfileReason, OdfcMachineReason, OdfcUserReason };
@@ -56,11 +57,19 @@ internal sealed record DesktopEnvironmentSnapshot(
             messages.Add(T("Legacy identity roaming is explicitly configured. Review Microsoft guidance; do not enable it on Intune-managed or Entra-joined devices and do not change this value automatically.",
                 "Явно настроен устаревший перенос данных авторизации. Проверьте рекомендации Microsoft: не включайте его на устройствах под Intune или Entra joined; не меняйте параметр автоматически.",
                 "נדידת זהות מדור קודם מוגדרת במפורש. בדוק הנחיות Microsoft; אין להפעילה במכשירים מנוהלי Intune או מצורפים ל-Entra, ואין לשנות ערך זה אוטומטית."));
-        if (messages.Count == 0)
-            messages.Add(T("No specific review finding was established; current container state and cloud sign-in remain unverified.",
+        return messages.ToArray();
+    }
+
+    internal string Review()
+    {
+        if (Context != "CURRENT_USER")
+            return T("Current-user desktop evidence unavailable.", "Данные текущего сеанса недоступны.", "מידע על ההפעלה הנוכחית אינו זמין.");
+        var findings = ReviewFindings();
+        return findings.Length == 0
+            ? T("No specific review finding was established; current container state and cloud sign-in remain unverified.",
                 "Конкретный признак для проверки не установлен; фактическое состояние контейнера и облачный вход не подтверждены.",
-                "לא נקבע ממצא מסוים לבדיקה; מצב המכולה בפועל והכניסה בענן לא אומתו."));
-        return string.Join(Environment.NewLine, messages);
+                "לא נקבע ממצא מסוים לבדיקה; מצב המכולה בפועל והכניסה בענן לא אומתו.")
+            : string.Join(Environment.NewLine, findings);
     }
 
     internal string Format() => string.Join(Environment.NewLine, new[]

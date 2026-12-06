@@ -118,11 +118,34 @@ internal static class RootCauseAnalyzer
         _ => T("Offline code guidance", "Локальный справочник кодов", "מדריך קודים מקומי")
     };
 
+    // These are separate reviews, never ranked sign-in causes. Even a fresh
+    // registry read can contain an old FSLogix session record, and SCA is
+    // licensing evidence rather than proof of an identity fault.
+    private static void AppendEnterpriseChecks(List<string> separate, OfficeLicenseSnapshot? office,
+        RepairPreflight? preflight, bool completeScan, bool enterpriseEvidenceFresh)
+    {
+        if (!completeScan || !enterpriseEvidenceFresh) return;
+        if (preflight?.DesktopEnvironment is { Context: "CURRENT_USER" } environment)
+        {
+            var findings = environment.ReviewFindings();
+            if (findings.Length != 0)
+            {
+                separate.Add(T("FSLogix: stored records may be stale or shared across this user's sessions. Review the affected session's logs before attributing an authentication problem.",
+                    "FSLogix: сохранённые записи могут быть устаревшими или общими для сеансов пользователя. Проверьте журналы проблемного сеанса до определения причины ошибки входа.",
+                    "FSLogix: רשומות שמורות עשויות להיות ישנות או משותפות להפעלות של המשתמש. בדוק יומני ההפעלה המושפעת לפני ייחוס כשל כניסה."));
+                separate.AddRange(findings.Select(x => "FSLogix — " + x));
+            }
+        }
+        if (office is { Installed: true, ProductFamily: "Microsoft 365 Apps subscription" })
+            separate.AddRange(office.SharedActivation.ReviewFindings().Select(x => "SCA — " + x));
+    }
+
     internal static RootCauseAssessment Evaluate(WamHealthResult wam, OfficeLicenseSnapshot? office,
         OfficeActivationHealth? activation, RepairPreflight? preflight, TpmBitLockerSnapshot? device,
         SignInScenarioEvidence scenario, bool ownContext, bool completeScan, bool reportedWorking,
         WebView2RuntimeSnapshot? webView2 = null,
-        OutlookProcessSnapshot? outlookProcesses = null)
+        OutlookProcessSnapshot? outlookProcesses = null,
+        bool enterpriseEvidenceFresh = false)
     {
         if (!ownContext || preflight?.CurrentUserContext == false)
             return new(RootCauseCoverage.WrongScope, [], []);
@@ -144,6 +167,7 @@ internal static class RootCauseAnalyzer
             separate.Add(T("Previous repair or its sign-in result is unresolved; review history before repeating.",
                 "Предыдущий ремонт или вход не подтверждены; проверьте историю перед повтором.",
                 "תיקון קודם או תוצאת הכניסה לא אומתו; בדוק היסטוריה לפני חזרה."));
+        AppendEnterpriseChecks(separate, office, preflight, completeScan, enterpriseEvidenceFresh);
         if (reportedWorking)
             return new(RootCauseCoverage.ReportedWorking, [], separate.ToArray());
 
@@ -357,6 +381,65 @@ internal static class RootCauseAnalyzer
             ordered, separate.ToArray());
     }
 
+    private static bool EnterpriseChecksSelfTest(WamHealthResult wam, RepairPreflight preflight)
+    {
+        var empty = SignInScenarioEvidence.Empty;
+        var absent = new SharedActivationSource("NOT_SET", "NOT_SET", "NOT_SET");
+        var normalSca = new SharedComputerActivationEvidence(absent, absent, absent, absent);
+        var conflict = normalSca with
+        {
+            Configuration64 = new("ENABLED", "ENABLED", "UNC_TEXT"),
+            Policy64 = new("DISABLED", "DISABLED", "NOT_SET")
+        };
+        var normalDesktop = new DesktopEnvironmentSnapshot("CURRENT_USER", "RDP", "PRESENT", "ENABLED",
+            "DISABLED", "NOT_SET", "SUCCESS_RECORDED", "NO_RECORD", "NO_RECORD")
+            { ProfileReason = "ATTACHED_RECORDED" };
+        var failure = normalDesktop with { ProfileRecord = "OPEN_ATTACH_ERROR_RECORDED", ProfileReason = "NOT_EVALUATED" };
+        var subscription = new OfficeLicenseSnapshot(true, "Microsoft 365 Apps subscription", "16.0.1.1",
+            true, false, true, null, null, null, false) { SharedActivation = conflict };
+        var activated = new OfficeActivationHealth("Microsoft 365 subscription", "", "", true, false);
+        RootCauseAssessment Run(DesktopEnvironmentSnapshot? environment, OfficeLicenseSnapshot? office,
+            bool fresh = true, bool complete = true, bool own = true, bool works = false, SignInScenarioEvidence? scenario = null) =>
+            Evaluate(wam, office, activated, preflight with { DesktopEnvironment = environment }, null,
+                scenario ?? empty, own, complete, works, enterpriseEvidenceFresh: fresh);
+        bool HasPrefix(RootCauseAssessment a, string prefix) =>
+            a.SeparateChecks.Any(s => s.StartsWith(prefix, StringComparison.Ordinal));
+        string previous = UiStrings.Language;
+        try
+        {
+            foreach (string language in new[] { "en", "ru", "he" })
+            {
+                UiStrings.Language = language;
+                var combined = Run(failure, subscription);
+                var policy = Run(failure, subscription, scenario: empty with { ErrorCode = "AADSTS53003" });
+                var resolved = Run(failure, subscription, works: true);
+                var denied = Run(failure with { Context = "UNVERIFIED" }, subscription);
+                var unknown = Run(DesktopEnvironmentSnapshot.Unknown,
+                    subscription with { SharedActivation = SharedComputerActivationEvidence.Unknown });
+                var fallback = Run(normalDesktop with { ProfileReason = "TEMP_PROFILE_RECORDED" }, null);
+                if (combined.Candidates.Length != 0 ||
+                    combined.SeparateChecks.Length != 1 + failure.ReviewFindings().Length + conflict.ReviewFindings().Length ||
+                    !HasPrefix(combined, "FSLogix — ") || !HasPrefix(combined, "SCA — ") ||
+                    policy.Candidates.Length != 1 || policy.Candidates[0].Area != RootCauseArea.AccessPolicy ||
+                    policy.Candidates[0].Priority != RootCausePriority.ReviewFirst ||
+                    resolved.Coverage != RootCauseCoverage.ReportedWorking || resolved.Candidates.Length != 0 ||
+                    !resolved.SeparateChecks.SequenceEqual(combined.SeparateChecks) ||
+                    HasPrefix(denied, "FSLogix") || !HasPrefix(denied, "SCA — ") ||
+                    unknown.Candidates.Length != 0 || HasPrefix(unknown, "FSLogix") || !HasPrefix(unknown, "SCA — ") ||
+                    fallback.Candidates.Length != 0 || !HasPrefix(fallback, "FSLogix — ") ||
+                    Run(normalDesktop, subscription with { SharedActivation = normalSca }).SeparateChecks.Length != 0 ||
+                    Run(failure, subscription, fresh: false).SeparateChecks.Length != 0 ||
+                    Run(failure, subscription, complete: false).SeparateChecks.Length != 0 ||
+                    Run(failure, subscription, own: false).SeparateChecks.Length != 0 ||
+                    HasPrefix(Run(null, subscription with { ProductFamily = "Office volume / LTSC" }), "SCA — ") ||
+                    HasPrefix(Run(null, subscription with { Installed = false }), "SCA — "))
+                    return false;
+            }
+            return true;
+        }
+        finally { UiStrings.Language = previous; }
+    }
+
     internal static bool SelfTest()
     {
         // Synthetic fixtures, no registry/network/repair calls. Do not use
@@ -369,6 +452,7 @@ internal static class RootCauseAnalyzer
             NewTeamsState = "NOT_REGISTERED", NewOutlookState = "NOT_REGISTERED", WebView2State = "NOT_DETECTED"
         };
         var ready = new RepairPreflight(true, true, true, false, "", false, "Reachable");
+        if (!EnterpriseChecksSelfTest(healthy, ready)) return false;
         var none = SignInScenarioEvidence.Empty;
         var broker = healthy with { Signals = [new("BrokerPlugin", "", "", WamSignalState.Attention)] };
         var mismatch = broker with { TokenEventState = "ACCOUNT_MISMATCH_OBSERVED" };
