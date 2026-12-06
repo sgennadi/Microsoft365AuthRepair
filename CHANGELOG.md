@@ -1,3 +1,7 @@
+## 1.0.14 — Stable release build (2026-12-06)
+
+Compact DPAPI and Update Center; actual isolated ordinary-user desktop acceptance for WebView2, synthetic DPAPI and Outlook fixtures; EN/RU/HE 192 DPI on both hosted Windows Server images. The preceding source passed all five jobs; final-version publication requires its own successful complete CI and independent draft asset verification. Existing repair and security guards retained. [Release notes](docs/releases/v1.0.14.md) · [Field checklist](docs/PILOT-1.0.14.md).
+
 ## 1.0.13 — Published Stable (2026-12-06)
 
 Smart Repair 7.8 final-version promotion from the frozen, verified preview. No repair behavior or production guard changes. The final Windows build, exact version/architecture/hash checks and draft asset verification passed; the public release was published. The original elevated-token controller refusal was a documented publication limitation, not a pass. Subsequent [real ordinary-user desktop tests](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47583307873) passed for the exact published x64 EXE on Windows Server 2022 and 2025, including verified cleanup. DPAPI, tenant field acceptance, physical ARM64 execution and remaining field cases are separate. See [release notes](docs/releases/v1.0.13.md) and [pilot checklist](docs/PILOT-1.0.13.md).
