@@ -1,12 +1,14 @@
 # Microsoft 365 Auth Repair
 
-**Published Stable v1.0.14** · Main development: 1.1.0-preview.1 (build-only) · See latest published release · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
+**Published Stable v1.0.14** · Main target: 1.1.0 (final build, publication pending) · See latest published release · Windows x64 / ARM64 · Portable .NET 10 application · English / Русский / עברית
 
 A Windows utility for diagnosing **Microsoft Entra, Windows Account Manager (WAM), Office sign-in and Office licensing**. It explains what needs attention before offering a repair. Read-only checks do not change account, TPM or BitLocker settings.
 
 > v1.0.14 retains Smart Repair 7.8 and all repair/security guards, makes DPAPI and Update Center more compact, and requires exact-package ordinary-user x64 VM tests, including actual 200% scaling. [Release notes](docs/releases/v1.0.14.md) · [Field checklist](docs/PILOT-1.0.14.md). Publication requires the final-version build, all four desktop matrix jobs and draft asset verification. The download links below always point to the latest actually published Stable.
 
 See [v1.0.13 release notes](docs/releases/v1.0.13.md), [field acceptance](docs/PILOT-1.0.13.md) and [previous Stable v1.0.10](https://github.com/sgennadi/Microsoft365AuthRepair/releases/tag/v1.0.10) for rollback. The earlier hosted elevated-token WebView2 refusal was resolved for the exact published x64 package: [actual ordinary-user controller initialization and cleanup passed on Windows Server 2022 and 2025](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47583307873). The [integrated main CI]( https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47584353015) subsequently passed both actual WebView2 and DPAPI current-user round trips on newly built x64 packages on both Windows Server images. See the [scope and evidence](docs/WEBVIEW2-PILOT.md); other field acceptance cases remain separate.
+
+The frozen 1.1.0 development source passed [all five Windows CI jobs](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47846481820), including real active/disconnected RDP and four synthetic FSLogix registry cases on both Windows Server images. See [1.1.0 release notes](docs/releases/v1.1.0.md) and [acceptance checklist](docs/PILOT-1.1.0.md). Real FSLogix VHDX and Microsoft 365 cloud sign-in remain unverified; exact final-version CI and asset verification are required before publication.
 
 ## Download (published Stable)
 
