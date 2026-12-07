@@ -112,12 +112,50 @@ internal static class UpdaterIntegration
                 candidateUrl: url.Replace(tag, tag + "-preview.1")));
     }
 
+    // Exact transition fixtures for the 1.0.14 -> 1.1.0 release line.
+    // Use production channel and source checks, without network or install.
+    private static bool ReleaseTransitionSelfTest()
+    {
+        var template = Options(UpdateChannel.Stable);
+        foreach (string architecture in new[] { "win-x64", "win-arm64" })
+        {
+            var rule = template.Assets.Single(a => a.Architecture == architecture);
+            bool Accept(string installed, string candidate, UpdateChannel channel)
+            {
+                var options = new UpdateOptions
+                {
+                    ProductId = template.ProductId, Repository = Repository,
+                    InstalledVersion = installed, Architecture = architecture,
+                    Channel = channel, Assets = template.Assets
+                };
+                string tag = "v" + candidate;
+                string page = $"https://github.com/{Repository}/releases/tag/{tag}";
+                var release = new UpdateRelease(Repository, SemanticVersion.Parse(candidate),
+                    tag, page, "", null, rule,
+                    new Uri($"https://github.com/{Repository}/releases/download/{tag}/{rule.AssetName}"),
+                    1024, new string('a', 64));
+                try { RequireReleaseMatches(release, options); return true; }
+                catch (InvalidDataException) { return false; }
+            }
+            if (Accept("1.0.14", "1.1.0-rc.1", UpdateChannel.Stable) ||
+                !Accept("1.0.14", "1.1.0-rc.1", UpdateChannel.Prerelease) ||
+                !Accept("1.1.0-preview.1", "1.1.0-rc.1", UpdateChannel.Prerelease) ||
+                !Accept("1.0.14", "1.1.0", UpdateChannel.Stable) ||
+                !Accept("1.1.0-rc.1", "1.1.0", UpdateChannel.Stable) ||
+                Accept("1.1.0-rc.1", "1.0.14", UpdateChannel.Stable) ||
+                Accept("1.1.0", "1.1.0-rc.1", UpdateChannel.Prerelease) ||
+                Accept("1.1.0", "1.1.0", UpdateChannel.Stable))
+                return false;
+        }
+        return true;
+    }
+
     internal static bool SelfTest()
     {
         var previewOrder = CheckOrder(withPreview: true, previewInstalled: true);
         var stableOrder = CheckOrder(withPreview: true, previewInstalled: false);
         var stableOnly = CheckOrder(withPreview: false, previewInstalled: true);
-        return ReleaseSourceSelfTest() && previewOrder.SequenceEqual([UpdateChannel.Prerelease, UpdateChannel.Stable]) &&
+        return ReleaseSourceSelfTest() && ReleaseTransitionSelfTest() && previewOrder.SequenceEqual([UpdateChannel.Prerelease, UpdateChannel.Stable]) &&
             stableOrder.SequenceEqual([UpdateChannel.Stable, UpdateChannel.Prerelease]) &&
             stableOnly.SequenceEqual([UpdateChannel.Stable]) &&
             SemanticVersion.Parse("1.0.1") > SemanticVersion.Parse("1.0.1-preview.10") &&

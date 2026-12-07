@@ -1,0 +1,14 @@
+# 1.1.0 release acceptance (pre-RC)
+
+Feature freeze. Published stable remains v1.0.14. This is an acceptance checklist, not a report of completed field tests.
+
+| Gate | Required evidence | Status |
+| --- | --- | --- |
+| Full current Windows CI | All five jobs on the exact candidate source, including PowerShell 5.1/7, x64 and ARM64 build, Windows Server 2022/2025 ordinary-user and 192 DPI tests | Pending candidate |
+| WAM concurrency | Native synthetic contention/abandonment, PowerShell separate-process contention, fixed shared mutex name; verify lock-refusal exit/log/receipt before any identity mutation | Pending candidate CI; actual cross-session and mixed-worker execution remains open |
+| Update channel | Exact 1.0.14 to 1.1.0 RC (Preview opt-in only), RC to Stable, no downgrade, both asset rules | Synthetic checks added; candidate CI pending |
+| Candidate packaging | Exact version, PE architecture, fixed archive layout, independent archive/EXE SHA-256 and matching draft assets | Pending RC |
+| Actual updater | Disposable ordinary-user installation of exact 1.0.14, approved RC discovery or test release, restart, rollback/recovery evidence; stable-only must ignore RC | Not tested for 1.1.0 |
+| Field acceptance | Genuine Outlook Classic/New, Teams, OneDrive actual cloud sign-in; OneDrive sync separately; real FSLogix and Shared Computer Activation; concurrent/disconnected RDS users, RemoteApp, native ARM64 | Open; no live tenant or production profile used |
+
+Do not publish Stable merely because the preceding development commit passed CI. Review the exact final build and distinguish synthetic/local observations from verified cloud behavior. The per-SID mutex covers only cooperating WAM workers on one host; no distributed lock, legacy worker coverage or general Advanced-tool lock. A missing Explorer or WTS observation is not proof of isolation. Existing scheduled workers require supported maintenance. Preserve consent and current-user guards, never force logoff, detach containers or change licensing policy automatically. Keep existing Stable available until final acceptance and release review.

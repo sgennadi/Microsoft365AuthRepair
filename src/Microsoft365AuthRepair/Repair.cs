@@ -28,7 +28,8 @@ internal static class Repair
         RepairSessionScope.RequireNoObservedConflict();
 
         using var log = new RepairLog(quiet, runId);
-        using var repairLease = WamRepairLease.Enter();
+        using var repairLease = TryAcquireWamLease(log);
+        if (repairLease is null) return 2;
         log.Info($"Microsoft 365 Auth Repair {Version}, session={session}, account={Environment.UserDomainName}\\{Environment.UserName}");
         log.Warn("FULL RESET: Microsoft/Office sign-in caches will be deleted from this user only. Applications may require sign-in again.");
 
@@ -101,7 +102,8 @@ internal static class Repair
         var session = Identity.SessionId();
         RepairSessionScope.RequireNoObservedConflict();
         using var log = new RepairLog(quiet, runId);
-        using var repairLease = WamRepairLease.Enter();
+        using var repairLease = TryAcquireWamLease(log);
+        if (repairLease is null) return 2;
         log.Info("Scope: current execution user only. All-profile scheduling requires administrator rights; the worker deliberately uses the target user's interactive token.");
         log.Warn("DEEP WAM REPAIR (TokenBroker): Microsoft generic credentials and three identity caches will be removed for this user; sign-in will be required again.");
         var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
@@ -219,7 +221,8 @@ internal static class Repair
         Identity.RequireInteractiveUser();
         RepairSessionScope.RequireNoObservedConflict();
         using var log = new RepairLog(quiet, runId);
-        using var repairLease = WamRepairLease.Enter();
+        using var repairLease = TryAcquireWamLease(log);
+        if (repairLease is null) return 2;
         var manifest = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "SystemApps", "Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy", "AppxManifest.xml");
         if (!File.Exists(manifest))
@@ -296,6 +299,19 @@ internal static class Repair
         catch (Exception ex) when (ex is not OutOfMemoryException)
         { output.AppendLine("WamTokenEventState: UNVERIFIED"); }
         return output.ToString();
+    }
+
+    private static WamRepairLease? TryAcquireWamLease(RepairLog log)
+    {
+        // Keep the failed acquisition in this run's existing log, including
+        // manual GUI calls without a scheduled run ID. No identity mutation
+        // and no retry on failure. A scheduled caller records its failed receipt.
+        try { return WamRepairLease.Enter(); }
+        catch (InvalidOperationException ex)
+        {
+            log.Error("WAM concurrency guard: " + RepairLog.ExceptionDetail(ex));
+            return null;
+        }
     }
 
     private static void RegisterAppx(string manifest, bool reinstall = false) =>
