@@ -218,52 +218,42 @@ internal static class DesktopEnvironmentProbe
     // Microsoft's Reason codes clarify normal Status codes only.
     private static bool ReasonApplicable(int? status) => status is 0 or 100 or 200 or 300;
 
-    private static int? ReadDword(RegistryKey key, string name)
-    {
-        var value = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
-        return value is int number && key.GetValueKind(name) == RegistryValueKind.DWord ? number : null;
-    }
-
     private static (string Status, string Reason, string Error) ReadRecord(RegistryKey root, string path)
     {
         try
         {
             using var key = root.OpenSubKey(path, writable: false);
             if (key is null) return ("NO_RECORD", "NO_RECORD", "NO_RECORD");
-            var raw = key.GetValue("Status", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
-            var category = Classify(raw, raw is null ? null : key.GetValueKind("Status"), Status);
-            if (raw is not int number || category is "UNRECOGNIZED" or "NOT_SET")
+            var raw = FsLogixRecordedError.ReadNumber(key, "Status");
+            var category = raw.Classify(Status);
+            if (category == "UNKNOWN") return ("UNKNOWN", "UNKNOWN", "UNKNOWN");
+            if (raw.State != "DWORD" || category == "UNRECOGNIZED")
                 return (category, "NOT_EVALUATED", "NOT_EVALUATED");
+            int number = unchecked((int)raw.Value);
             if (number is >= 1 and <= 28)
             {
                 string error = FsLogixRecordedError.Read(key, number);
-                return ReadDword(key, "Status") == number
+                return FsLogixRecordedError.ReadNumber(key, "Status") == raw
                     ? (category, "NOT_EVALUATED", error) : ("UNKNOWN", "UNKNOWN", "UNKNOWN");
             }
             if (!ReasonApplicable(number)) return (category, "NOT_EVALUATED", "NOT_EVALUATED");
-            // Detect a changing Status around the Reason read. Equal samples
-            // are not an atomic transaction or evidence of a current attach.
-            // A stale Error value is never interpreted for a normal Status.
-            var value = key.GetValue("Reason", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
-            var reason = Classify(value, value is null ? null : key.GetValueKind("Reason"), Reason);
-            return ReadDword(key, "Status") == number
-                ? (category, reason, "NOT_EVALUATED") : ("UNKNOWN", "UNKNOWN", "UNKNOWN");
+            // A stale Error field is never interpreted for a normal status.
+            // Detect changes in these bounded reads; equality does not
+            // establish a transaction, current session, or attachment.
+            var reason = FsLogixRecordedError.ReadNumber(key, "Reason");
+            return FsLogixRecordedError.ReadNumber(key, "Reason") == reason &&
+                FsLogixRecordedError.ReadNumber(key, "Status") == raw
+                ? (category, reason.Classify(Reason), "NOT_EVALUATED") : ("UNKNOWN", "UNKNOWN", "UNKNOWN");
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return ("UNKNOWN", "UNKNOWN", "UNKNOWN"); }
     }
-
-    private static string Classify(object? value, RegistryValueKind? kind, Func<int, string> classifier) =>
-        value is null ? "NOT_SET" :
-        value is int number && kind == RegistryValueKind.DWord ? classifier(number) : "UNRECOGNIZED";
 
     private static string ReadValue(RegistryKey root, string path, string name, Func<int, string> classifier, string absent)
     {
         try
         {
             using var key = root.OpenSubKey(path, writable: false);
-            if (key is null) return absent;
-            var value = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
-            return Classify(value, value is null ? null : key.GetValueKind(name), classifier);
+            return key is null ? absent : FsLogixRecordedError.ReadNumber(key, name).Classify(classifier);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return "UNKNOWN"; }
     }
@@ -363,10 +353,11 @@ internal static class DesktopEnvironmentProbe
             Reason(2) != "EXCLUDED_GROUP_RECORDED" || Reason(3) != "LOCAL_PROFILE_EXISTS_RECORDED" ||
             Reason(7) != "TEMP_PROFILE_RECORDED" || Reason(9) != "PROFILE_LOAD_FAILED_RECORDED" ||
             Reason(10) != "UNRECOGNIZED" || Reason(-1) != "UNRECOGNIZED" ||
-            Classify(null, null, Flag) != "NOT_SET" ||
-            Classify("private@example.invalid", RegistryValueKind.String, Flag) != "UNRECOGNIZED" ||
-            Classify(1L, RegistryValueKind.QWord, Flag) != "UNRECOGNIZED" ||
-            Classify(1, RegistryValueKind.DWord, Flag) != "ENABLED" ||
+            new FsLogixRecordedError.Number("NOT_SET", 0).Classify(Flag) != "NOT_SET" ||
+            new FsLogixRecordedError.Number("UNRECOGNIZED", 1).Classify(Flag) != "UNRECOGNIZED" ||
+            new FsLogixRecordedError.Number("UNKNOWN", 1).Classify(Flag) != "UNKNOWN" ||
+            new FsLogixRecordedError.Number("DWORD", 1).Classify(Flag) != "ENABLED" ||
+            new FsLogixRecordedError.Number("DWORD", uint.MaxValue).Classify(Status) != "UNRECOGNIZED" ||
             Capture(new DesktopUser("fixture", "", false)) != unknown)
             return false;
         string previous = UiStrings.Language;

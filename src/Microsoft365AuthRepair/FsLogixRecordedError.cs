@@ -10,7 +10,11 @@ namespace Microsoft365AuthRepair;
 internal static class FsLogixRecordedError
 {
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
-    private readonly record struct Number(string State, uint Value);
+    internal readonly record struct Number(string State, uint Value)
+    {
+        internal string Classify(Func<int, string> classifier) =>
+            State == "DWORD" ? classifier(unchecked((int)Value)) : State;
+    }
     private const uint Dword = 4;
     private const int Success = 0, Missing = 2, MoreData = 234;
 
@@ -19,8 +23,12 @@ internal static class FsLogixRecordedError
     private static extern int Query(SafeRegistryHandle key, string name, IntPtr reserved,
         out uint type, out uint data, ref uint bytes);
 
-    private static Number ReadNumber(RegistryKey key, string name)
+    // Fixed scalar names only; a wrong-typed or oversized value cannot
+    // cause arbitrary registry text or blobs to enter managed memory.
+    internal static Number ReadNumber(RegistryKey key, string name)
     {
+        if (name is not ("Status" or "Reason" or "Error" or "Enabled" or "RoamIdentity"))
+            return new("UNKNOWN", 0);
         uint bytes = sizeof(uint);
         int status = Query(key.Handle, name, IntPtr.Zero, out uint type, out uint value, ref bytes);
         if (status == Missing) return new("NOT_SET", 0);
