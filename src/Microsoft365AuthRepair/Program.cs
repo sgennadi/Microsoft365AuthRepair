@@ -206,6 +206,7 @@ internal static class Program
                     ("Windows join classification, PRT applicability and sanitized dsreg fields", WindowsJoinEvidence.SelfTest),
                     ("Current-user profile health, fixed cache paths and cleanup guards", UserProfileHealth.SelfTest),
                     ("Remote desktop and FSLogix categorical current-user evidence", DesktopEnvironmentProbe.SelfTest),
+                    ("FSLogix storage metadata, documented mode categories and privacy guards", FsLogixStorageProbe.SelfTest),
                     ("WTS local state and advisory matching account labels", WtsSessionProbe.SelfTest),
                     ("DPAPI fixed result protocol and elevated-context refusal", DpapiProbe.SelfTest),
                     ("DPAPI explicit-test UI and wrong-context guard", DpapiProbeForm.SelfTest),

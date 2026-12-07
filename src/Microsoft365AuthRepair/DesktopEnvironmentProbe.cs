@@ -19,6 +19,7 @@ internal sealed record DesktopEnvironmentSnapshot(
 
     internal WtsSessionEvidence Wts { get; init; } = WtsSessionEvidence.Unknown;
     internal WamServiceRow FsLogixService { get; init; } = WamServiceProbe.UnknownFsLogixService;
+    internal FsLogixStorageSnapshot Storage { get; init; } = FsLogixStorageSnapshot.Unknown;
     internal string ProfileReason { get; init; } = "UNKNOWN";
     internal string OdfcMachineReason { get; init; } = "UNKNOWN";
     internal string OdfcUserReason { get; init; } = "UNKNOWN";
@@ -65,6 +66,7 @@ internal sealed record DesktopEnvironmentSnapshot(
         if (Context != "CURRENT_USER") return [];
         var messages = new List<string>();
         if (ServiceFinding() is { } service) messages.Add(service);
+        messages.AddRange(Storage.ReviewFindings(ProfileEnabled, OdfcEnabled));
         var states = new[] { ProfileRecord, OdfcMachineRecord, OdfcUserRecord };
         var reasons = new[] { ProfileReason, OdfcMachineReason, OdfcUserReason };
         if (states.Contains("OPEN_ATTACH_ERROR_RECORDED"))
@@ -119,6 +121,7 @@ internal sealed record DesktopEnvironmentSnapshot(
         "Profile Enabled: " + ProfileEnabled,
         "ODFC Enabled: " + OdfcEnabled,
         "Profile RoamIdentity: " + RoamIdentity,
+        Storage.Format(),
         "Profile record (current user): " + ProfileRecord + " / " + ProfileReason,
         "ODFC machine record (current user): " + OdfcMachineRecord + " / " + OdfcMachineReason,
         "ODFC user record: " + OdfcUserRecord + " / " + OdfcUserReason,
@@ -288,6 +291,7 @@ internal static class DesktopEnvironmentProbe
             {
                 Wts = WtsSessionProbe.Capture(session),
                 FsLogixService = WamServiceProbe.ReadFsLogixService(),
+                Storage = FsLogixStorageProbe.Read(machine),
                 ProfileReason = profileRecord.Reason,
                 OdfcMachineReason = odfcRecord.Reason,
                 OdfcUserReason = userRecord.Reason
