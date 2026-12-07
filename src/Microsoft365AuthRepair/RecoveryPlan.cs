@@ -6,7 +6,7 @@ namespace Microsoft365AuthRepair;
 
 // Presentation only: never authorize or run a command or import a past
 // Microsoft account. The existing Smart Repair decision remains authoritative.
-internal enum RecoveryStage { Context, LocalCheck, History, RecommendedAction, PostCheck, AppSignIn, StillFails, TargetedReview, SyncVerification, ScopeReview, LoadingHistory }
+internal enum RecoveryStage { Context, LocalCheck, History, RecommendedAction, PostCheck, AppSignIn, StillFails, TargetedReview, SyncVerification, ScopeReview, LoadingHistory, EnterpriseReview }
 internal enum RecoveryStageState { Observed, NeedsReview, Next, Conditional, UserReported, NotVerified }
 internal sealed record RecoveryPlanStep(RecoveryStage Stage, RecoveryStageState State, string Instruction);
 
@@ -20,6 +20,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         RecoveryStage.LocalCheck => T("Local diagnosis", "Локальная диагностика", "אבחון מקומי"),
         RecoveryStage.History => T("Previous operations", "Предыдущие операции", "פעולות קודמות"),
         RecoveryStage.LoadingHistory => T("Loading: recorded recovery observations", "Loading: наблюдения восстановления", "טעינה: תצפיות התאוששות מתועדות"),
+        RecoveryStage.EnterpriseReview => T("Separate FSLogix review", "Отдельная проверка FSLogix", "בדיקת FSLogix נפרדת"),
         RecoveryStage.RecommendedAction => T("Recommended action", "Рекомендованное действие", "פעולה מומלצת"),
         RecoveryStage.TargetedReview => T("Application recovery sequence", "Последовательность восстановления приложения", "סדר התאוששות היישום"),
         RecoveryStage.SyncVerification => T("OneDrive synchronization", "Синхронизация OneDrive", "סנכרון OneDrive"),
@@ -170,12 +171,42 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         return (new(RecoveryStage.TargetedReview, RecoveryStageState.Conditional, instruction), false);
     }
 
+    // Reuse the same categorical findings as the technical details. This
+    // is a bounded, independent advisory, not a new repair gate, diagnosis
+    // of the current container, or replacement for the selected app checks.
+    private static RecoveryPlanStep? EnterpriseStep(SmartRepairDecision decision,
+        DesktopEnvironmentSnapshot? environment)
+    {
+        if (decision.NeedsAdminReview || environment is not { Context: "CURRENT_USER" } ||
+            decision.Action is not (SmartRepairAction.ReviewOutlook or SmartRepairAction.ReviewTeams or
+                SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewWebView2 or
+                SmartRepairAction.ReRegisterWam or SmartRepairAction.ConsiderDeepWamRepair))
+            return null;
+        var findings = environment.ReviewFindings();
+        if (findings.Length == 0) return null;
+        const int limit = 4;
+        string text = T(
+            "Review these separate FSLogix findings with IT before considering further identity changes. Stored records may be stale or shared across sessions. No current VHDX lock, storage failure, mounted container or sign-in cause is established.",
+            "До дальнейших изменений авторизации проверьте с IT эти отдельные признаки FSLogix. Сохранённые записи могут быть устаревшими или общими для сеансов. Текущая блокировка VHDX, отказ хранилища, подключение контейнера и причина ошибки входа не установлены.",
+            "בדוק עם IT ממצאי FSLogix נפרדים לפני שינויי זהות נוספים. הרשומות עשויות להיות ישנות או משותפות להפעלות. נעילת VHDX כעת, כשל אחסון, חיבור מכולה וסיבת כשל כניסה לא אומתו.") +
+            Environment.NewLine + string.Join(Environment.NewLine, findings.Take(limit).Select(x => "• " + x));
+        if (findings.Length > limit)
+            text += Environment.NewLine + T("Additional findings: see Remote Desktop / FSLogix in technical details.",
+                "Дополнительные признаки: см. Remote Desktop / FSLogix в технических подробностях.",
+                "ממצאים נוספים: ראה שולחן עבודה מרוחק / FSLogix בפרטים הטכניים.");
+        text += Environment.NewLine + T(
+            "This advisory does not change the existing recommendation or authorize any repair. Do not detach disks, restart FSLogix, change permissions, or sign out another session.",
+            "Эта рекомендация не меняет существующее решение и не разрешает ремонт. Не отключайте диски, не перезапускайте FSLogix, не меняйте права и не завершайте чужой сеанс.",
+            "המלצה זו אינה משנה את ההחלטה הקיימת ואינה מתירה תיקון. אין לנתק דיסקים, להפעיל מחדש FSLogix, לשנות הרשאות או לסיים הפעלה אחרת.");
+        return new(RecoveryStage.EnterpriseReview, RecoveryStageState.NeedsReview, text);
+    }
+
     internal static RecoveryPlan Build(SmartRepairDecision decision, SignInScenarioEvidence scenario,
         bool ownLimitedContext, bool completeScan, bool reportedWorking,
         SignInApplication reportedApp, SignInTrial reportedTrial,
         bool awaitingSignIn, bool postCheckComplete, DateTimeOffset scanStarted, RecentRepairHint? history,
         DateTimeOffset? evaluatedUtc = null, RecentRepairSnapshot? historySnapshot = null,
-        OutlookProcessSnapshot? loadingProcesses = null)
+        OutlookProcessSnapshot? loadingProcesses = null, DesktopEnvironmentSnapshot? environment = null)
     {
         var steps = new List<RecoveryPlanStep>();
         void Add(RecoveryStage stage, RecoveryStageState state, string instruction) => steps.Add(new(stage, state, instruction));
@@ -251,6 +282,14 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         // An administrator/policy decision outside app review remains visible.
         bool deferAppRecommendation = appReview && (historyReview || ambiguousApp || reportedWorking);
         bool canOfferSequence = !deferAppRecommendation && !awaitingSignIn && !reportedWorking && !appReported;
+        // History, explicit administrator/policy decisions, ambiguous apps
+        // and actual sign-in verification remain ahead of new advice.
+        if (!historyReview && !ambiguousApp && !awaitingSignIn && !reportedWorking &&
+            !priorRepairFailed && AppSignInAttribution.Target(scenario) != SignInApplication.Multiple &&
+            (!appReported || reportedTrial != SignInTrial.Works) &&
+            OutlookDecisionEvidence.Fresh(scanStarted, evaluated) &&
+            EnterpriseStep(decision, environment) is { } enterprise)
+            steps.Add(enterprise);
         var target = canOfferSequence ? ScopedOutlook(decision, scenario) : SignInApplication.Unspecified;
         if (target != SignInApplication.Unspecified)
         {
@@ -517,6 +556,72 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         finally { UiStrings.Language = previous; }
     }
 
+    private static bool EnterpriseReviewSelfTest(DateTimeOffset now)
+    {
+        var scenario = SignInScenarioEvidence.Empty with { Outlook = OutlookSymptom.NewLoading, Browser = SignInTrial.Works };
+        var decision = new SmartRepairDecision(SmartRepairAction.ReviewOutlook, "review", "explanation", "next", false, false);
+        var environment = new DesktopEnvironmentSnapshot("CURRENT_USER", "RDP", "PRESENT", "ENABLED",
+            "DISABLED", "NOT_SET", "OPEN_ATTACH_ERROR_RECORDED", "NO_RECORD", "NO_RECORD")
+            { ProfileError = "SHARING_OR_LOCK_RECORDED" };
+        var neutral = environment with { ProfileRecord = "NO_RECORD", ProfileError = "NO_RECORD" };
+        RecoveryPlan Make(DesktopEnvironmentSnapshot? env, SmartRepairDecision? d = null,
+            SignInScenarioEvidence? s = null, bool own = true, bool complete = true, bool working = false,
+            bool awaiting = false, DateTimeOffset? started = null, RecentRepairHint? hint = null,
+            SignInApplication app = SignInApplication.Unspecified, SignInTrial trial = SignInTrial.Unknown) =>
+            Build(d ?? decision, s ?? scenario, own, complete, working, app, trial, awaiting, false,
+                started ?? now, hint, now, environment: env);
+        bool Has(RecoveryPlan p) => p.Steps.Any(x => x.Stage == RecoveryStage.EnterpriseReview);
+        bool SameBaseline(RecoveryPlan a, RecoveryPlan b) =>
+            a.Steps.Where(x => x.Stage != RecoveryStage.EnterpriseReview).SequenceEqual(b.Steps);
+        string old = UiStrings.Language;
+        try
+        {
+            var texts = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string language in new[] { "en", "ru", "he" })
+            {
+                UiStrings.Language = language;
+                var p = Make(environment);
+                var baseline = Make(null);
+                if (!SameBaseline(p, baseline) || p.Steps[2].Stage != RecoveryStage.EnterpriseReview ||
+                    p.Steps[2].State != RecoveryStageState.NeedsReview ||
+                    !p.Steps[2].Instruction.Contains(environment.ReviewFindings()[0], StringComparison.Ordinal) ||
+                    !texts.Add(p.Steps[2].Instruction) || Has(Make(neutral)) ||
+                    Has(Make(DesktopEnvironmentSnapshot.Unknown)) ||
+                    Has(Make(environment with { Context = "UNVERIFIED" })) ||
+                    Has(Make(environment, own: false)) || Has(Make(environment, complete: false)) ||
+                    Has(Make(environment, working: true)) || Has(Make(environment, awaiting: true)) ||
+                    Has(Make(environment, started: now.AddMinutes(-3))) ||
+                    Has(Make(environment, started: now.AddSeconds(1))) ||
+                    Has(Make(environment, hint: new(now.AddMinutes(-1), "WAM", RecentRepairState.CommandFailed))) ||
+                    Has(Make(environment, s: scenario with { Reset = RepairAttempt.Queued })) ||
+                    Has(Make(environment, s: scenario with { ClassicOutlook = SignInTrial.Fails })) ||
+                    Has(Make(environment, app: SignInApplication.NewOutlook, trial: SignInTrial.Works)) ||
+                    Has(Make(environment, d: decision with { NeedsAdminReview = true })))
+                    return false;
+                foreach (var action in Enum.GetValues<SmartRepairAction>())
+                {
+                    var candidate = decision with { Action = action,
+                        SafeToOfferRepair = action is SmartRepairAction.ReRegisterWam or SmartRepairAction.ConsiderDeepWamRepair };
+                    bool expected = action is SmartRepairAction.ReviewOutlook or SmartRepairAction.ReviewTeams or
+                        SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewWebView2 or
+                        SmartRepairAction.ReRegisterWam or SmartRepairAction.ConsiderDeepWamRepair;
+                    var actual = Make(environment, d: candidate);
+                    if (Has(actual) != expected || !SameBaseline(actual, Make(null, d: candidate)))
+                        return false;
+                }
+                var many = environment with { OdfcMachineRecord = "SESSION_LIMIT_RECORDED", OdfcUserRecord = "OTHER_DOCUMENTED_ERROR_RECORDED",
+                    OdfcUserError = "CAPACITY_RECORDED", RoamIdentity = "ENABLED" };
+                var findings = many.ReviewFindings();
+                var instruction = Make(many).Steps.Single(x => x.Stage == RecoveryStage.EnterpriseReview).Instruction;
+                if (findings.Length <= 4 || findings.Take(4).Any(x => !instruction.Contains("• " + x, StringComparison.Ordinal)) ||
+                    findings.Skip(4).Any(x => instruction.Contains("• " + x, StringComparison.Ordinal)))
+                    return false;
+            }
+        }
+        finally { UiStrings.Language = old; }
+        return true;
+    }
+
     internal static bool SelfTest()
     {
         var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -531,7 +636,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         var pending = Make(SmartRepairAction.ReviewRepairHistory, awaiting: true, post: true);
         var resolved = Make(SmartRepairAction.None, works: true, app: SignInApplication.Teams, trial: SignInTrial.Works);
         var unrelated = Make(SmartRepairAction.ReviewPolicy, works: true, app: SignInApplication.Teams, trial: SignInTrial.Works);
-        return OutlookSequenceSelfTest(now) && TeamsOneDriveSequenceSelfTest(now) && AppReviewStopSelfTest(now) && normal.Steps.Select(x => x.Stage).SequenceEqual(new[] { RecoveryStage.Context, RecoveryStage.LocalCheck,
+        return EnterpriseReviewSelfTest(now) && OutlookSequenceSelfTest(now) && TeamsOneDriveSequenceSelfTest(now) && AppReviewStopSelfTest(now) && normal.Steps.Select(x => x.Stage).SequenceEqual(new[] { RecoveryStage.Context, RecoveryStage.LocalCheck,
                 RecoveryStage.TargetedReview, RecoveryStage.RecommendedAction, RecoveryStage.PostCheck, RecoveryStage.AppSignIn, RecoveryStage.StillFails }) &&
             normal.Format().Contains("Open Teams tools", StringComparison.Ordinal) &&
             Make(SmartRepairAction.ReviewTeams, own: false).Steps.Length == 1 &&
