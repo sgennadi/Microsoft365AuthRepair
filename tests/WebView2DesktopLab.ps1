@@ -79,7 +79,16 @@ function Copy-VerifiedHiDpiArtifacts([bool]$Require192) {
 function Verify-Receipt {
     $clock=[Diagnostics.Stopwatch]::StartNew()
     $path=Join-Path $root 'result\receipt.json'
+    $disconnected=$false
     while ($clock.Elapsed.TotalSeconds -lt 260) {
+        if ($mode -ceq 'baseline' -and -not $disconnected -and
+            (Test-Path -LiteralPath (Join-Path $root 'result\disconnect.ready') -PathType Leaf)) {
+            if ($null -eq $rdpProcess -or $rdpProcess.HasExited) {throw 'Owned RDP client unavailable.'}
+            $rdpProcess.Kill()
+            if (-not $rdpProcess.WaitForExit(5000)) {throw 'Owned RDP client did not exit.'}
+            $disconnected=$true
+            Write-Host 'LAB_OWNED_RDP_CLIENT_DISCONNECTED=true'
+        }
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             $r=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
             Write-Host ('LAB_RECEIPT='+($r | ConvertTo-Json -Compress -Depth 8))
@@ -114,6 +123,11 @@ function Verify-Receipt {
                 $r.outlook.fixture_c_classic -cne 'RepeatedTimeout' -or $r.outlook.fixture_c_modern -cne 'RepeatedTimeout' -or
                 $r.outlook.final_classic -cne 'NotObserved' -or $r.outlook.final_modern -cne 'NotObserved' -or
                 $r.outlook.outlook_outcome -cne 'SYNTHETIC_WINDOW_OBSERVATIONS_VERIFIED' -or
+                -not $disconnected -or $r.enterprise.active -cne 'ACTIVE_RDP_VERIFIED' -or
+                $r.enterprise.disconnected -cne 'DISCONNECTED_RDP_VERIFIED' -or
+                $r.enterprise.fslogix_service -cne 'NOT_DETECTED' -or
+                $r.enterprise.odfc_registry -cne 'SYNTHETIC_REAL_HKCU_4_PASS' -or
+                $r.enterprise.registry_cleanup -ne $true -or $r.enterprise.container_verified -ne $false -or
                 $r.outcome -cne 'WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED') { throw 'Production worker or context not verified.' }
             return
         }
@@ -372,6 +386,7 @@ try {
     $exeHash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WebView2DesktopLabWorker.ps1') -Destination $root
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'OutlookDesktopLab.ps1') -Destination $root
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'EnterpriseDesktopLab.ps1') -Destination $root
     if ($mode -ceq 'hidpi') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'UiHighDpiDesktopLab.ps1') -Destination $root
     } else {
@@ -547,5 +562,6 @@ if ($env:GITHUB_OUTPUT) {
     'release_evidence=CONTROLLER_INITIALIZED_AND_CLEANUP_VERIFIED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
     'dpapi_evidence=DPAPI_CURRENT_USER_PASSED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
     'outlook_evidence=SYNTHETIC_WINDOW_OBSERVATIONS_VERIFIED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+    'enterprise_evidence=ACTIVE_DISCONNECTED_RDP_AND_SYNTHETIC_HKCU_VERIFIED' | Out-File -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 }
 exit 0

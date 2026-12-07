@@ -1,0 +1,97 @@
+# Only the fresh limited-user RDP lab worker may call this fixture.
+# Real WTS queries; synthetic HKCU ODFC records only. No FSLogix install,
+# driver, service, HKLM, profile container or cloud sign-in changes.
+function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
+    $r=[ordered]@{
+        active='NOT_RUN'; disconnected='NOT_RUN'; fslogix_service='UNKNOWN';
+        odfc_registry='NOT_RUN'; registry_cleanup=$false; container_verified=$false
+    }
+    function Observe {
+        if (-not (TestContext) -or (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash -ine $ExpectedHash) {
+            throw 'Context or binary changed.'
+        }
+        $si=[Diagnostics.ProcessStartInfo]::new($Exe)
+        $si.Arguments='--read-only-desktop-environment'
+        $si.UseShellExecute=$false
+        $si.RedirectStandardOutput=$true
+        $si.RedirectStandardError=$true
+        $child=[Diagnostics.Process]::Start($si)
+        if (-not $child) {throw 'Observation process unavailable.'}
+        try {
+            $stdout=$child.StandardOutput.ReadToEndAsync(); $stderr=$child.StandardError.ReadToEndAsync()
+            if (-not $child.WaitForExit(10000)) {throw 'Observation deadline.'}
+            if (-not $stdout.Wait(2000) -or -not $stderr.Wait(2000) -or
+                $child.ExitCode -ne 0 -or $stderr.Result.Length -ne 0 -or $stdout.Result.Length -gt 1024) {throw 'Observation unverified.'}
+            $line=$stdout.Result.TrimEnd([char[]]@(13,10))
+            if ($line -cnotmatch '\ADESKTOP_ENV_V1(?:\|[A-Z][A-Z0-9_]{0,63}){14}\z') {throw 'Invalid categorical observation.'}
+            $fields=$line.Split('|')
+            if ($fields[1] -cne 'CURRENT_USER' -or $fields[2] -cne 'RDP') {throw 'Actual RDP user context not verified.'}
+            return ,$fields
+        } finally {
+            if (-not $child.HasExited) {$child.Kill(); [void]$child.WaitForExit(3000)}
+            $child.Dispose()
+        }
+    }
+    try {
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        try {
+            if ($identity.Name -cnotmatch '\\m365lab[a-f0-9]{10}$' -or -not (TestContext)) {throw 'Disposable limited account required.'}
+        } finally {$identity.Dispose()}
+        $base=Observe
+        if ($base[3] -cne 'ACTIVE') {throw 'Active WTS state not verified.'}
+        $r.active='ACTIVE_RDP_VERIFIED'
+        $r.fslogix_service=$base[5]
+        if ($base[5] -cne 'NOT_DETECTED' -or $base[13] -cne 'NO_RECORD') {
+            $r.odfc_registry='BLOCKED_EXISTING_OR_UNKNOWN_FSLOGIX'
+            return [pscustomobject]$r
+        }
+        $root=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,[Microsoft.Win32.RegistryView]::Registry64)
+        $key=$null; $created=$false
+        try {
+            $existing=$root.OpenSubKey('SOFTWARE\FSLogix',$false)
+            if ($null -ne $existing) {$existing.Dispose(); throw 'Existing FSLogix user settings.'}
+            $key=$root.CreateSubKey('SOFTWARE\FSLogix\ODFC\Sessions')
+            $created=$true
+            if ($null -eq $key) {throw 'Registry fixture unavailable.'}
+            foreach ($sample in @(
+                @{Value=0;Kind='DWord';Reason=7;Status='SUCCESS_RECORDED';ExpectedReason='TEMP_PROFILE_RECORDED'},
+                @{Value=11;Kind='DWord';Reason=0;Status='OPEN_ATTACH_ERROR_RECORDED';ExpectedReason='NOT_EVALUATED'},
+                @{Value=25;Kind='DWord';Reason=0;Status='SESSION_LIMIT_RECORDED';ExpectedReason='NOT_EVALUATED'},
+                @{Value='1';Kind='String';Reason=0;Status='UNRECOGNIZED';ExpectedReason='NOT_EVALUATED'}
+            )) {
+                $key.SetValue('Status',$sample.Value,[Microsoft.Win32.RegistryValueKind]$sample.Kind)
+                $key.SetValue('Reason',$sample.Reason,[Microsoft.Win32.RegistryValueKind]::DWord)
+                $actual=Observe
+                if ($actual[5] -cne 'NOT_DETECTED' -or $actual[13] -cne $sample.Status -or
+                    $actual[14] -cne $sample.ExpectedReason) {throw 'Production HKCU fixture mismatch.'}
+            }
+            $r.odfc_registry='SYNTHETIC_REAL_HKCU_4_PASS'
+        } finally {
+            if ($null -ne $key) {$key.Dispose()}
+            if ($created) {
+                $root.DeleteSubKeyTree('SOFTWARE\FSLogix',$false)
+                $remaining=$root.OpenSubKey('SOFTWARE\FSLogix',$false)
+                $r.registry_cleanup=$null -eq $remaining
+                if ($null -ne $remaining) {$remaining.Dispose()}
+            }
+            $root.Dispose()
+        }
+        if (-not $r.registry_cleanup -or (Observe)[13] -cne 'NO_RECORD') {throw 'Registry fixture cleanup not verified.'}
+        $ready=Join-Path $PSScriptRoot 'result\disconnect.ready'
+        [IO.File]::WriteAllText($ready,'READY')
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        do {
+            Start-Sleep -Milliseconds 500
+            $sample=Observe
+            if ($sample[3] -ceq 'DISCONNECTED') {
+                $r.disconnected='DISCONNECTED_RDP_VERIFIED'
+                break
+            }
+        } while ($clock.Elapsed.TotalSeconds -lt 25)
+    } catch {
+        if ($r.active -ceq 'NOT_RUN') {$r.active='UNVERIFIED'}
+        if ($r.odfc_registry -ceq 'NOT_RUN') {$r.odfc_registry='UNVERIFIED'}
+        if ($r.disconnected -ceq 'NOT_RUN') {$r.disconnected='UNVERIFIED'}
+    }
+    return [pscustomobject]$r
+}

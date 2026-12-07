@@ -52,6 +52,8 @@ internal static class Program
                 return OutlookProcessHealth.RunWorker();
             if (args.Length == 1 && args[0] == "--read-only-profile-health")
                 return UserProfileHealth.RunWorker();
+            if (args.Length == 1 && args[0] == "--read-only-desktop-environment")
+                return DesktopEnvironmentProbe.RunWorker();
             // Explicit active DPAPI test; never part of automatic Check.
             if (args.Length == 1 && args[0] == "--dpapi-current-user-probe")
                 return DpapiProbe.RunWorker();

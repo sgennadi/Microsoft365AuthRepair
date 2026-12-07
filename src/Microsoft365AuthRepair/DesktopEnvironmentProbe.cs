@@ -261,6 +261,21 @@ internal static class DesktopEnvironmentProbe
         { return DesktopEnvironmentSnapshot.Unknown; }
     }
 
+    // Same production Capture path as Check; no identifiers or raw values.
+    internal static int RunWorker()
+    {
+        var snapshot = Capture(UserScopeSupport.Resolve());
+        Console.WriteLine(string.Join("|", new[]
+        {
+            "DESKTOP_ENV_V1", snapshot.Context, snapshot.Protocol, snapshot.Wts.CurrentState,
+            snapshot.Wts.OtherAccountLabel, snapshot.ServiceRegistration,
+            snapshot.ProfileEnabled, snapshot.OdfcEnabled, snapshot.RoamIdentity,
+            snapshot.ProfileRecord, snapshot.ProfileReason, snapshot.OdfcMachineRecord,
+            snapshot.OdfcMachineReason, snapshot.OdfcUserRecord, snapshot.OdfcUserReason
+        }));
+        return snapshot.Context == "CURRENT_USER" ? 0 : 2;
+    }
+
     internal static bool SelfTest()
     {
         var unknown = DesktopEnvironmentSnapshot.Unknown;

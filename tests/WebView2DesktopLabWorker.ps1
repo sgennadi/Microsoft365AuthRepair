@@ -5,7 +5,7 @@ $receipt=[ordered]@{
     desktop_owner_match=$false; package_verified=$false; webview2_exit=-1
     webview2_outcome='NOT_RUN'; dpapi_exit=-1; dpapi_state='NOT_RUN'
     dpapi_error='NA'; dpapi_protocol_verified=$false; dpapi_stderr_empty=$false
-    context_reverified=$false; outlook=$null; hidpi=$null; outcome='UNVERIFIED'
+    context_reverified=$false; outlook=$null; hidpi=$null; enterprise=$null; outcome='UNVERIFIED'
 }
 $p=$null; $id=$null
 function TestContext {
@@ -118,7 +118,15 @@ try {
         $receipt.context_reverified=(TestContext) -and ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ieq $ExpectedExeHash)
         if ($receipt.outlook.outlook_outcome -ceq 'SYNTHETIC_WINDOW_OBSERVATIONS_VERIFIED' -and
             $receipt.outlook.fixtures_verified -and $receipt.outlook.fixture_cleanup_verified -and $receipt.context_reverified) {
-            $receipt.outcome='WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED'
+            . (Join-Path $PSScriptRoot 'EnterpriseDesktopLab.ps1')
+            $receipt.enterprise=Invoke-EnterpriseDesktopLab $exe $ExpectedExeHash
+            $receipt.context_reverified=(TestContext) -and ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ieq $ExpectedExeHash)
+            if ($receipt.enterprise.active -ceq 'ACTIVE_RDP_VERIFIED' -and
+                $receipt.enterprise.disconnected -ceq 'DISCONNECTED_RDP_VERIFIED' -and
+                $receipt.enterprise.odfc_registry -ceq 'SYNTHETIC_REAL_HKCU_4_PASS' -and
+                $receipt.enterprise.registry_cleanup -and $receipt.context_reverified) {
+                $receipt.outcome='WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED'
+            } else {$receipt.outcome='ENTERPRISE_DESKTOP_NOT_VERIFIED'}
         } else {$receipt.outcome='OUTLOOK_FIXTURE_NOT_VERIFIED'}
     } else {$receipt.outcome='ONE_OR_MORE_WORKERS_NOT_PASS'}
 } catch {$receipt.outcome='WORKER_EXCEPTION'}
