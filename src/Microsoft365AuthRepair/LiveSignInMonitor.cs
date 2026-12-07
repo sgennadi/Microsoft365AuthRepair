@@ -269,6 +269,17 @@ internal static class LiveSignInProbe
         return rows;
     }
 
+    // The history snapshot is taken once, after the final bounded event read.
+    // It is still the same interactive Windows user/session. No new queries
+    // or history writes; subsequent timestamps are excluded by the timeline.
+    internal static RecentRepairSnapshot CaptureTimelineHistory(DesktopUser target, int session)
+    {
+        RequireContext(target.Sid, session);
+        var history = RecentRepairAdvice.Capture(target);
+        RequireContext(target.Sid, session);
+        return history;
+    }
+
     internal static string Format(SignInApplication app, DateTimeOffset start, DateTimeOffset end,
         LiveAuthChannel[] channels)
     {
@@ -504,14 +515,21 @@ internal sealed class LiveSignInMonitorForm : Form
                     UpdateButtons();
                 }
                 var rows = await Task.Run(() => LiveSignInProbe.CaptureAsync(target.Sid, session, startedUtc, cutoff));
-                output.Text = LiveSignInProbe.Format(app, startedUtc, cutoff, rows);
                 if (final)
                 {
+                    var history = await Task.Run(() => LiveSignInProbe.CaptureTimelineHistory(target, session));
+                    var captured = DateTimeOffset.UtcNow;
+                    if (!LiveSignInProbe.ValidWindow(startedUtc, cutoff, captured) ||
+                        Math.Abs((captured - startedUtc - clock.Elapsed).TotalSeconds) > 5)
+                        throw new InvalidOperationException("Clock changed during final capture.");
+                    output.Text = AuthenticationTimeline.Format(startedUtc, cutoff, captured, rows, history) +
+                        Environment.NewLine + Environment.NewLine + LiveSignInProbe.Format(app, startedUtc, cutoff, rows);
                     status.Text = T("Monitoring ended. Review channel coverage and test actual sign-in separately.",
                         "Наблюдение завершено. Проверьте полноту журналов и фактический вход отдельно.",
                         "הניטור הסתיים. בדוק כיסוי יומנים וכניסה בפועל בנפרד.");
                     break;
                 }
+                output.Text = LiveSignInProbe.Format(app, startedUtc, cutoff, rows);
                 if (stopUtc is not null || clock.Elapsed >= LiveSignInProbe.Duration) continue;
                 var remaining = LiveSignInProbe.Duration - clock.Elapsed;
                 if (remaining <= TimeSpan.Zero) continue;
