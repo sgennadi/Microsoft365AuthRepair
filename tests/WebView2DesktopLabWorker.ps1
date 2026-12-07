@@ -123,6 +123,7 @@ try {
             $receipt.context_reverified=(TestContext) -and ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ieq $ExpectedExeHash)
             if ($receipt.enterprise.active -ceq 'ACTIVE_RDP_VERIFIED' -and
                 $receipt.enterprise.disconnected -ceq 'DISCONNECTED_RDP_VERIFIED' -and
+                $receipt.enterprise.fslogix_scm -ceq 'MISSING_VERIFIED' -and
                 $receipt.enterprise.odfc_registry -ceq 'SYNTHETIC_REAL_HKCU_4_PASS' -and
                 $receipt.enterprise.registry_cleanup -and $receipt.context_reverified) {
                 $receipt.outcome='WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED'

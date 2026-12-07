@@ -417,7 +417,14 @@ internal static class RootCauseAnalyzer
                 var unknown = Run(DesktopEnvironmentSnapshot.Unknown,
                     subscription with { SharedActivation = SharedComputerActivationEvidence.Unknown });
                 var fallback = Run(normalDesktop with { ProfileReason = "TEMP_PROFILE_RECORDED" }, null);
-                if (combined.Candidates.Length != 0 ||
+                var stopped = normalDesktop with
+                    { FsLogixService = new("frxsvc", "PRESENT", "AUTOMATIC", "STOPPED", "OK", "OK") };
+                var service = Run(stopped, null);
+                if (service.Candidates.Length != 0 || !HasPrefix(service, "FSLogix — ") ||
+                    service.SeparateChecks.Length != 1 + stopped.ReviewFindings().Length ||
+                    Run(stopped, null, fresh: false).SeparateChecks.Length != 0 ||
+                    Run(stopped, null, own: false).SeparateChecks.Length != 0 ||
+                    combined.Candidates.Length != 0 ||
                     combined.SeparateChecks.Length != 1 + failure.ReviewFindings().Length + conflict.ReviewFindings().Length ||
                     !HasPrefix(combined, "FSLogix — ") || !HasPrefix(combined, "SCA — ") ||
                     policy.Candidates.Length != 1 || policy.Candidates[0].Area != RootCauseArea.AccessPolicy ||

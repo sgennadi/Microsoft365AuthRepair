@@ -18,11 +18,43 @@ internal sealed record DesktopEnvironmentSnapshot(
         "UNKNOWN", "UNKNOWN", "UNKNOWN");
 
     internal WtsSessionEvidence Wts { get; init; } = WtsSessionEvidence.Unknown;
+    internal WamServiceRow FsLogixService { get; init; } = WamServiceProbe.UnknownFsLogixService;
     internal string ProfileReason { get; init; } = "UNKNOWN";
     internal string OdfcMachineReason { get; init; } = "UNKNOWN";
     internal string OdfcUserReason { get; init; } = "UNKNOWN";
 
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
+
+    // Service configuration/status and registry registration are distinct
+    // observations, not an atomic view of SCM or a container attachment test.
+    private string? ServiceFinding()
+    {
+        var service = FsLogixService;
+        bool enabled = ProfileEnabled == "ENABLED" || OdfcEnabled == "ENABLED";
+        bool missing = service.Presence == "MISSING" &&
+            service.ConfigEvidence == "MISSING" && service.StatusEvidence == "MISSING";
+        bool present = service.Presence == "PRESENT" &&
+            (service.ConfigEvidence == "OK" || service.StatusEvidence == "OK");
+        if (missing && (enabled || ServiceRegistration == "PRESENT") ||
+            present && ServiceRegistration == "NOT_DETECTED")
+            return T("FSLogix service and recorded configuration/registration disagree. Ask IT to verify installation and current configuration. Do not install or start the service automatically.",
+                "Служба FSLogix и записанная конфигурация или регистрация не согласуются. Проверьте с IT установку и текущую конфигурацию. Не устанавливайте и не запускайте службу автоматически.",
+                "שירות FSLogix והתצורה או הרישום המתועדים אינם תואמים. בדוק עם IT את ההתקנה והתצורה הנוכחית. אין להתקין או להפעיל את השירות אוטומטית.");
+        if (!enabled || !present) return null;
+        if (service.ConfigEvidence == "OK" && service.Startup == "DISABLED")
+            return T("A container feature is explicitly enabled but the FSLogix service startup is disabled. Review intended configuration with IT; no startup changes.",
+                "Функция контейнеров явно включена, но запуск службы FSLogix отключён. Сверьте настройки с IT; тип запуска не изменяется.",
+                "תכונת מכולה מופעלת במפורש אך הפעלת שירות FSLogix מושבתת. בדוק את התצורה עם IT; אין שינוי סוג הפעלה.");
+        if (service.StatusEvidence == "OK" && service.Runtime is ("STOPPED" or "PAUSED"))
+            return T("A container feature is explicitly enabled but the service was observed stopped or paused. Review the service and session logs with IT; do not restart it.",
+                "Функция контейнеров явно включена, но служба остановлена или приостановлена по результату проверки. Проверьте службу и журналы сеанса с IT; не перезапускайте её.",
+                "תכונת מכולה מופעלת במפורש אך השירות נצפה כעצור או מושהה. בדוק עם IT את השירות ויומני ההפעלה; אין להפעילו מחדש.");
+        if (service.StatusEvidence == "OK" && service.Runtime is ("START_PENDING" or "STOP_PENDING" or "CONTINUE_PENDING" or "PAUSE_PENDING"))
+            return T("FSLogix service is in a transitional state. Repeat Check after stabilization before considering identity repair.",
+                "Служба FSLogix находится в переходном состоянии. Повторите Check после стабилизации до рассмотрения ремонта авторизации.",
+                "שירות FSLogix במצב מעבר. חזור על Check לאחר התייצבות לפני שקילת תיקון זהות.");
+        return null;
+    }
 
     // No success classification. This is advisory interpretation of records,
     // which may refer to an earlier session or configuration.
@@ -32,6 +64,7 @@ internal sealed record DesktopEnvironmentSnapshot(
     {
         if (Context != "CURRENT_USER") return [];
         var messages = new List<string>();
+        if (ServiceFinding() is { } service) messages.Add(service);
         var states = new[] { ProfileRecord, OdfcMachineRecord, OdfcUserRecord };
         var reasons = new[] { ProfileReason, OdfcMachineReason, OdfcUserReason };
         if (states.Contains("OPEN_ATTACH_ERROR_RECORDED"))
@@ -80,6 +113,9 @@ internal sealed record DesktopEnvironmentSnapshot(
         "Session protocol: " + Protocol,
         Wts.Format(),
         "FSLogix service registration: " + ServiceRegistration,
+        T("FSLogix service (SCM, read only)", "Служба FSLogix (SCM, только чтение)", "שירות FSLogix (SCM, קריאה בלבד)") +
+            ": " + FsLogixService.Presence + " | " + FsLogixService.Startup + " | " + FsLogixService.Runtime +
+            " | config=" + FsLogixService.ConfigEvidence + "; status=" + FsLogixService.StatusEvidence,
         "Profile Enabled: " + ProfileEnabled,
         "ODFC Enabled: " + OdfcEnabled,
         "Profile RoamIdentity: " + RoamIdentity,
@@ -251,6 +287,7 @@ internal static class DesktopEnvironmentProbe
                 profileRecord.Status, odfcRecord.Status, userRecord.Status)
             {
                 Wts = WtsSessionProbe.Capture(session),
+                FsLogixService = WamServiceProbe.ReadFsLogixService(),
                 ProfileReason = profileRecord.Reason,
                 OdfcMachineReason = odfcRecord.Reason,
                 OdfcUserReason = userRecord.Reason
@@ -267,11 +304,13 @@ internal static class DesktopEnvironmentProbe
         var snapshot = Capture(UserScopeSupport.Resolve());
         Console.WriteLine(string.Join("|", new[]
         {
-            "DESKTOP_ENV_V1", snapshot.Context, snapshot.Protocol, snapshot.Wts.CurrentState,
+            "DESKTOP_ENV_V2", snapshot.Context, snapshot.Protocol, snapshot.Wts.CurrentState,
             snapshot.Wts.OtherAccountLabel, snapshot.ServiceRegistration,
             snapshot.ProfileEnabled, snapshot.OdfcEnabled, snapshot.RoamIdentity,
             snapshot.ProfileRecord, snapshot.ProfileReason, snapshot.OdfcMachineRecord,
-            snapshot.OdfcMachineReason, snapshot.OdfcUserRecord, snapshot.OdfcUserReason
+            snapshot.OdfcMachineReason, snapshot.OdfcUserRecord, snapshot.OdfcUserReason,
+            snapshot.FsLogixService.Presence, snapshot.FsLogixService.Startup, snapshot.FsLogixService.Runtime,
+            snapshot.FsLogixService.ConfigEvidence, snapshot.FsLogixService.StatusEvidence
         }));
         return snapshot.Context == "CURRENT_USER" ? 0 : 2;
     }
@@ -314,7 +353,25 @@ internal static class DesktopEnvironmentProbe
                 var temporary = baseline with { ProfileReason = "TEMP_PROFILE_RECORDED" };
                 var group = baseline with { ProfileReason = "EXCLUDED_GROUP_RECORDED" };
                 var roaming = baseline with { RoamIdentity = "ENABLED" };
-                var reviews = new[] { baseline.Review(), fixture.Review(), limit.Review(), temporary.Review(), group.Review(), roaming.Review() };
+                var running = new WamServiceRow("frxsvc", "PRESENT", "AUTOMATIC", "RUNNING", "OK", "OK");
+                var missing = new WamServiceRow("frxsvc", "MISSING", "UNKNOWN", "UNKNOWN", "MISSING", "MISSING");
+                var stopped = baseline with { FsLogixService = running with { Runtime = "STOPPED" } };
+                var disabled = baseline with { FsLogixService = running with { Startup = "DISABLED" } };
+                var pending = baseline with { FsLogixService = running with { Runtime = "START_PENDING" } };
+                var conflict = baseline with { FsLogixService = missing };
+                var absent = baseline with { FsLogixService = missing, ServiceRegistration = "NOT_DETECTED", ProfileEnabled = "NOT_SET", OdfcEnabled = "NOT_SET" };
+                var unknownService = baseline with { FsLogixService = running with { Runtime = "UNKNOWN", StatusEvidence = "ACCESS_DENIED" } };
+                if ((baseline with { FsLogixService = running }).ReviewFindings().Length != 0 ||
+                    absent.ReviewFindings().Length != 0 || unknownService.ReviewFindings().Length != 0 ||
+                    (stopped with { ProfileEnabled = "NOT_SET", OdfcEnabled = "NOT_SET" }).ReviewFindings().Length != 0 ||
+                    (stopped with { Context = "UNVERIFIED" }).ReviewFindings().Length != 0 ||
+                    (stopped with { FsLogixService = running with { Runtime = "STOPPED", StatusEvidence = "ACCESS_DENIED" } }).ReviewFindings().Length != 0 ||
+                    (baseline with { ServiceRegistration = "NOT_DETECTED", FsLogixService = running }).ReviewFindings().Length != 1 ||
+                    (baseline with { FsLogixService = running with { Runtime = "UNKNOWN", StatusEvidence = "ACCESS_DENIED", Startup = "DISABLED" } }).ReviewFindings().Length != 1 ||
+                    !stopped.Format().Contains("PRESENT | AUTOMATIC | STOPPED | config=OK; status=OK", StringComparison.Ordinal))
+                    return false;
+                var reviews = new[] { baseline.Review(), fixture.Review(), limit.Review(), temporary.Review(), group.Review(), roaming.Review(),
+                    stopped.Review(), disabled.Review(), pending.Review(), conflict.Review() };
                 if (reviews.Distinct(StringComparer.Ordinal).Count() != reviews.Length ||
                     !texts.Add(fixture.Format()) || !fixture.Format().Contains("OPEN_ATTACH_ERROR_RECORDED", StringComparison.Ordinal) ||
                     !unknown.Format().Contains("UNKNOWN", StringComparison.Ordinal) ||

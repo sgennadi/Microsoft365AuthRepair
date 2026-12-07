@@ -152,14 +152,35 @@ internal static class WamServiceProbe
             ? "ACCESS_DENIED" : "UNAVAILABLE");
         var rows = new List<WamServiceRow>();
         foreach (var name in Names)
-        {
-            var (config, ce) = ReadConfig(manager, name);
-            var (runtime, se) = ReadStatus(manager, name);
-            string presence = ce == "OK" || se == "OK" ? "PRESENT" :
-                ce == "MISSING" && se == "MISSING" ? "MISSING" : "UNKNOWN";
-            rows.Add(new(name, presence, config, runtime, ce, se));
-        }
+            rows.Add(ReadOne(manager, name));
         return new(rows);
+    }
+
+    private static WamServiceRow ReadOne(ServiceHandle manager, string name)
+    {
+        var (config, ce) = ReadConfig(manager, name);
+        var (runtime, se) = ReadStatus(manager, name);
+        string presence = ce == "OK" || se == "OK" ? "PRESENT" :
+            ce == "MISSING" && se == "MISSING" ? "MISSING" : "UNKNOWN";
+        return new(name, presence, config, runtime, ce, se);
+    }
+
+    // Separate from the WAM worker and its fixed protocol/core health gate.
+    // Only this fixed local service; the same query-only access rights.
+    internal static WamServiceRow UnknownFsLogixService { get; } = Unknown("frxsvc", "UNAVAILABLE");
+
+    internal static WamServiceRow ReadFsLogixService()
+    {
+        const string name = "frxsvc";
+        try
+        {
+            using var manager = OpenSCManager(null, null, ScManagerConnect);
+            if (manager.IsInvalid)
+                return Unknown(name, Marshal.GetLastWin32Error() == ErrorAccessDenied
+                    ? "ACCESS_DENIED" : "UNAVAILABLE");
+            return ReadOne(manager, name);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return UnknownFsLogixService; }
     }
 
     internal static int RunReadOnlyWorker()

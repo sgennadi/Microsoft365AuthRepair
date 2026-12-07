@@ -1,9 +1,9 @@
 # Only the fresh limited-user RDP lab worker may call this fixture.
-# Real WTS queries; synthetic HKCU ODFC records only. No FSLogix install,
+# Real WTS and query-only SCM observations; synthetic HKCU ODFC records only. No FSLogix install,
 # driver, service, HKLM, profile container or cloud sign-in changes.
 function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
     $r=[ordered]@{
-        active='NOT_RUN'; disconnected='NOT_RUN'; fslogix_service='UNKNOWN';
+        active='NOT_RUN'; disconnected='NOT_RUN'; fslogix_service='UNKNOWN'; fslogix_scm='UNVERIFIED';
         odfc_registry='NOT_RUN'; registry_cleanup=$false; container_verified=$false
         disconnected_protocol='UNKNOWN'; last_wts_state='UNKNOWN'; disconnected_attempts=0;
         observation_failure='NONE'
@@ -28,7 +28,7 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
                 $r.observation_failure='WORKER_RESULT'; throw 'Observation unverified.'
             }
             $line=$stdout.Result.TrimEnd([char[]]@(13,10))
-            if ($line -cnotmatch '\ADESKTOP_ENV_V1(?:\|[A-Z][A-Z0-9_]{0,63}){14}\z') {
+            if ($line -cnotmatch '\ADESKTOP_ENV_V2(?:\|[A-Z][A-Z0-9_]{0,63}){19}\z') {
                 $r.observation_failure='PROTOCOL_FORMAT'; throw 'Invalid categorical observation.'
             }
             $fields=$line.Split('|')
@@ -37,12 +37,25 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
                 ($RequireRdp -and $fields[2] -cne 'RDP')) {
                 $r.observation_failure='CONTEXT_OR_PROTOCOL'; throw 'Actual user context or required protocol not verified.'
             }
+            if ($fields[15] -cnotin @('PRESENT','MISSING','UNKNOWN') -or
+                $fields[16] -cnotin @('BOOT','SYSTEM','AUTOMATIC','MANUAL','DISABLED','UNKNOWN') -or
+                $fields[17] -cnotin @('STOPPED','START_PENDING','STOP_PENDING','RUNNING','CONTINUE_PENDING','PAUSE_PENDING','PAUSED','UNKNOWN') -or
+                $fields[18] -cnotin @('OK','MISSING','ACCESS_DENIED','UNAVAILABLE') -or
+                $fields[19] -cnotin @('OK','MISSING','ACCESS_DENIED','UNAVAILABLE') -or
+                ($fields[18] -cne 'OK' -and $fields[16] -cne 'UNKNOWN') -or
+                ($fields[19] -cne 'OK' -and $fields[17] -cne 'UNKNOWN')) {
+                $r.observation_failure='SCM_PROTOCOL'; throw 'Invalid service observation.'
+            }
             $r.observation_failure='NONE'
             return ,$fields
         } finally {
             if (-not $child.HasExited) {$child.Kill(); [void]$child.WaitForExit(3000)}
             $child.Dispose()
         }
+    }
+    function TestAbsentScm([string[]]$fields) {
+        return ($fields[15] -ceq 'MISSING' -and $fields[16] -ceq 'UNKNOWN' -and
+            $fields[17] -ceq 'UNKNOWN' -and $fields[18] -ceq 'MISSING' -and $fields[19] -ceq 'MISSING')
     }
     try {
         $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
@@ -53,10 +66,11 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
         if ($base[3] -cne 'ACTIVE') {throw 'Active WTS state not verified.'}
         $r.active='ACTIVE_RDP_VERIFIED'
         $r.fslogix_service=$base[5]
-        if ($base[5] -cne 'NOT_DETECTED' -or $base[13] -cne 'NO_RECORD') {
+        if ($base[5] -cne 'NOT_DETECTED' -or $base[13] -cne 'NO_RECORD' -or -not (TestAbsentScm $base)) {
             $r.odfc_registry='BLOCKED_EXISTING_OR_UNKNOWN_FSLOGIX'
             return [pscustomobject]$r
         }
+        $r.fslogix_scm='MISSING_VERIFIED'
         $root=[Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser,[Microsoft.Win32.RegistryView]::Registry64)
         $key=$null; $created=$false
         try {
@@ -74,7 +88,7 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
                 $key.SetValue('Status',$sample.Value,[Microsoft.Win32.RegistryValueKind]$sample.Kind)
                 $key.SetValue('Reason',$sample.Reason,[Microsoft.Win32.RegistryValueKind]::DWord)
                 $actual=Observe
-                if ($actual[5] -cne 'NOT_DETECTED' -or $actual[13] -cne $sample.Status -or
+                if ($actual[5] -cne 'NOT_DETECTED' -or -not (TestAbsentScm $actual) -or $actual[13] -cne $sample.Status -or
                     $actual[14] -cne $sample.ExpectedReason) {throw 'Production HKCU fixture mismatch.'}
             }
             $r.odfc_registry='SYNTHETIC_REAL_HKCU_4_PASS'
@@ -88,7 +102,8 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
             }
             $root.Dispose()
         }
-        if (-not $r.registry_cleanup -or (Observe)[13] -cne 'NO_RECORD') {throw 'Registry fixture cleanup not verified.'}
+        $clean=Observe
+        if (-not $r.registry_cleanup -or $clean[13] -cne 'NO_RECORD' -or -not (TestAbsentScm $clean)) {throw 'Registry fixture cleanup or service absence not verified.'}
         $ready=Join-Path $PSScriptRoot 'result\disconnect.ready'
         [IO.File]::WriteAllText($ready,'READY')
         $clock=[Diagnostics.Stopwatch]::StartNew()
@@ -104,7 +119,7 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
                 $sample=Observe $false
                 $r.last_wts_state=$sample[3]
                 $r.disconnected_protocol=$sample[2]
-                if ($sample[3] -ceq 'DISCONNECTED') {
+                if ($sample[3] -ceq 'DISCONNECTED' -and (TestAbsentScm $sample)) {
                     $r.disconnected='DISCONNECTED_RDP_VERIFIED'
                     break
                 }
