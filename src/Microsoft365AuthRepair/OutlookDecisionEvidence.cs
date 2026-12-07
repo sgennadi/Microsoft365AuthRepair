@@ -83,6 +83,30 @@ internal static class OutlookDecisionEvidence
             "הפעל Check שוב בהפעלת המשתמש המושפע ללא הרשאות מנהל. נתוני חלון חלקיים אינם מצדיקים תיקון.")
     };
 
+    // For an explicitly reported Loading symptom and successful same-account
+    // browser trial, these fresh, selected-client observations warrant a
+    // window/startup check before component review. No cause is inferred.
+    // Unknown evidence and an ordinary responsive window do not suppress a
+    // concrete independent Runtime finding. Repeated sign-in prompts have
+    // their own route and must not be treated as Loading.
+    internal static OutlookWindowState? LoadingWindowFirst(SignInScenarioEvidence evidence,
+        OutlookProcessSnapshot? snapshot)
+    {
+        if (evidence.Outlook is not (OutlookSymptom.ClassicLoading or OutlookSymptom.NewLoading) ||
+            evidence.Browser != SignInTrial.Works ||
+            SelectedState(evidence, snapshot) is not { } selected ||
+            selected.State is not (OutlookWindowState.RepeatedTimeout or OutlookWindowState.NoMainWindow
+                or OutlookWindowState.NotObserved or OutlookWindowState.MixedOrChanging))
+            return null;
+        return selected.State;
+    }
+
+    internal static string? LoadingWindowGuidance(SignInScenarioEvidence evidence,
+        OutlookProcessSnapshot? snapshot) =>
+        LoadingWindowFirst(evidence, snapshot) is { } state
+            ? Observation(evidence, snapshot) + Environment.NewLine + Next(state)
+            : null;
+
     internal static SmartRepairDecision Enrich(SmartRepairDecision decision,
         SignInScenarioEvidence evidence, OutlookProcessSnapshot? snapshot)
     {

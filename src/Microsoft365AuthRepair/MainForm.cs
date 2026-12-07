@@ -1030,7 +1030,7 @@ internal sealed partial class MainForm : Form
             appSignInReportedWorking, lastReportedApplication, lastReportedTrial, awaitingAppSignInCheck,
             post, diagnosticStartedUtc, own ? RecentRepairAdvice.ForDecision(lastRecentHistory,
                 decision.Action, evaluated, AppSignInAttribution.Target(signInScenario)) : null,
-            evaluated, own ? lastRecentHistory : null);
+            evaluated, own ? lastRecentHistory : null, own ? lastOutlookProcesses : null);
         using var viewer = new RecoveryPlanForm(plan);
         viewer.ShowDialog(this);
     }

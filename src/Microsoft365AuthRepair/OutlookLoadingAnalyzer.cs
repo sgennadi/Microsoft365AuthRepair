@@ -22,7 +22,8 @@ internal static class OutlookLoadingAnalyzer
 
     // Called only after SmartRepairEngine's existing higher-priority gates.
     internal static SmartRepairDecision Review(WamHealthResult wam,
-        SignInScenarioEvidence evidence, WebView2RuntimeSnapshot? runtime)
+        SignInScenarioEvidence evidence, WebView2RuntimeSnapshot? runtime,
+        OutlookProcessSnapshot? processes = null)
     {
         var description = Describe(evidence.Outlook);
         SmartRepairDecision Advice(SmartRepairAction action, string title, string next) =>
@@ -90,12 +91,25 @@ internal static class OutlookLoadingAnalyzer
 
         if (wam.Signals.Any(x => x.Key == "BrokerPlugin" && x.State == WamSignalState.Good) &&
             WebView2RuntimeProbe.NeedsReview(runtime))
+        {
+            if (OutlookDecisionEvidence.LoadingWindowFirst(evidence, processes) is not null)
+                return new(SmartRepairAction.ReviewOutlook,
+                    T("Review Outlook startup or window first", "Сначала проверьте запуск или окно Outlook", "בדוק תחילה את הפעלת Outlook או החלון"),
+                    description + Environment.NewLine + T(
+                        "A separate local WebView2 finding remains relevant; it does not establish the cause of the observed window state.",
+                        "Отдельный локальный признак WebView2 остаётся актуальным, но не объясняет причину наблюдаемого состояния окна.",
+                        "ממצא WebView2 מקומי נפרד עדיין רלוונטי; הוא אינו מוכיח את הסיבה למצב החלון.") +
+                        Environment.NewLine + WebView2RuntimeProbe.ReviewText(runtime),
+                    T("First review the selected client's current window/startup and refresh Check. If Loading persists, review WebView2 Tools and any separately approved isolated initialization test. Do not force-close the client, reinstall Runtime or reset identity based on these observations.",
+                        "Сначала проверьте текущее окно или запуск выбранного клиента и повторите Check. Если Loading сохраняется, проверьте WebView2 Tools и отдельно согласованный тест запуска. Не завершайте клиент принудительно, не переустанавливайте Runtime и не сбрасывайте авторизацию на основании этих наблюдений.",
+                        "בדוק תחילה את מצב החלון או הפעלת היישום שנבחר וחזור על Check. אם הטעינה נמשכת, בדוק כלי WebView2 ובדיקת אתחול מבודדת שאושרה בנפרד. אין לסגור בכוח, להתקין מחדש Runtime או לאפס זהות על סמך תצפיות אלו."), false, false);
             return new(SmartRepairAction.ReviewWebView2,
                 T("Review WebView2 for New Outlook", "Проверьте WebView2 для New Outlook", "בדוק WebView2 עבור New Outlook"),
                 description + Environment.NewLine + WebView2RuntimeProbe.ReviewText(runtime),
                 T("Use WebView2 Tools for a fresh check and explicitly confirmed isolated initialization test. Do not reinstall shared Runtime or reset identity automatically.",
                     "Используйте WebView2 Tools для свежей проверки и отдельно подтверждённого теста запуска. Не переустанавливайте общий Runtime и не сбрасывайте авторизацию автоматически.",
                     "פתח כלי WebView2 לבדיקה חדשה ולאתחול מבודד באישור מפורש. אין להתקין מחדש Runtime או לאפס זהות אוטומטית."), false, false);
+        }
 
         return Advice(SmartRepairAction.ReviewOutlook,
             T("Investigate New Outlook separately", "Проверьте New Outlook отдельно", "בדוק New Outlook בנפרד"),
@@ -128,6 +142,80 @@ internal static class OutlookLoadingAnalyzer
         var broker = healthy with { Signals = [new("BrokerPlugin", "", "", WamSignalState.Attention)] };
         var prior = newLoading with { Reregister = RepairAttempt.StillFails, Reset = RepairAttempt.StillFails,
             ErrorCode = "AADSTS70008", ClassicOutlook = SignInTrial.Fails, NewOutlook = SignInTrial.Fails };
+        // Exercise the integrated review and the same Recovery Plan. No
+        // existing infrastructure, user, policy or history gate is bypassed.
+        SmartRepairDecision WithWindow(SignInScenarioEvidence s, OutlookProcessSnapshot? snapshot,
+            bool complete = true, bool own = true, bool working = false, RepairPreflight? pre = null) =>
+            SmartRepairEngine.EvaluateScenario(healthy, null, pre ?? ready, own, null,
+                s, complete, working, runtime, snapshot);
+        var now = new DateTimeOffset(2026, 12, 7, 20, 0, 0, TimeSpan.Zero);
+        var previousLanguage = UiStrings.Language;
+        try
+        {
+            foreach (string language in new[] { "en", "ru", "he" })
+            {
+                UiStrings.Language = language;
+                foreach (var state in Enum.GetValues<OutlookWindowState>())
+                {
+                    var snapshot = new OutlookProcessSnapshot(OutlookWindowState.Responsive, state);
+                    bool first = state is OutlookWindowState.RepeatedTimeout or OutlookWindowState.NoMainWindow
+                        or OutlookWindowState.NotObserved or OutlookWindowState.MixedOrChanging;
+                    var decision = WithWindow(newLoading, snapshot);
+                    if (decision.SafeToOfferRepair || decision.NeedsAdminReview ||
+                        decision.Action != (first ? SmartRepairAction.ReviewOutlook : SmartRepairAction.ReviewWebView2) ||
+                        !decision.Explanation.Contains(WebView2RuntimeProbe.ReviewText(runtime), StringComparison.Ordinal) ||
+                        (OutlookDecisionEvidence.LoadingWindowFirst(newLoading, snapshot) is not null) != first ||
+                        WithWindow(newLoading with { Outlook = OutlookSymptom.NewSignInLoop }, snapshot).Action != SmartRepairAction.ReviewWebView2)
+                        return false;
+
+                    RecoveryPlan Plan(SignInScenarioEvidence scenario, DateTimeOffset started,
+                        bool own = true, bool complete = true, bool awaiting = false,
+                        RecentRepairHint? history = null, SmartRepairDecision? selected = null) =>
+                        RecoveryPlan.Build(selected ?? decision, scenario, own, complete, false,
+                            SignInApplication.Unspecified, SignInTrial.Unknown, awaiting, false,
+                            started, history, now, null, snapshot);
+                    var instruction = Plan(newLoading, now).Steps.SingleOrDefault(x => x.Stage == RecoveryStage.TargetedReview)?.Instruction;
+                    var guidance = OutlookDecisionEvidence.LoadingWindowGuidance(newLoading, snapshot);
+                    if (instruction is null || first && (guidance is null || !instruction.Contains(guidance, StringComparison.Ordinal)) ||
+                        !first && guidance is not null)
+                        return false;
+                    if (first && guidance is { } text)
+                    {
+                        var prohibited = new[]
+                        {
+                            Plan(newLoading, now.AddMinutes(-3)),
+                            Plan(newLoading, now, own: false),
+                            Plan(newLoading, now, complete: false),
+                            Plan(newLoading, now, awaiting: true),
+                            Plan(newLoading, now, history: new(now.AddMinutes(-1), "WAM", RecentRepairState.CommandFailed)),
+                            Plan(newLoading with { Browser = SignInTrial.Fails }, now),
+                            Plan(newLoading with { ClassicOutlook = SignInTrial.Fails }, now),
+                            Plan(newLoading, now, selected: decision with { NeedsAdminReview = true })
+                        };
+                        if (prohibited.Any(p => p.Steps.Where(x => x.Stage == RecoveryStage.TargetedReview)
+                            .Any(x => x.Instruction.Contains(text, StringComparison.Ordinal)))) return false;
+                    }
+                }
+            }
+        }
+        finally { UiStrings.Language = previousLanguage; }
+        var hung = new OutlookProcessSnapshot(OutlookWindowState.Responsive, OutlookWindowState.RepeatedTimeout);
+        if (WithWindow(newLoading, null).Action != SmartRepairAction.ReviewWebView2 ||
+            WithWindow(newLoading with { Browser = SignInTrial.Fails }, hung).Action != SmartRepairAction.ReviewSignInError ||
+            WithWindow(newLoading with { ErrorCode = "AADSTS53003" }, hung).Action != SmartRepairAction.ReviewSignInError ||
+            WithWindow(newLoading with { Reset = RepairAttempt.Queued }, hung).Action != SmartRepairAction.ReviewRepairHistory ||
+            WithWindow(newLoading, hung, own: false).Action != SmartRepairAction.ReviewSession ||
+            WithWindow(newLoading, hung, complete: false).SafeToOfferRepair ||
+            WithWindow(newLoading, hung, working: true).Action != SmartRepairAction.None ||
+            WithWindow(newLoading, hung, pre: ready with { MicrosoftLoginReachable = false }).Action != SmartRepairAction.ReviewNetwork ||
+            OutlookDecisionEvidence.LoadingWindowFirst(newLoading with { ClassicOutlook = SignInTrial.Fails }, hung) is not null ||
+            OutlookDecisionEvidence.LoadingWindowFirst(newLoading with { NewOutlook = SignInTrial.Works }, hung) is not null ||
+            OutlookDecisionEvidence.LoadingWindowFirst(newLoading with { Browser = SignInTrial.Unknown }, hung) is not null ||
+            OutlookDecisionEvidence.LoadingWindowFirst(newLoading with { Outlook = OutlookSymptom.ClassicLoading }, hung) is not null ||
+            OutlookDecisionEvidence.LoadingWindowFirst(newLoading with { Outlook = OutlookSymptom.ClassicLoading },
+                hung with { Classic = OutlookWindowState.NoMainWindow }) != OutlookWindowState.NoMainWindow)
+            return false;
+
         return Route(newLoading, SmartRepairAction.ReviewOutlook) &&
             Route(newLoading with { Outlook = OutlookSymptom.NewSignInLoop }, SmartRepairAction.ReviewOutlook) &&
             Route(classic, SmartRepairAction.ReviewOutlook, web: runtime) &&

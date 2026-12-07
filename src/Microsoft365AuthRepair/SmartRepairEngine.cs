@@ -376,7 +376,7 @@ internal static class SmartRepairEngine
         // remain authoritative.
         if (evidence.HasOutlookScenario)
             return ClassicOutlookReview.Enrich(OutlookDecisionEvidence.Enrich(
-                OutlookLoadingAnalyzer.Review(wam, evidence, webView2), evidence, outlookProcesses),
+                OutlookLoadingAnalyzer.Review(wam, evidence, webView2, outlookProcesses), evidence, outlookProcesses),
                 evidence, classicOutlook);
 
         // Keep earlier explicit error, history and infrastructure gates.

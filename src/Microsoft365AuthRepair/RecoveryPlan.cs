@@ -77,7 +77,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         return SignInApplication.Unspecified;
     }
 
-    private static string OutlookSequence(SignInApplication target, SmartRepairAction action)
+    private static string OutlookSequence(SignInApplication target, SmartRepairAction action, string? windowFirst = null)
     {
         string first = target == SignInApplication.ClassicOutlook
             ? T("1) Review Classic profile selection and Autodiscover settings in Outlook Tools. Preserve all profiles and PST/OST files.",
@@ -90,7 +90,11 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
                 : T("1) Review the New Outlook package and WebView2 in the affected desktop. Unknown registration is not proof of corruption.",
                     "1) Проверьте пакет New Outlook и WebView2 в проблемном сеансе. Неизвестная регистрация не доказывает повреждение.",
                     "1) בדוק את חבילת New Outlook ואת WebView2 בהפעלה המושפעת. רישום לא ידוע אינו הוכחה לנזק.");
-        return first + Environment.NewLine + T(
+        string prefix = windowFirst is null ? "" : T(
+            "Before reviewing components, review the current window/startup:", "Перед проверкой компонентов уточните состояние окна или запуска:", "לפני בדיקת רכיבים, בדוק את מצב החלון או ההפעלה:") +
+            Environment.NewLine + windowFirst + Environment.NewLine + T(
+            "Continue with the following only if the symptom persists after a fresh Check.", "Продолжайте только если после нового Check симптом сохраняется.", "המשך רק אם התסמין נמשך לאחר Check חדש.") + Environment.NewLine;
+        return prefix + first + Environment.NewLine + T(
             "2) Stop if the browser trial fails, the account or session changes, policy blocks the action, or evidence is inconclusive. Review with IT; no automatic reset.",
             "2) Остановитесь при ошибке в браузере, смене аккаунта или сеанса, блокировке политикой либо неполных данных. Проверьте с IT; без автоматического сброса.",
             "2) עצור אם הבדיקה בדפדפן נכשלת, החשבון או ההפעלה משתנים, מדיניות חוסמת או המידע אינו מספיק. בדוק עם IT; ללא איפוס אוטומטי.") +
@@ -170,7 +174,8 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         bool ownLimitedContext, bool completeScan, bool reportedWorking,
         SignInApplication reportedApp, SignInTrial reportedTrial,
         bool awaitingSignIn, bool postCheckComplete, DateTimeOffset scanStarted, RecentRepairHint? history,
-        DateTimeOffset? evaluatedUtc = null, RecentRepairSnapshot? historySnapshot = null)
+        DateTimeOffset? evaluatedUtc = null, RecentRepairSnapshot? historySnapshot = null,
+        OutlookProcessSnapshot? loadingProcesses = null)
     {
         var steps = new List<RecoveryPlanStep>();
         void Add(RecoveryStage stage, RecoveryStageState state, string instruction) => steps.Add(new(stage, state, instruction));
@@ -265,7 +270,9 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
                     "תחילה בדוק את אותו חשבון בדפדפן, תעד את התוצאה בתסמיני כניסה וניסיונות וחזור על Check. אל תשנה עדיין את הלקוח."));
                 return Finish();
             }
-            Add(RecoveryStage.TargetedReview, RecoveryStageState.Conditional, OutlookSequence(target, decision.Action));
+            string? windowFirst = decision.Action == SmartRepairAction.ReviewOutlook
+                ? OutlookDecisionEvidence.LoadingWindowGuidance(scenario, loadingProcesses) : null;
+            Add(RecoveryStage.TargetedReview, RecoveryStageState.Conditional, OutlookSequence(target, decision.Action, windowFirst));
         }
         var appTarget = canOfferSequence ? ScopedTeamsOrOneDrive(decision, scenario) : SignInApplication.Unspecified;
         if (appTarget != SignInApplication.Unspecified)
