@@ -240,6 +240,7 @@ internal static class Program
                         advancedSecurity.SelfTest),
                     ("User scope", UserScopeSupport.SelfTest),
                     ("Observed parallel same-user sessions", RepairSessionScope.SelfTest),
+                    ("WAM cross-session mutex naming, contention and abandonment", WamRepairLease.SelfTest),
                     ("Scheduled worker resource", Scheduling.SelfTest),
                     ("Native scheduler fixed plan, bounded protocol and own-task guards", NativeTaskScheduler.SelfTest),
                     ("Protected worker maintenance rules", ScheduledWorkerMaintenance.SelfTest),

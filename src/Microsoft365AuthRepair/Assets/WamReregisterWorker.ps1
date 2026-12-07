@@ -22,6 +22,7 @@ $markerCreated = $false
 $validatedTarget = $false
 $alreadyAttempted = $false
 $writer = $null
+$repairMutex = $null
 $errors = 0
 $stage = 'Validate user'
 function Format-Failure($record) {
@@ -142,6 +143,36 @@ function Assert-NoObservedSessionConflict([int] $session, [string] $sid) {
         throw 'Conflicting current or parallel same-user Explorer shell observed. Review Windows sessions before identity repair.'
     }
 }
+# Same name as native EXE. Global is machine-wide, not distributed.
+function Get-WamRepairMutexName([string] $sid) {
+    if ($sid.Length -gt 184 -or $sid -cnotmatch '\AS-1-[0-9]+(?:-[0-9]+)+\z') {
+        throw 'Current account SID is unavailable.'
+    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hex = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($sid))).Replace('-','').ToLowerInvariant()
+        return ('Global\Microsoft365AuthRepair.WamRepair.v1.' + $hex)
+    } finally { $sha.Dispose() }
+}
+function Enter-WamRepairMutex([string] $sid) {
+    $name = Get-WamRepairMutexName $sid
+    try { $handle = [Threading.Mutex]::new($false, $name) }
+    catch { throw 'WAM repair lock unavailable; no repair started.' }
+    try {
+        try { $entered = $handle.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] {
+            $handle.ReleaseMutex()
+            throw 'Previous WAM repair may have been interrupted. Review repair history and run Check before retrying.'
+        }
+        catch { throw 'WAM repair lock unavailable; no repair started.' }
+        if (-not $entered) { throw 'Another WAM repair is running for this Windows account. No repair started.' }
+        return $handle
+    } catch { $handle.Dispose(); throw }
+}
+function Exit-WamRepairMutex([Threading.Mutex] $handle) {
+    try { $handle.ReleaseMutex() }
+    finally { $handle.Dispose() }
+}
 function Assert-AppsClosed([int] $session) {
     $names = @('WINWORD','EXCEL','POWERPNT','OUTLOOK','ONENOTE','MSACCESS','MSPUB',
         'VISIO','WINPROJ','Teams','ms-teams','olk','OneDrive')
@@ -207,6 +238,8 @@ try {
         $writer = New-Object IO.StreamWriter($stream)
         $writer.AutoFlush = $true
         Write-Stage 'INFO' ('Run=' + $RunId + '; action=' + $Action + '; session=' + $session + '; current account only.')
+        $stage = 'WAM concurrency guard'
+        $repairMutex = Enter-WamRepairMutex $actualSid
         $stage = 'Preflight'
         $manifest = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'SystemApps\Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy\AppxManifest.xml'
         if (-not [IO.File]::Exists($manifest)) { throw 'System AAD BrokerPlugin manifest is not present.' }
@@ -487,6 +520,10 @@ public static class AuthRepairFixedUserTargets
     try { Write-Stage 'ERROR' $detail } catch { }
     [Console]::Error.WriteLine($detail)
 } finally {
+    if ($null -ne $repairMutex) {
+        try { Exit-WamRepairMutex $repairMutex }
+        catch { $rc = 2; [Console]::Error.WriteLine('WAM repair lock release failed; review repair history.') }
+    }
     if ($markerCreated -and $rc -ne 0) {
         try {
             $failed = Join-Path $markers ($RunId + '.failed')

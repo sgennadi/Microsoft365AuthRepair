@@ -281,6 +281,16 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           & ./tests/Test-PowerShellSessionGuardFixtures.ps1 -WorkerPath ./src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1
+      - name: WAM concurrency fixtures (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/Test-WamConcurrencyFixtures.ps1 -WorkerPath ./src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1
+      - name: WAM concurrency fixtures (PowerShell 7)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & ./tests/Test-WamConcurrencyFixtures.ps1 -WorkerPath ./src/Microsoft365AuthRepair/Assets/WamReregisterWorker.ps1
       - name: Smoke-test x64 GUI initialization
         shell: pwsh
         run: |

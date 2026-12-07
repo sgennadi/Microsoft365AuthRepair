@@ -28,6 +28,7 @@ internal static class Repair
         RepairSessionScope.RequireNoObservedConflict();
 
         using var log = new RepairLog(quiet, runId);
+        using var repairLease = WamRepairLease.Enter();
         log.Info($"Microsoft 365 Auth Repair {Version}, session={session}, account={Environment.UserDomainName}\\{Environment.UserName}");
         log.Warn("FULL RESET: Microsoft/Office sign-in caches will be deleted from this user only. Applications may require sign-in again.");
 
@@ -100,6 +101,7 @@ internal static class Repair
         var session = Identity.SessionId();
         RepairSessionScope.RequireNoObservedConflict();
         using var log = new RepairLog(quiet, runId);
+        using var repairLease = WamRepairLease.Enter();
         log.Info("Scope: current execution user only. All-profile scheduling requires administrator rights; the worker deliberately uses the target user's interactive token.");
         log.Warn("DEEP WAM REPAIR (TokenBroker): Microsoft generic credentials and three identity caches will be removed for this user; sign-in will be required again.");
         var manifest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
@@ -217,6 +219,7 @@ internal static class Repair
         Identity.RequireInteractiveUser();
         RepairSessionScope.RequireNoObservedConflict();
         using var log = new RepairLog(quiet, runId);
+        using var repairLease = WamRepairLease.Enter();
         var manifest = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "SystemApps", "Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy", "AppxManifest.xml");
         if (!File.Exists(manifest))
