@@ -5,10 +5,13 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
     $r=[ordered]@{
         active='NOT_RUN'; disconnected='NOT_RUN'; fslogix_service='UNKNOWN';
         odfc_registry='NOT_RUN'; registry_cleanup=$false; container_verified=$false
+        disconnected_protocol='UNKNOWN'; last_wts_state='UNKNOWN'; disconnected_attempts=0;
+        observation_failure='NONE'
     }
-    function Observe {
-        if (-not (TestContext) -or (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash -ine $ExpectedHash) {
-            throw 'Context or binary changed.'
+    function Observe([bool]$RequireRdp=$true) {
+        if (-not (TestContext)) { $r.observation_failure='CONTEXT'; throw 'Context changed or temporarily unavailable.' }
+        if ((Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash -ine $ExpectedHash) {
+            $r.observation_failure='PACKAGE'; throw 'Binary changed.'
         }
         $si=[Diagnostics.ProcessStartInfo]::new($Exe)
         $si.Arguments='--read-only-desktop-environment'
@@ -16,16 +19,25 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
         $si.RedirectStandardOutput=$true
         $si.RedirectStandardError=$true
         $child=[Diagnostics.Process]::Start($si)
-        if (-not $child) {throw 'Observation process unavailable.'}
+        if (-not $child) {$r.observation_failure='START'; throw 'Observation process unavailable.'}
         try {
             $stdout=$child.StandardOutput.ReadToEndAsync(); $stderr=$child.StandardError.ReadToEndAsync()
-            if (-not $child.WaitForExit(10000)) {throw 'Observation deadline.'}
+            if (-not $child.WaitForExit(10000)) {$r.observation_failure='DEADLINE'; throw 'Observation deadline.'}
             if (-not $stdout.Wait(2000) -or -not $stderr.Wait(2000) -or
-                $child.ExitCode -ne 0 -or $stderr.Result.Length -ne 0 -or $stdout.Result.Length -gt 1024) {throw 'Observation unverified.'}
+                $child.ExitCode -ne 0 -or $stderr.Result.Length -ne 0 -or $stdout.Result.Length -gt 1024) {
+                $r.observation_failure='WORKER_RESULT'; throw 'Observation unverified.'
+            }
             $line=$stdout.Result.TrimEnd([char[]]@(13,10))
-            if ($line -cnotmatch '\ADESKTOP_ENV_V1(?:\|[A-Z][A-Z0-9_]{0,63}){14}\z') {throw 'Invalid categorical observation.'}
+            if ($line -cnotmatch '\ADESKTOP_ENV_V1(?:\|[A-Z][A-Z0-9_]{0,63}){14}\z') {
+                $r.observation_failure='PROTOCOL_FORMAT'; throw 'Invalid categorical observation.'
+            }
             $fields=$line.Split('|')
-            if ($fields[1] -cne 'CURRENT_USER' -or $fields[2] -cne 'RDP') {throw 'Actual RDP user context not verified.'}
+            if ($fields[1] -cne 'CURRENT_USER' -or $fields[2] -cnotin @('RDP','CONSOLE','LEGACY','UNKNOWN') -or
+                $fields[3] -cnotin @('ACTIVE','CONNECTED','CONNECTING','SHADOW','DISCONNECTED','IDLE','LISTEN','RESET','DOWN','INITIALIZING','UNKNOWN') -or
+                ($RequireRdp -and $fields[2] -cne 'RDP')) {
+                $r.observation_failure='CONTEXT_OR_PROTOCOL'; throw 'Actual user context or required protocol not verified.'
+            }
+            $r.observation_failure='NONE'
             return ,$fields
         } finally {
             if (-not $child.HasExited) {$child.Kill(); [void]$child.WaitForExit(3000)}
@@ -80,14 +92,30 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
         $ready=Join-Path $PSScriptRoot 'result\disconnect.ready'
         [IO.File]::WriteAllText($ready,'READY')
         $clock=[Diagnostics.Stopwatch]::StartNew()
+        # The original active RDP session has already been independently
+        # attributed to this disposable user. A disconnected session may
+        # report a different/unavailable client protocol. Still require
+        # the same limited user context, exact binary, and WTS DISCONNECTED.
+        # The parent independently verifies the same owned session state.
         do {
             Start-Sleep -Milliseconds 500
-            $sample=Observe
-            if ($sample[3] -ceq 'DISCONNECTED') {
-                $r.disconnected='DISCONNECTED_RDP_VERIFIED'
-                break
+            $r.disconnected_attempts++
+            try {
+                $sample=Observe $false
+                $r.last_wts_state=$sample[3]
+                $r.disconnected_protocol=$sample[2]
+                if ($sample[3] -ceq 'DISCONNECTED') {
+                    $r.disconnected='DISCONNECTED_RDP_VERIFIED'
+                    break
+                }
+            } catch {
+                if ($r.observation_failure -ceq 'PACKAGE') {throw}
+                # Allow transient observations during disconnect. Never
+                # count a failed or missing sample as a pass.
+                if ($r.observation_failure -ceq 'NONE') {$r.observation_failure='EXCEPTION'}
             }
         } while ($clock.Elapsed.TotalSeconds -lt 25)
+        if ($r.disconnected -cne 'DISCONNECTED_RDP_VERIFIED') {$r.disconnected='UNVERIFIED'}
     } catch {
         if ($r.active -ceq 'NOT_RUN') {$r.active='UNVERIFIED'}
         if ($r.odfc_registry -ceq 'NOT_RUN') {$r.odfc_registry='UNVERIFIED'}

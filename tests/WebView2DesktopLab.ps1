@@ -92,6 +92,16 @@ function Verify-Receipt {
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             $r=Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
             Write-Host ('LAB_RECEIPT='+($r | ConvertTo-Json -Compress -Depth 8))
+            $parentDisconnected=$false
+            if ($mode -ceq 'baseline' -and $disconnected) {
+                try {
+                    $state=[LabShell]::OwnedState($session,$name,$env:COMPUTERNAME,$runnerSession)
+                    $owned=@(Owners | Where-Object {$_.Session -eq $session})
+                    $parentDisconnected=($state -eq 4 -and $owned.Count -gt 0 -and
+                        @($owned | Where-Object {$_.Sid -ne $testSid}).Count -eq 0)
+                    Write-Host "LAB_PARENT_WTS_STATE=$state; OWNED_DISCONNECTED_VERIFIED=$parentDisconnected"
+                } catch {Write-Host 'LAB_PARENT_WTS_STATE=UNKNOWN; OWNED_DISCONNECTED_VERIFIED=False'}
+            }
             if ($mode -ceq 'hidpi') {
                 # Export complete, bounded synthetic diagnostics even on a
                 # failing geometry gate, after verifying context and package.
@@ -123,7 +133,7 @@ function Verify-Receipt {
                 $r.outlook.fixture_c_classic -cne 'RepeatedTimeout' -or $r.outlook.fixture_c_modern -cne 'RepeatedTimeout' -or
                 $r.outlook.final_classic -cne 'NotObserved' -or $r.outlook.final_modern -cne 'NotObserved' -or
                 $r.outlook.outlook_outcome -cne 'SYNTHETIC_WINDOW_OBSERVATIONS_VERIFIED' -or
-                -not $disconnected -or $r.enterprise.active -cne 'ACTIVE_RDP_VERIFIED' -or
+                -not $disconnected -or -not $parentDisconnected -or $r.enterprise.active -cne 'ACTIVE_RDP_VERIFIED' -or
                 $r.enterprise.disconnected -cne 'DISCONNECTED_RDP_VERIFIED' -or
                 $r.enterprise.fslogix_service -cne 'NOT_DETECTED' -or
                 $r.enterprise.odfc_registry -cne 'SYNTHETIC_REAL_HKCU_4_PASS' -or
@@ -346,6 +356,15 @@ public static class LabShell {
    }
    return result.ToArray();
   } finally { if(p!=IntPtr.Zero)WTSFreeMemory(p); }
+ }
+ public static int OwnedState(int session,string name,string domain,int runner) {
+  if(session<=0||session==runner||Array.IndexOf(OwnedSessions(name,domain,runner),session)<0)return -1;
+  IntPtr p=IntPtr.Zero; int n;
+  try {
+   if(!WTSQuerySessionInformation(IntPtr.Zero,session,8,out p,out n)||p==IntPtr.Zero||n!=4)return -1;
+   int state=Marshal.ReadInt32(p);
+   return Array.IndexOf(OwnedSessions(name,domain,runner),session)>=0?state:-1;
+  } finally {if(p!=IntPtr.Zero)WTSFreeMemory(p);}
  }
  public static bool EndOwnedSession(int session,string name,string domain,int runner) {
   if(session<=0||session==runner||Array.IndexOf(OwnedSessions(name,domain,runner),session)<0)return false;
