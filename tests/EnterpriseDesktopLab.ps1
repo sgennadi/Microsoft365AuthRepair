@@ -28,7 +28,7 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
                 $r.observation_failure='WORKER_RESULT'; throw 'Observation unverified.'
             }
             $line=$stdout.Result.TrimEnd([char[]]@(13,10))
-            if ($line -cnotmatch '\ADESKTOP_ENV_V2(?:\|[A-Z][A-Z0-9_]{0,63}){19}\z') {
+            if ($line -cnotmatch '\ADESKTOP_ENV_V3(?:\|[A-Z][A-Z0-9_]{0,63}){22}\z') {
                 $r.observation_failure='PROTOCOL_FORMAT'; throw 'Invalid categorical observation.'
             }
             $fields=$line.Split('|')
@@ -45,6 +45,12 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
                 ($fields[18] -cne 'OK' -and $fields[16] -cne 'UNKNOWN') -or
                 ($fields[19] -cne 'OK' -and $fields[17] -cne 'UNKNOWN')) {
                 $r.observation_failure='SCM_PROTOCOL'; throw 'Invalid service observation.'
+            }
+            $errorCategories=@('UNKNOWN','NO_RECORD','NOT_EVALUATED','NOT_SET','UNRECOGNIZED','ZERO_RECORDED',
+                'ACCESS_DENIED_RECORDED','SHARING_OR_LOCK_RECORDED','PATH_NOT_FOUND_RECORDED',
+                'NETWORK_PATH_RECORDED','NETWORK_INTERRUPTED_RECORDED','CAPACITY_RECORDED','OTHER_ERROR_RECORDED')
+            if ($fields[20] -cnotin $errorCategories -or $fields[21] -cnotin $errorCategories -or $fields[22] -cnotin $errorCategories) {
+                $r.observation_failure='ERROR_PROTOCOL'; throw 'Invalid categorical error observation.'
             }
             $r.observation_failure='NONE'
             return ,$fields
@@ -66,7 +72,7 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
         if ($base[3] -cne 'ACTIVE') {throw 'Active WTS state not verified.'}
         $r.active='ACTIVE_RDP_VERIFIED'
         $r.fslogix_service=$base[5]
-        if ($base[5] -cne 'NOT_DETECTED' -or $base[13] -cne 'NO_RECORD' -or -not (TestAbsentScm $base)) {
+        if ($base[5] -cne 'NOT_DETECTED' -or $base[13] -cne 'NO_RECORD' -or $base[22] -cne 'NO_RECORD' -or -not (TestAbsentScm $base)) {
             $r.odfc_registry='BLOCKED_EXISTING_OR_UNKNOWN_FSLOGIX'
             return [pscustomobject]$r
         }
@@ -80,18 +86,24 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
             $created=$true
             if ($null -eq $key) {throw 'Registry fixture unavailable.'}
             foreach ($sample in @(
-                @{Value=0;Kind='DWord';Reason=7;Status='SUCCESS_RECORDED';ExpectedReason='TEMP_PROFILE_RECORDED'},
-                @{Value=11;Kind='DWord';Reason=0;Status='OPEN_ATTACH_ERROR_RECORDED';ExpectedReason='NOT_EVALUATED'},
-                @{Value=25;Kind='DWord';Reason=0;Status='SESSION_LIMIT_RECORDED';ExpectedReason='NOT_EVALUATED'},
-                @{Value='1';Kind='String';Reason=0;Status='UNRECOGNIZED';ExpectedReason='NOT_EVALUATED'}
+                @{Value=0;Kind='DWord';Reason=7;Error=32;ErrorKind='DWord';Status='SUCCESS_RECORDED';ExpectedReason='TEMP_PROFILE_RECORDED';ExpectedError='NOT_EVALUATED'},
+                @{Value=11;Kind='DWord';Reason=0;Error=32;ErrorKind='DWord';Status='OPEN_ATTACH_ERROR_RECORDED';ExpectedReason='NOT_EVALUATED';ExpectedError='SHARING_OR_LOCK_RECORDED'},
+                @{Value=12;Kind='DWord';Reason=0;Error=5;ErrorKind='DWord';Status='OPEN_ATTACH_ERROR_RECORDED';ExpectedReason='NOT_EVALUATED';ExpectedError='ACCESS_DENIED_RECORDED'},
+                @{Value=25;Kind='DWord';Reason=0;Error=$null;ErrorKind='DWord';Status='SESSION_LIMIT_RECORDED';ExpectedReason='NOT_EVALUATED';ExpectedError='NOT_SET'},
+                @{Value=27;Kind='DWord';Reason=0;Error=53;ErrorKind='DWord';Status='OTHER_DOCUMENTED_ERROR_RECORDED';ExpectedReason='NOT_EVALUATED';ExpectedError='NETWORK_PATH_RECORDED'},
+                @{Value=9;Kind='DWord';Reason=0;Error=112;ErrorKind='DWord';Status='OTHER_DOCUMENTED_ERROR_RECORDED';ExpectedReason='NOT_EVALUATED';ExpectedError='CAPACITY_RECORDED'},
+                @{Value=11;Kind='DWord';Reason=0;Error='32';ErrorKind='String';Status='OPEN_ATTACH_ERROR_RECORDED';ExpectedReason='NOT_EVALUATED';ExpectedError='UNRECOGNIZED'},
+                @{Value='1';Kind='String';Reason=0;Error=32;ErrorKind='DWord';Status='UNRECOGNIZED';ExpectedReason='NOT_EVALUATED';ExpectedError='NOT_EVALUATED'}
             )) {
                 $key.SetValue('Status',$sample.Value,[Microsoft.Win32.RegistryValueKind]$sample.Kind)
                 $key.SetValue('Reason',$sample.Reason,[Microsoft.Win32.RegistryValueKind]::DWord)
+                if ($null -eq $sample.Error) {$key.DeleteValue('Error',$false)}
+                else {$key.SetValue('Error',$sample.Error,[Microsoft.Win32.RegistryValueKind]$sample.ErrorKind)}
                 $actual=Observe
                 if ($actual[5] -cne 'NOT_DETECTED' -or -not (TestAbsentScm $actual) -or $actual[13] -cne $sample.Status -or
-                    $actual[14] -cne $sample.ExpectedReason) {throw 'Production HKCU fixture mismatch.'}
+                    $actual[14] -cne $sample.ExpectedReason -or $actual[22] -cne $sample.ExpectedError) {throw 'Production HKCU fixture mismatch.'}
             }
-            $r.odfc_registry='SYNTHETIC_REAL_HKCU_4_PASS'
+            $r.odfc_registry='SYNTHETIC_REAL_HKCU_8_PASS'
         } finally {
             if ($null -ne $key) {$key.Dispose()}
             if ($created) {
@@ -103,7 +115,7 @@ function Invoke-EnterpriseDesktopLab([string]$Exe,[string]$ExpectedHash) {
             $root.Dispose()
         }
         $clean=Observe
-        if (-not $r.registry_cleanup -or $clean[13] -cne 'NO_RECORD' -or -not (TestAbsentScm $clean)) {throw 'Registry fixture cleanup or service absence not verified.'}
+        if (-not $r.registry_cleanup -or $clean[13] -cne 'NO_RECORD' -or $clean[22] -cne 'NO_RECORD' -or -not (TestAbsentScm $clean)) {throw 'Registry fixture cleanup or service absence not verified.'}
         $ready=Join-Path $PSScriptRoot 'result\disconnect.ready'
         [IO.File]::WriteAllText($ready,'READY')
         $clock=[Diagnostics.Stopwatch]::StartNew()

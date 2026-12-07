@@ -23,6 +23,9 @@ internal sealed record DesktopEnvironmentSnapshot(
     internal string ProfileReason { get; init; } = "UNKNOWN";
     internal string OdfcMachineReason { get; init; } = "UNKNOWN";
     internal string OdfcUserReason { get; init; } = "UNKNOWN";
+    internal string ProfileError { get; init; } = "UNKNOWN";
+    internal string OdfcMachineError { get; init; } = "UNKNOWN";
+    internal string OdfcUserError { get; init; } = "UNKNOWN";
 
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
 
@@ -67,6 +70,14 @@ internal sealed record DesktopEnvironmentSnapshot(
         var messages = new List<string>();
         if (ServiceFinding() is { } service) messages.Add(service);
         messages.AddRange(Storage.ReviewFindings(ProfileEnabled, OdfcEnabled));
+        foreach (var (label, status, error) in new[]
+        {
+            ("Profile", ProfileRecord, ProfileError),
+            ("ODFC machine", OdfcMachineRecord, OdfcMachineError),
+            ("ODFC user", OdfcUserRecord, OdfcUserError)
+        })
+            if (FsLogixRecordedError.Guidance(status, error) is { } guidance)
+                messages.Add(label + " — " + guidance);
         var states = new[] { ProfileRecord, OdfcMachineRecord, OdfcUserRecord };
         var reasons = new[] { ProfileReason, OdfcMachineReason, OdfcUserReason };
         if (states.Contains("OPEN_ATTACH_ERROR_RECORDED"))
@@ -122,9 +133,9 @@ internal sealed record DesktopEnvironmentSnapshot(
         "ODFC Enabled: " + OdfcEnabled,
         "Profile RoamIdentity: " + RoamIdentity,
         Storage.Format(),
-        "Profile record (current user): " + ProfileRecord + " / " + ProfileReason,
-        "ODFC machine record (current user): " + OdfcMachineRecord + " / " + OdfcMachineReason,
-        "ODFC user record: " + OdfcUserRecord + " / " + OdfcUserReason,
+        "Profile record (current user): " + ProfileRecord + " / " + ProfileReason + " | Error: " + ProfileError,
+        "ODFC machine record (current user): " + OdfcMachineRecord + " / " + OdfcMachineReason + " | Error: " + OdfcMachineError,
+        "ODFC user record: " + OdfcUserRecord + " / " + OdfcUserReason + " | Error: " + OdfcUserError,
         Review(),
         T("Registry records are hints and can be stale or shared across this user's sessions. RDP is not proof of RDS/AVD/VDI topology. Missing or inaccessible records, policy defaults, and recorded success do not verify a mounted or healthy container.",
             "Записи реестра — признаки: они могут быть устаревшими или общими для сеансов этого пользователя. RDP не доказывает топологию RDS/AVD/VDI. Отсутствие записи, отказ доступа, значения по умолчанию и записанный успех не подтверждают подключение или исправность контейнера.",
@@ -213,23 +224,32 @@ internal static class DesktopEnvironmentProbe
         return value is int number && key.GetValueKind(name) == RegistryValueKind.DWord ? number : null;
     }
 
-    private static (string Status, string Reason) ReadRecord(RegistryKey root, string path)
+    private static (string Status, string Reason, string Error) ReadRecord(RegistryKey root, string path)
     {
         try
         {
             using var key = root.OpenSubKey(path, writable: false);
-            if (key is null) return ("NO_RECORD", "NO_RECORD");
+            if (key is null) return ("NO_RECORD", "NO_RECORD", "NO_RECORD");
             var raw = key.GetValue("Status", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
             var category = Classify(raw, raw is null ? null : key.GetValueKind("Status"), Status);
-            if (raw is not int number || !ReasonApplicable(number) || category == "UNRECOGNIZED")
-                return (category, "NOT_EVALUATED");
+            if (raw is not int number || category is "UNRECOGNIZED" or "NOT_SET")
+                return (category, "NOT_EVALUATED", "NOT_EVALUATED");
+            if (number is >= 1 and <= 28)
+            {
+                string error = FsLogixRecordedError.Read(key, number);
+                return ReadDword(key, "Status") == number
+                    ? (category, "NOT_EVALUATED", error) : ("UNKNOWN", "UNKNOWN", "UNKNOWN");
+            }
+            if (!ReasonApplicable(number)) return (category, "NOT_EVALUATED", "NOT_EVALUATED");
             // Detect a changing Status around the Reason read. Equal samples
             // are not an atomic transaction or evidence of a current attach.
+            // A stale Error value is never interpreted for a normal Status.
             var value = key.GetValue("Reason", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
             var reason = Classify(value, value is null ? null : key.GetValueKind("Reason"), Reason);
-            return ReadDword(key, "Status") == number ? (category, reason) : ("UNKNOWN", "UNKNOWN");
+            return ReadDword(key, "Status") == number
+                ? (category, reason, "NOT_EVALUATED") : ("UNKNOWN", "UNKNOWN", "UNKNOWN");
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { return ("UNKNOWN", "UNKNOWN"); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return ("UNKNOWN", "UNKNOWN", "UNKNOWN"); }
     }
 
     private static string Classify(object? value, RegistryValueKind? kind, Func<int, string> classifier) =>
@@ -294,7 +314,10 @@ internal static class DesktopEnvironmentProbe
                 Storage = FsLogixStorageProbe.Read(machine),
                 ProfileReason = profileRecord.Reason,
                 OdfcMachineReason = odfcRecord.Reason,
-                OdfcUserReason = userRecord.Reason
+                OdfcUserReason = userRecord.Reason,
+                ProfileError = profileRecord.Error,
+                OdfcMachineError = odfcRecord.Error,
+                OdfcUserError = userRecord.Error
             };
             return Own(target, session, sid) ? result : DesktopEnvironmentSnapshot.Unknown;
         }
@@ -308,13 +331,14 @@ internal static class DesktopEnvironmentProbe
         var snapshot = Capture(UserScopeSupport.Resolve());
         Console.WriteLine(string.Join("|", new[]
         {
-            "DESKTOP_ENV_V2", snapshot.Context, snapshot.Protocol, snapshot.Wts.CurrentState,
+            "DESKTOP_ENV_V3", snapshot.Context, snapshot.Protocol, snapshot.Wts.CurrentState,
             snapshot.Wts.OtherAccountLabel, snapshot.ServiceRegistration,
             snapshot.ProfileEnabled, snapshot.OdfcEnabled, snapshot.RoamIdentity,
             snapshot.ProfileRecord, snapshot.ProfileReason, snapshot.OdfcMachineRecord,
             snapshot.OdfcMachineReason, snapshot.OdfcUserRecord, snapshot.OdfcUserReason,
             snapshot.FsLogixService.Presence, snapshot.FsLogixService.Startup, snapshot.FsLogixService.Runtime,
-            snapshot.FsLogixService.ConfigEvidence, snapshot.FsLogixService.StatusEvidence
+            snapshot.FsLogixService.ConfigEvidence, snapshot.FsLogixService.StatusEvidence,
+            snapshot.ProfileError, snapshot.OdfcMachineError, snapshot.OdfcUserError
         }));
         return snapshot.Context == "CURRENT_USER" ? 0 : 2;
     }

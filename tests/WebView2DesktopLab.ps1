@@ -137,7 +137,7 @@ function Verify-Receipt {
                 $r.enterprise.disconnected -cne 'DISCONNECTED_RDP_VERIFIED' -or
                 $r.enterprise.fslogix_service -cne 'NOT_DETECTED' -or
                 $r.enterprise.fslogix_scm -cne 'MISSING_VERIFIED' -or
-                $r.enterprise.odfc_registry -cne 'SYNTHETIC_REAL_HKCU_4_PASS' -or
+                $r.enterprise.odfc_registry -cne 'SYNTHETIC_REAL_HKCU_8_PASS' -or
                 $r.enterprise.registry_cleanup -ne $true -or $r.enterprise.container_verified -ne $false -or
                 $r.outcome -cne 'WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED') { throw 'Production worker or context not verified.' }
             return

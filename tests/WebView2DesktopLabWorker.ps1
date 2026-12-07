@@ -124,7 +124,7 @@ try {
             if ($receipt.enterprise.active -ceq 'ACTIVE_RDP_VERIFIED' -and
                 $receipt.enterprise.disconnected -ceq 'DISCONNECTED_RDP_VERIFIED' -and
                 $receipt.enterprise.fslogix_scm -ceq 'MISSING_VERIFIED' -and
-                $receipt.enterprise.odfc_registry -ceq 'SYNTHETIC_REAL_HKCU_4_PASS' -and
+                $receipt.enterprise.odfc_registry -ceq 'SYNTHETIC_REAL_HKCU_8_PASS' -and
                 $receipt.enterprise.registry_cleanup -and $receipt.context_reverified) {
                 $receipt.outcome='WEBVIEW2_DPAPI_AND_OUTLOOK_FIXTURES_VERIFIED'
             } else {$receipt.outcome='ENTERPRISE_DESKTOP_NOT_VERIFIED'}
