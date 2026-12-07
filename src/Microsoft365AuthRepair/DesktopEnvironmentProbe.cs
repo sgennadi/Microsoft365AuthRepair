@@ -17,6 +17,7 @@ internal sealed record DesktopEnvironmentSnapshot(
         "UNVERIFIED", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN", "UNKNOWN",
         "UNKNOWN", "UNKNOWN", "UNKNOWN");
 
+    internal WtsSessionEvidence Wts { get; init; } = WtsSessionEvidence.Unknown;
     internal string ProfileReason { get; init; } = "UNKNOWN";
     internal string OdfcMachineReason { get; init; } = "UNKNOWN";
     internal string OdfcUserReason { get; init; } = "UNKNOWN";
@@ -77,6 +78,7 @@ internal sealed record DesktopEnvironmentSnapshot(
         T("REMOTE DESKTOP / FSLOGIX — READ ONLY", "УДАЛЁННЫЙ РАБОЧИЙ СТОЛ / FSLOGIX — ТОЛЬКО ЧТЕНИЕ", "שולחן עבודה מרוחק / FSLOGIX — קריאה בלבד"),
         "Context: " + Context,
         "Session protocol: " + Protocol,
+        Wts.Format(),
         "FSLogix service registration: " + ServiceRegistration,
         "Profile Enabled: " + ProfileEnabled,
         "ODFC Enabled: " + OdfcEnabled,
@@ -248,6 +250,7 @@ internal static class DesktopEnvironmentProbe
                 ReadValue(machine, Profiles, "RoamIdentity", Flag, "NOT_SET"),
                 profileRecord.Status, odfcRecord.Status, userRecord.Status)
             {
+                Wts = WtsSessionProbe.Capture(session),
                 ProfileReason = profileRecord.Reason,
                 OdfcMachineReason = odfcRecord.Reason,
                 OdfcUserReason = userRecord.Reason
