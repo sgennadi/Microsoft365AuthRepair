@@ -162,13 +162,88 @@ internal static class FsLogixStorageProbe
         {
             using var key = machine.OpenSubKey(profile ? Profiles : Odfc, writable: false);
             if (key is null) return FsLogixStorageRow.Unset;
-            return new(ReadLocation(key, "VHDLocations"), ReadLocation(key, "CCDLocations"),
-                ReadScalar(key, true, profile), ReadScalar(key, false, profile));
+            return ReadValues(key, profile);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return FsLogixStorageRow.Unknown; }
     }
 
+    private static FsLogixStorageRow ReadValues(RegistryKey key, bool profile) =>
+        new(ReadLocation(key, "VHDLocations"), ReadLocation(key, "CCDLocations"),
+            ReadScalar(key, true, profile), ReadScalar(key, false, profile));
+
     internal static FsLogixStorageSnapshot Read(RegistryKey machine) => new(ReadRow(machine, true), ReadRow(machine, false));
+
+    // Explicit self-test only. Real native reads of synthetic values in a
+    // unique disposable HKCU key, never the production FSLogix namespace.
+    // Read back through a read-only handle; delete only our own test key.
+    private static bool NativeRegistrySelfTest()
+    {
+        string path = @"Software\Microsoft365AuthRepair-StorageFixture-" + Guid.NewGuid().ToString("N");
+        const string sentinel = "fixture-private-location-never-export";
+        bool created = false, passed = false, cleaned = false;
+        try
+        {
+            using (var existing = Registry.CurrentUser.OpenSubKey(path, writable: false))
+                if (existing is not null) return false;
+            using (var key = Registry.CurrentUser.CreateSubKey(path, writable: true))
+            {
+                if (key is null) return false;
+                created = true;
+                if (ReadValues(key, true) != FsLogixStorageRow.Unset) return false;
+                key.SetValue("VHDLocations", sentinel, RegistryValueKind.String);
+                key.SetValue("CCDLocations", new[] { sentinel, sentinel + "-2" }, RegistryValueKind.MultiString);
+                key.SetValue("VolumeType", "vhdx", RegistryValueKind.String);
+                key.SetValue("ProfileType", 3, RegistryValueKind.DWord);
+                key.SetValue("VHDAccessMode", 2, RegistryValueKind.DWord);
+                key.Flush();
+            }
+            using (var reader = Registry.CurrentUser.OpenSubKey(path, writable: false))
+            {
+                if (reader is null) return false;
+                var p = ReadValues(reader, true);
+                var o = ReadValues(reader, false);
+                if (p != new FsLogixStorageRow("STRING_TYPE_SET", "MULTI_STRING_TYPE_SET", "VHDX", "RW_OR_RO_FALLBACK") ||
+                    o != (p with { Mode = "LOCAL_DIFFERENCE_DISK" }) ||
+                    p.LocationConfiguration != "BOTH_SET" ||
+                    new FsLogixStorageSnapshot(p, o).Format().Contains(sentinel, StringComparison.Ordinal))
+                    return false;
+            }
+            using (var key = Registry.CurrentUser.OpenSubKey(path, writable: true))
+            {
+                if (key is null) return false;
+                key.SetValue("VHDLocations", "", RegistryValueKind.String);
+                key.SetValue("CCDLocations", 1, RegistryValueKind.DWord);
+                key.SetValue("VolumeType", sentinel, RegistryValueKind.String);
+                key.SetValue("ProfileType", "3", RegistryValueKind.String);
+                key.DeleteValue("VHDAccessMode", throwOnMissingValue: true);
+                key.Flush();
+            }
+            using (var reader = Registry.CurrentUser.OpenSubKey(path, writable: false))
+            {
+                if (reader is null) return false;
+                var p = ReadValues(reader, true);
+                var o = ReadValues(reader, false);
+                passed = p == new FsLogixStorageRow("SHORT_OR_ODD_TEXT_DATA", "UNSUPPORTED_TYPE", "UNRECOGNIZED", "UNRECOGNIZED") &&
+                    o == (p with { Mode = "NOT_SET" }) &&
+                    !new FsLogixStorageSnapshot(p, o).Format().Contains(sentinel, StringComparison.Ordinal);
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { passed = false; }
+        finally
+        {
+            if (created)
+            {
+                try
+                {
+                    Registry.CurrentUser.DeleteSubKeyTree(path, throwOnMissingSubKey: false);
+                    using var verify = Registry.CurrentUser.OpenSubKey(path, writable: false);
+                    cleaned = verify is null;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { cleaned = false; }
+            }
+        }
+        return passed && cleaned;
+    }
 
     internal static bool SelfTest()
     {
@@ -220,6 +295,6 @@ internal static class FsLogixStorageProbe
             }
         }
         finally { UiStrings.Language = old; }
-        return true;
+        return NativeRegistrySelfTest();
     }
 }
