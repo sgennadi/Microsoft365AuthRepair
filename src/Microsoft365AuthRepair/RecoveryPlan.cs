@@ -6,7 +6,7 @@ namespace Microsoft365AuthRepair;
 
 // Presentation only: never authorize or run a command or import a past
 // Microsoft account. The existing Smart Repair decision remains authoritative.
-internal enum RecoveryStage { Context, LocalCheck, History, RecommendedAction, PostCheck, AppSignIn, StillFails, TargetedReview, SyncVerification, ScopeReview }
+internal enum RecoveryStage { Context, LocalCheck, History, RecommendedAction, PostCheck, AppSignIn, StillFails, TargetedReview, SyncVerification, ScopeReview, LoadingHistory }
 internal enum RecoveryStageState { Observed, NeedsReview, Next, Conditional, UserReported, NotVerified }
 internal sealed record RecoveryPlanStep(RecoveryStage Stage, RecoveryStageState State, string Instruction);
 
@@ -19,6 +19,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         RecoveryStage.Context => T("Windows user context", "Контекст пользователя Windows", "הקשר משתמש Windows"),
         RecoveryStage.LocalCheck => T("Local diagnosis", "Локальная диагностика", "אבחון מקומי"),
         RecoveryStage.History => T("Previous operations", "Предыдущие операции", "פעולות קודמות"),
+        RecoveryStage.LoadingHistory => T("Loading: recorded recovery observations", "Loading: наблюдения восстановления", "טעינה: תצפיות התאוששות מתועדות"),
         RecoveryStage.RecommendedAction => T("Recommended action", "Рекомендованное действие", "פעולה מומלצת"),
         RecoveryStage.TargetedReview => T("Application recovery sequence", "Последовательность восстановления приложения", "סדר התאוששות היישום"),
         RecoveryStage.SyncVerification => T("OneDrive synchronization", "Синхронизация OneDrive", "סנכרון OneDrive"),
@@ -169,7 +170,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         bool ownLimitedContext, bool completeScan, bool reportedWorking,
         SignInApplication reportedApp, SignInTrial reportedTrial,
         bool awaitingSignIn, bool postCheckComplete, DateTimeOffset scanStarted, RecentRepairHint? history,
-        DateTimeOffset? evaluatedUtc = null)
+        DateTimeOffset? evaluatedUtc = null, RecentRepairSnapshot? historySnapshot = null)
     {
         var steps = new List<RecoveryPlanStep>();
         void Add(RecoveryStage stage, RecoveryStageState state, string instruction) => steps.Add(new(stage, state, instruction));
@@ -216,6 +217,13 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
                 "לא מומלץ תיקון זהות נוסף למקרה זה. יישומים אחרים וסנכרון לא אומתו."));
             return Finish();
         }
+        // This independent advisory step does not change the existing decision,
+        // repair eligibility, history stop gates, or the current sign-in result.
+        var evaluated = evaluatedUtc ?? DateTimeOffset.UtcNow;
+        if (!reportedWorking && !decision.NeedsAdminReview && historySnapshot is not null &&
+            OutlookDecisionEvidence.Fresh(scanStarted, evaluated) &&
+            LoadingHistoryReview.Build(historySnapshot, scenario, evaluated) is { } loading)
+            steps.Add(loading);
         bool appReview = decision.Action is SmartRepairAction.ReviewOutlook or SmartRepairAction.ReviewTeams
             or SmartRepairAction.ReviewOneDrive or SmartRepairAction.ReviewWebView2;
         bool priorRepairFailed = scenario.Reregister == RepairAttempt.StillFails ||

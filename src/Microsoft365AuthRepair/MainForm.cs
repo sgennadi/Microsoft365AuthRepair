@@ -1025,10 +1025,12 @@ internal sealed partial class MainForm : Form
             lastPreflight?.CurrentUserContext != false;
         bool post = lastComparison is { Result: RepairComparisonResult.Completed, FinishedUtc: { } finished,
             After: { Complete: true } } && diagnosticStartedUtc >= finished;
+        var evaluated = DateTimeOffset.UtcNow;
         var plan = RecoveryPlan.Build(decision, signInScenario, own, lastDiagnosticComplete,
             appSignInReportedWorking, lastReportedApplication, lastReportedTrial, awaitingAppSignInCheck,
             post, diagnosticStartedUtc, own ? RecentRepairAdvice.ForDecision(lastRecentHistory,
-                decision.Action, DateTimeOffset.UtcNow, AppSignInAttribution.Target(signInScenario)) : null);
+                decision.Action, evaluated, AppSignInAttribution.Target(signInScenario)) : null,
+            evaluated, own ? lastRecentHistory : null);
         using var viewer = new RecoveryPlanForm(plan);
         viewer.ShowDialog(this);
     }

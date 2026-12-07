@@ -162,6 +162,7 @@ internal static class Program
                     ("Isolated HKCU history persistence across processes, malformed rows, stale report refusal and cleanup", HistoryRegistryFixture.SelfTest),
                     ("Local repair history viewer", LocalRepairHistoryForm.SelfTest),
                     ("Recent repair advisory scope, action and supersession", RecentRepairAdvice.SelfTest),
+                    ("Outlook Loading history ordering, report timing, scope and advisory-only plan", LoadingHistoryReview.SelfTest),
                     ("Recovery plan order, partial scan and reported sign-in", RecoveryPlan.SelfTest),
                     ("Recovery plan read-only viewer", RecoveryPlanForm.SelfTest),
                     ("Outlook and Teams operation history schema and outcome validation", AppOperationHistory.SelfTest),

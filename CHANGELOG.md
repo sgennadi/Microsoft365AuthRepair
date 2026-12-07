@@ -1,6 +1,10 @@
-## 1.1.0 — Stable build (publication pending)
+## 1.1.1-preview.1 — Development (build-only)
 
-Final-version promotion of frozen development source `9b0230c8285dfb48585f5b1bff76792ce7f9d6cc`, without repair behavior changes. [Full development CI 5/5](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47846481820): real ordinary-user active and disconnected RDP, independent WTS state 4, four synthetic real HKCU FSLogix ODFC record cases and cleanup, WebView2/DPAPI and Outlook fixtures on both Windows Server 2022/2025; both 192 DPI labs passed. Exact final build and asset verification required. Actual FSLogix containers, genuine cloud sign-in and native ARM64 execution remain field checks. [Release notes](docs/releases/v1.1.0.md). Published Stable remains v1.0.14 until publication verified.
+Outlook Loading history advisory in Recovery Plan: distinguish local operation completion, first recorded failure and later reported sign-in. Only a fresh complete affected-user Check and an unambiguous latest bounded WAM/application record explicitly scoped to the selected Outlook client are accepted. Missing, malformed, overlapping or superseded history is not evidence of recovery. No new automatic repair, polling, persistence, account inference or report upload. EN/RU/HE tests added; Windows CI pending. [Development notes](docs/releases/v1.1.1-preview.1.md).
+
+## 1.1.0 — Published Stable (2026-12-07)
+
+Final-version promotion of frozen development source `9b0230c8285dfb48585f5b1bff76792ce7f9d6cc`, without repair behavior changes. [Full development CI 5/5](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47846481820): real ordinary-user active and disconnected RDP, independent WTS state 4, four synthetic real HKCU FSLogix ODFC record cases and cleanup, WebView2/DPAPI and Outlook fixtures on both Windows Server 2022/2025; both 192 DPI labs passed. Exact final build and asset verification required. Actual FSLogix containers, genuine cloud sign-in and native ARM64 execution remain field checks. [Release notes](docs/releases/v1.1.0.md). Exact [final CI](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47852859385) and [publication with independent draft asset verification](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/47892104410) passed. v1.1.0 is published Stable.
 
 ## 1.1.0-preview.1 — Development (not published)
 
