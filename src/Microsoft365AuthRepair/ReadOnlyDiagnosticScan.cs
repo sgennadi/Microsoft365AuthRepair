@@ -130,6 +130,34 @@ internal static class ReadOnlyDiagnosticScan
     private static T? Successful<T>(Task<T?> task) where T : class =>
         task.IsCompletedSuccessfully ? task.Result : null;
 
+    // Core evidence and its timing must agree at the observation boundary.
+    // A provider which was pending when the snapshot froze cannot contribute
+    // a newly completed result, even if its Task is now successful.
+    private static T? ObservedCore<T>(Task<T?> task, DiagnosticPerformanceSnapshot timing,
+        DiagnosticCoreStage stage) where T : class =>
+        timing.Stages.Any(x => x.Stage == stage && x.State != DiagnosticTimingState.Pending) &&
+        task.IsCompletedSuccessfully ? task.Result : null;
+
+    private static async Task<(bool Deadline, DiagnosticPerformanceSnapshot Timing)> AwaitCoreAsync(
+        Task completion, TimeSpan budget, CancellationToken token, DiagnosticPerformanceTracker performance)
+    {
+        bool deadline = false;
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            try { await completion.WaitAsync(budget, token).ConfigureAwait(false); }
+            catch (TimeoutException) { deadline = true; }
+            token.ThrowIfCancellationRequested();
+        }
+        finally
+        {
+            // Freeze on cancellation/failure as well. A stuck provider may
+            // outlive the caller; its later timing callbacks are ignored.
+            performance.Freeze();
+        }
+        return (deadline, performance.Freeze());
+    }
+
     private static Task Track<T>(Task<T> task, Action<bool> completed)
     {
         // Never confuse a completed but failed provider with verified data.
@@ -207,26 +235,15 @@ internal static class ReadOnlyDiagnosticScan
                 ok && tpm.Result!.UnverifiedParts.Length == 0)),
             Track(network, ok => Finished(DiagnosticCoreStage.NetworkPreflight, "NETWORK_PREFLIGHT", ok)));
 
-        bool deadlineReached = false;
-        try
-        {
-            await completion.WaitAsync(wait, cancellationToken).ConfigureAwait(false);
-        }
-        catch (TimeoutException) { deadlineReached = true; }
-        // Explicit cancel must leave the UI without publishing guessed results.
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-
+        var (deadlineReached, timing) = await AwaitCoreAsync(completion, wait, cancellationToken, performance)
+            .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        var timing = performance.Freeze();
         sectionRelay.Dispose();
         deviceRelay.Dispose();
-        var wamReport = Successful(wam);
-        var officeInfo = office.IsCompletedSuccessfully ? office.Result : null;
-        var deviceInfo = Successful(tpm);
-        var networkInfo = Successful(network);
+        var wamReport = ObservedCore(wam, timing, DiagnosticCoreStage.WamEntra);
+        var officeInfo = ObservedCore<OfficeResult>(office, timing, DiagnosticCoreStage.OfficeLicensing);
+        var deviceInfo = ObservedCore(tpm, timing, DiagnosticCoreStage.TpmBitLocker);
+        var networkInfo = ObservedCore(network, timing, DiagnosticCoreStage.NetworkPreflight);
         if (networkInfo is not null && currentDesktopUser && webView2Target is not null)
             networkInfo = networkInfo with { DesktopEnvironment = Successful(environment) ?? DesktopEnvironmentSnapshot.Unknown };
         var missing = new List<string>();
@@ -322,6 +339,58 @@ internal static class ReadOnlyDiagnosticScan
             complete.License == license && complete.Activation == activation && complete.Complete;
     }
 
+    private static bool ScanBoundarySelfTest()
+    {
+        var tracker = new DiagnosticPerformanceTracker();
+        var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completed = Task.FromResult<string?>("OBSERVED");
+        tracker.Finish(DiagnosticCoreStage.WamEntra, true);
+        var (deadline, frozen) = AwaitCoreAsync(pending.Task, TimeSpan.Zero, CancellationToken.None,
+            tracker).GetAwaiter().GetResult();
+        pending.SetResult("LATE");
+        tracker.Finish(DiagnosticCoreStage.NetworkPreflight, true);
+        if (!deadline || ObservedCore(completed, frozen, DiagnosticCoreStage.WamEntra) != "OBSERVED" ||
+            ObservedCore(pending.Task, frozen, DiagnosticCoreStage.NetworkPreflight) is not null ||
+            frozen.Stages.Single(x => x.Stage == DiagnosticCoreStage.NetworkPreflight).State != DiagnosticTimingState.Pending)
+            return false;
+
+        var cancelledTracker = new DiagnosticPerformanceTracker();
+        using var cancel = new CancellationTokenSource();
+        var blocked = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var waiting = AwaitCoreAsync(blocked.Task, TimeSpan.FromSeconds(3), cancel.Token, cancelledTracker);
+        cancel.Cancel();
+        try { waiting.GetAwaiter().GetResult(); return false; }
+        catch (OperationCanceledException) { }
+        blocked.SetResult("AFTER_CANCEL");
+        cancelledTracker.Finish(DiagnosticCoreStage.WamEntra, true);
+        var cancelled = cancelledTracker.Freeze();
+        if (ObservedCore(blocked.Task, cancelled, DiagnosticCoreStage.WamEntra) is not null)
+            return false;
+        // A completed Task does not override an already requested cancel.
+        try
+        {
+            AwaitCoreAsync(completed, TimeSpan.Zero, cancel.Token, new DiagnosticPerformanceTracker())
+                .GetAwaiter().GetResult();
+            return false;
+        }
+        catch (OperationCanceledException) { }
+
+        var inventory = new TaskCompletionSource<OfficeLicenseSnapshot?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int activationCalls = 0;
+        using var officeCancel = new CancellationTokenSource();
+        var office = CompleteOfficeAsync(inventory.Task, _ =>
+        {
+            activationCalls++;
+            return Task.FromResult<OfficeActivationHealth?>(null);
+        }, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(3), officeCancel.Token);
+        officeCancel.Cancel();
+        try { office.GetAwaiter().GetResult(); return false; }
+        catch (OperationCanceledException) { }
+        inventory.SetResult(new OfficeLicenseSnapshot(true, "Office volume / LTSC", "16.0.1.1",
+            false, false, true, null, null, null, false));
+        return activationCalls == 0;
+    }
+
     private static bool ProgressRelaySelfTest()
     {
         int value = 0;
@@ -357,7 +426,7 @@ internal static class ReadOnlyDiagnosticScan
             invocations == 1 && !ReferenceEquals(fresh, pending.Task) &&
             partialTpm.State == "FINISHED" && merged.TpmPresent == "YES" &&
             merged.OsVolumeProtection == "UNKNOWN" &&
-            AsyncProviderSelfTest() && OfficePartialSelfTest() && ProgressRelaySelfTest() &&
+            AsyncProviderSelfTest() && OfficePartialSelfTest() && ScanBoundarySelfTest() && ProgressRelaySelfTest() &&
             IsolatedDeviceProbe.SelfTest() &&
             TotalSections == 4 && MaxWaitSeconds == 60 &&
             source.WebView2 is null && source.OutlookProcesses is null && source.ClassicOutlook is null &&

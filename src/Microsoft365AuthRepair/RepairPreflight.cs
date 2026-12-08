@@ -57,6 +57,40 @@ internal static class RepairPreflightProbe
         { return new(RepairPreflightState.Unavailable, null); }
     }
 
+    private static bool RepeatAfterTimeoutSelfTest(RepairPreflight good)
+    {
+        Task<RepairPreflight?>? slot = null;
+        var pending = new TaskCompletionSource<RepairPreflight?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var original = ReadOnlyDiagnosticScan.SingleFlightAsync(ref slot, () => pending.Task);
+        try
+        {
+            var timedOut = ObserveRepairAsync(original, TimeSpan.Zero).GetAwaiter().GetResult();
+            if (timedOut.State != RepairPreflightState.TimeLimit || timedOut.Snapshot is not null)
+                return false;
+            // A different requested user context cannot attach to the old
+            // request, nor use its data to authorize an operation.
+            int duplicateStarts = 0;
+            var repeat = ReadOnlyDiagnosticScan.SingleFlightAsync(ref slot, () =>
+            {
+                duplicateStarts++;
+                return Task.FromResult<RepairPreflight?>(good with { CurrentUserContext = false });
+            });
+            var refused = ObserveRepairAsync(repeat, TimeSpan.Zero).GetAwaiter().GetResult();
+            if (refused.State != RepairPreflightState.Unavailable || refused.Snapshot is not null ||
+                duplicateStarts != 0 || !ReferenceEquals(slot, original)) return false;
+            pending.SetResult(good);
+            if (original.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult() != good)
+                return false;
+            var freshValue = good with { CurrentUserContext = false };
+            var fresh = ReadOnlyDiagnosticScan.SingleFlightAsync(ref slot,
+                () => Task.FromResult<RepairPreflight?>(freshValue));
+            var accepted = ObserveRepairAsync(fresh, TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+            return accepted.State == RepairPreflightState.Finished &&
+                accepted.Snapshot == freshValue && accepted.Snapshot.BlocksFullReset;
+        }
+        finally { pending.TrySetResult(null); }
+    }
+
     private static bool BoundedWaitSelfTest(RepairPreflight good)
     {
         var pending = new TaskCompletionSource<RepairPreflight?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -135,7 +169,7 @@ internal static class RepairPreflightProbe
         var ok = new RepairPreflight(true, true, true, false, "", null, "Reachable");
         var blocked = ok with { OfficeAppsRunning = true };
         var network = ok with { MicrosoftLoginReachable = false };
-        return BoundedWaitSelfTest(ok) && !ok.BlocksFullReset && !ok.NeedsNetworkReview &&
+        return BoundedWaitSelfTest(ok) && RepeatAfterTimeoutSelfTest(ok) && !ok.BlocksFullReset && !ok.NeedsNetworkReview &&
                blocked.BlocksFullReset && network.NeedsNetworkReview &&
                !(network with { MicrosoftLoginReachable = null }).NeedsNetworkReview &&
                (ok with { CurrentUserContext = false }).BlocksFullReset &&
