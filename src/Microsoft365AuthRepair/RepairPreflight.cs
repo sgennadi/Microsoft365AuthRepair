@@ -36,9 +36,9 @@ internal static class RepairPreflightProbe
     // Shared by Check and Repair. The slot tracks the real read, not a
     // caller's deadline; a repeated request never joins a stale read.
     internal static Task<RepairPreflight?> StartFreshAsync(bool currentUserContext,
-        CancellationToken cancellationToken = default) =>
+        CancellationToken cancellationToken = default, DiagnosticPerformanceTracker? performance = null) =>
         ReadOnlyDiagnosticScan.SingleFlightAsync(ref active, async () =>
-            await CollectAsync(currentUserContext, cancellationToken).ConfigureAwait(false));
+            await CollectAsync(currentUserContext, cancellationToken, performance).ConfigureAwait(false));
 
     internal static Task<RepairPreflightAttempt> RunForRepairAsync(bool currentUserContext) =>
         ObserveRepairAsync(StartFreshAsync(currentUserContext), TimeSpan.FromSeconds(RepairWaitSeconds));
@@ -95,23 +95,26 @@ internal static class RepairPreflightProbe
     }
 
     internal static async Task<RepairPreflight> CollectAsync(
-        bool currentUserContext, CancellationToken cancellationToken = default)
+        bool currentUserContext, CancellationToken cancellationToken = default,
+        DiagnosticPerformanceTracker? performance = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var services = WamServiceProbe.CaptureAsync(cancellationToken);
-        var profile = UserProfileHealth.CaptureAsync(currentUserContext, cancellationToken);
+        var services = DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.WamServices,
+            WamServiceProbe.CaptureAsync(cancellationToken));
+        var profile = DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.UserProfile,
+            UserProfileHealth.CaptureAsync(currentUserContext, cancellationToken));
         // Start the approved HTTPS sample independently of local WTS/policy reads.
         // Both paths must leave the UI thread even when called directly by Repair.
-        var transportTask = Task.Run(() => MicrosoftNetworkProbe.CheckLoginAsync(cancellationToken),
-            cancellationToken);
-        var local = Task.Run(() =>
+        var transportTask = DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.LoginHttps,
+            Task.Run(() => MicrosoftNetworkProbe.CheckLoginAsync(cancellationToken), cancellationToken));
+        var local = DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.LocalPreflight, Task.Run(() =>
         {
             cancellationToken.ThrowIfCancellationRequested();
             var running = DetectOfficeApps();
             var session = currentUserContext ? RepairSessionScope.Capture() : RepairSessionObservation.Unverified;
             var policy = EnterprisePolicyProbe.Capture(currentUserContext);
             return (running, session, policy);
-        }, cancellationToken);
+        }, cancellationToken));
         await Task.WhenAll(services, profile, transportTask, local).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         var (running, session, policy) = await local.ConfigureAwait(false);

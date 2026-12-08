@@ -271,19 +271,26 @@ internal static class Repair
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
 
-    internal static string DiagnoseReport()
+    internal static string DiagnoseReport() => DiagnoseReport(null);
+
+    internal static string DiagnoseReport(DiagnosticPerformanceTracker? performance)
     {
-        var brokerRead = ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
-            ref brokerDiagnostic, () => NativeAppxProbe.Capture("broker", 20)), TimeSpan.FromSeconds(25));
-        var joinRead = ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
-            ref joinDiagnostic, ReadJoinDiagnostic), TimeSpan.FromSeconds(35));
-        var outlookRead = ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
-            ref outlookDiagnostic, NewOutlookProbe.Capture), TimeSpan.FromSeconds(18));
-        var teamsRead = ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
-            ref teamsDiagnostic, TeamsAppProbe.Capture), TimeSpan.FromSeconds(18));
-        var eventRead = ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlightAsync(
-            ref eventDiagnostic, async () => await WamTokenSample.CaptureAsync().ConfigureAwait(false)),
-            TimeSpan.FromSeconds(21));
+        var brokerRead = DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.BrokerPlugin,
+            ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
+                ref brokerDiagnostic, () => NativeAppxProbe.Capture("broker", 20)), TimeSpan.FromSeconds(25)));
+        var joinRead = DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.Dsregcmd,
+            ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
+                ref joinDiagnostic, ReadJoinDiagnostic), TimeSpan.FromSeconds(35)));
+        var outlookRead = DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.NewOutlook,
+            ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
+                ref outlookDiagnostic, NewOutlookProbe.Capture), TimeSpan.FromSeconds(18)));
+        var teamsRead = DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.Teams,
+            ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
+                ref teamsDiagnostic, TeamsAppProbe.Capture), TimeSpan.FromSeconds(18)));
+        var eventRead = DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.WamEvents,
+            ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlightAsync(
+                ref eventDiagnostic, async () => await WamTokenSample.CaptureAsync().ConfigureAwait(false)),
+                TimeSpan.FromSeconds(21)));
 
         // All observations are independently bounded; a slow optional app or
         // event read cannot extend the 35-second longest core observation.

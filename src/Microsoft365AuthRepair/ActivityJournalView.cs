@@ -232,6 +232,36 @@ internal sealed class ActivityJournalView : TableLayoutPanel
     private static string Seconds(long ms) =>
         (ms / 1000.0).ToString("0.000", CultureInfo.InvariantCulture) + " s";
 
+    private static string ComponentLabel(DiagnosticComponent component) => component switch
+    {
+        DiagnosticComponent.BrokerPlugin => "AAD BrokerPlugin",
+        DiagnosticComponent.Dsregcmd => "dsregcmd / Entra",
+        DiagnosticComponent.NewOutlook => "New Outlook",
+        DiagnosticComponent.Teams => "Teams",
+        DiagnosticComponent.WamEvents => "WAM Event Log",
+        DiagnosticComponent.OfficeInventory => UpdateUiText.T("Office inventory", "Инвентаризация Office", "מלאי Office"),
+        DiagnosticComponent.OfficeActivation => UpdateUiText.T("Office activation", "Активация Office", "הפעלת Office"),
+        DiagnosticComponent.WamServices => UpdateUiText.T("WAM services", "Службы WAM", "שירותי WAM"),
+        DiagnosticComponent.UserProfile => UpdateUiText.T("User profile", "Профиль пользователя", "פרופיל משתמש"),
+        DiagnosticComponent.LoginHttps => "Microsoft Login HTTPS",
+        DiagnosticComponent.LocalPreflight => UpdateUiText.T("Local session / policy", "Локальный сеанс / политики", "הפעלה מקומית / מדיניות"),
+        _ => UpdateUiText.T("Unknown", "Неизвестно", "לא ידוע")
+    };
+
+    private static string FormatComponents(DiagnosticPerformanceSnapshot snapshot) =>
+        snapshot.Components.Count == 0 ? "" : Environment.NewLine + Environment.NewLine +
+        UpdateUiText.T("Component waits (not health results)", "Ожидание компонентов (не оценка исправности)",
+            "זמני המתנה לרכיבים (לא תוצאות תקינות)") + Environment.NewLine +
+        string.Join(Environment.NewLine, snapshot.Components.OrderByDescending(x => x.Milliseconds).Select(x =>
+            ComponentLabel(x.Component) + " · " +
+            (x.State == DiagnosticComponentState.Pending ? "≥ " : "") + Seconds(x.Milliseconds) + " · " +
+            (x.State switch
+            {
+                DiagnosticComponentState.Returned => UpdateUiText.T("Result returned", "Ответ получен", "התקבלה תוצאה"),
+                DiagnosticComponentState.NoResult => UpdateUiText.T("No result", "Нет результата", "אין תוצאה"),
+                _ => UpdateUiText.T("Not finished", "Не завершено", "לא הושלם")
+            })));
+
     private static string FormatPerformance(DiagnosticPerformanceSnapshot snapshot) =>
         UpdateUiText.T("Last Check timing (elapsed, parallel stages)",
             "Время последней проверки (параллельные этапы)",
@@ -242,7 +272,8 @@ internal sealed class ActivityJournalView : TableLayoutPanel
                 (x.State == DiagnosticTimingState.Pending ? "≥ " : "") + Seconds(x.Milliseconds) + " · " +
                 (x.State == DiagnosticTimingState.Pending
                     ? UpdateUiText.T("Not finished", "Не завершено", "לא הושלם")
-                    : OutcomeLabel(x.State == DiagnosticTimingState.Finished ? ActivityOutcome.Finished : ActivityOutcome.NotVerified))));
+                    : OutcomeLabel(x.State == DiagnosticTimingState.Finished ? ActivityOutcome.Finished : ActivityOutcome.NotVerified)))) +
+        FormatComponents(snapshot);
 
     private string JournalText => string.Join(Environment.NewLine, entries.Select(Format)) +
         (checkPerformance is null ? "" : Environment.NewLine + Environment.NewLine + FormatPerformance(checkPerformance));
@@ -303,8 +334,11 @@ internal sealed class ActivityJournalView : TableLayoutPanel
             return false;
         view.SetCheckPerformance(new(1250, new[] {
             new DiagnosticStageTiming(DiagnosticCoreStage.WamEntra, 1250, DiagnosticTimingState.Pending)
-        }));
+        }) { Components = new[] {
+            new DiagnosticComponentTiming(DiagnosticComponent.Dsregcmd, 500, DiagnosticComponentState.Returned)
+        } });
         return view.HasCopyControl && view.CopyText.Contains("≥ 1.250 s", StringComparison.Ordinal) &&
+            view.CopyText.Contains("dsregcmd / Entra · 0.500 s", StringComparison.Ordinal) &&
             view.CopyText.Contains("WAM / Entra",
             StringComparison.Ordinal) &&
             view.CopyText.Contains("TPM / BitLocker", StringComparison.Ordinal) &&

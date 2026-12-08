@@ -95,8 +95,8 @@ internal static class ReadOnlyDiagnosticScan
         }
     }
 
-    private static Task<string?> StartWam() =>
-        SingleFlight(ref wamInFlight, Repair.DiagnoseReport);
+    private static Task<string?> StartWam(DiagnosticPerformanceTracker performance) =>
+        SingleFlight(ref wamInFlight, () => Repair.DiagnoseReport(performance));
 
     private static async Task<T?> ObserveOfficeAsync<T>(Task<T?> task, TimeSpan budget,
         CancellationToken token) where T : class
@@ -108,21 +108,24 @@ internal static class ReadOnlyDiagnosticScan
 
     private static async Task<OfficeResult> CompleteOfficeAsync(
         Task<OfficeLicenseSnapshot?> inventory, Func<OfficeLicenseSnapshot, Task<OfficeActivationHealth?>> activate,
-        TimeSpan inventoryBudget, TimeSpan activationBudget, CancellationToken token)
+        TimeSpan inventoryBudget, TimeSpan activationBudget, CancellationToken token,
+        DiagnosticPerformanceTracker? performance = null)
     {
-        var license = await ObserveOfficeAsync(inventory, inventoryBudget, token).ConfigureAwait(false);
+        var license = await DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.OfficeInventory,
+            ObserveOfficeAsync(inventory, inventoryBudget, token)).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (license is null) return new(null, null);
-        var activation = await ObserveOfficeAsync(activate(license), activationBudget, token)
-            .ConfigureAwait(false);
+        var activation = await DiagnosticPerformanceTracker.MeasureAsync(performance, DiagnosticComponent.OfficeActivation,
+            ObserveOfficeAsync(activate(license), activationBudget, token)).ConfigureAwait(false);
         return new(license, activation);
     }
 
-    private static Task<OfficeResult> StartOffice(bool currentUser, CancellationToken token) =>
+    private static Task<OfficeResult> StartOffice(bool currentUser, CancellationToken token,
+        DiagnosticPerformanceTracker performance) =>
         CompleteOfficeAsync(
             SingleFlight(ref officeInventoryInFlight, () => OfficeLicenseDiagnostics.Capture(currentUser)),
             license => SingleFlight(ref officeActivationInFlight, () => OfficeActivationProbe.Capture(license, currentUser)),
-            OfficeInventoryBudget, OfficeActivationBudget, token);
+            OfficeInventoryBudget, OfficeActivationBudget, token, performance);
 
     private static T? Successful<T>(Task<T?> task) where T : class =>
         task.IsCompletedSuccessfully ? task.Result : null;
@@ -163,8 +166,8 @@ internal static class ReadOnlyDiagnosticScan
         // Start independent components concurrently. TPM, BitLocker, Device
         // Guard and RWDC are isolated in individually timed subprocesses, so
         // one blocked WMI provider does not consume the global 60-second budget.
-        var wam = StartWam();
-        var office = StartOffice(currentDesktopUser, cancellationToken);
+        var wam = StartWam(performance);
+        var office = StartOffice(currentDesktopUser, cancellationToken, performance);
         // Parallel optional read; never launch an SDK worker or installer here.
         // Late evidence is discarded and cannot extend the four-section scan.
         var webView2 = currentDesktopUser && webView2Target is { } target
@@ -195,7 +198,7 @@ internal static class ReadOnlyDiagnosticScan
             return await IsolatedDeviceProbe.CaptureAsync(deviceRelay, cancellationToken)
                 .ConfigureAwait(false);
         });
-        var network = RepairPreflightProbe.StartFreshAsync(currentDesktopUser, cancellationToken);
+        var network = RepairPreflightProbe.StartFreshAsync(currentDesktopUser, cancellationToken, performance);
         var completion = Task.WhenAll(
             Track(wam, ok => Finished(DiagnosticCoreStage.WamEntra, "WAM_ENTRA",
                 ok && WamHealthAnalysis.HasCompleteCoreEvidence(wam.Result!))),
