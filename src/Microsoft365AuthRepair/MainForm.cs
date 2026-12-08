@@ -1214,9 +1214,7 @@ internal sealed partial class MainForm : Form
         {
             var target = AppSignInAttribution.Target(signInScenario);
             var evaluated = DateTimeOffset.UtcNow;
-            lastSmartDecision = RecentRepairAdvice.DeferRepeatedWam(lastSmartDecision,
-                lastRecentHistory?.Wam, target, evaluated);
-            lastSmartDecision = RecentRepairAdvice.DeferUnresolvedWam(lastSmartDecision,
+            lastSmartDecision = RecentRepairAdvice.ReviewGuidedWamHistory(lastSmartDecision,
                 lastRecentHistory?.Wam, target, diagnosticStartedUtc, evaluated);
         }
         // Explanatory only: the existing SmartRepairDecision remains the
@@ -1952,25 +1950,28 @@ internal sealed partial class MainForm : Form
             SetBusy(true);
             try
             {
+                var historyStarted = DateTimeOffset.UtcNow;
                 var history = await ReadOnlyDiagnosticScan.StartHistory(desktopUser).WaitAsync(TimeSpan.FromSeconds(3));
                 var kind = reinstall ? GuidedRepairKind.Deep : full ? GuidedRepairKind.Reset : GuidedRepairKind.Reregister;
-                // History might have changed since Check. Do not dispatch a
-                // guided repeat if the fresh, bounded read now defers it.
+                var historyNow = DateTimeOffset.UtcNow;
+                var historyTarget = AppSignInAttribution.Target(signInScenario);
+                // History might have changed since Check. Apply the same
+                // rule to the fresh read, including unfinished operations.
                 if (guided && lastSmartDecision is { } currentDecision &&
-                    RecentRepairAdvice.DeferRepeatedWam(currentDecision, history?.Wam,
-                        AppSignInAttribution.Target(signInScenario), DateTimeOffset.UtcNow).Action == SmartRepairAction.ReviewRepairHistory)
+                    RecentRepairAdvice.ReviewGuidedWamHistory(currentDecision, history?.Wam,
+                        historyTarget, historyStarted, historyNow) is { Action: SmartRepairAction.ReviewRepairHistory } review)
                 {
                     lastRecentHistory = history;
                     if (lastRawDiagnostic is not null) DisplayDiagnosis(lastRawDiagnostic);
+                    ShowStatus(review.Heading + " — " + review.NextAction, UiGlyph.Info);
                     return;
                 }
-                if (RecentRepairAdvice.HasRepeatedWamFailure(history?.Wam, kind,
-                        AppSignInAttribution.Target(signInScenario), DateTimeOffset.UtcNow))
+                if (RecentRepairAdvice.HasRepeatedWamFailure(history?.Wam, kind, historyTarget, historyNow))
                     historyWarning = Environment.NewLine + Environment.NewLine + UpdateUiText.T(
                         "Two recent operations for this app were unsuccessful. Review history before repeating; the previous account is not verified.",
                         "Две недавние операции для этого приложения не помогли. Проверьте историю перед повтором; прежний аккаунт не подтверждён.",
                         "שתי פעולות אחרונות ליישום זה לא הצליחו. בדוק היסטוריה לפני חזרה; החשבון הקודם לא אומת.");
-                if (RecentRepairAdvice.ForWam(history?.Wam, kind, DateTimeOffset.UtcNow) is { } hint)
+                if (RecentRepairAdvice.ForWam(history?.Wam, kind, historyNow, historyTarget) is { } hint)
                     historyWarning += Environment.NewLine + Environment.NewLine + hint.Format();
                 else if (history?.Wam.State != "OK" || history.Wam.Skipped != 0)
                     historyWarning = Environment.NewLine + Environment.NewLine + UpdateUiText.T(

@@ -45,15 +45,39 @@ internal static class RecentRepairAdvice
         started != default && started <= now && now - started <= TimeSpan.FromDays(WindowDays) &&
         (finished is null || finished >= started && finished <= now);
 
-    internal static RecentRepairHint? ForWam(LocalRepairHistoryResult? history, GuidedRepairKind kind, DateTimeOffset now)
+    // Shared chronology for WAM hints and both guided deferral rules.
+    // Do not choose a favorable record by filtering kind/app before sorting.
+    // The bounded history is profile-local evidence, not an audit log.
+    private static RepairComparison[] OrderedWam(LocalRepairHistoryResult? history, DateTimeOffset now)
     {
-        if (history is not { State: "OK" }) return null;
-        // Consider the latest valid operation of this exact kind, not an
-        // older failure superseded by a newer reported success.
-        var row = history.Entries.Where(x => LocalRepairHistory.Valid(x) && x.Kind == kind &&
-            Recent(x.StartedUtc, x.FinishedUtc, now))
-            .OrderByDescending(x => x.StartedUtc).ThenByDescending(x => x.RunId, StringComparer.Ordinal).FirstOrDefault();
-        if (row is null || row.ReportedUtc > now) return null;
+        if (now == default || now.Offset != TimeSpan.Zero || history is not { State: "OK", Skipped: 0 } ||
+            history.Entries.Length == 0 || history.Entries.Length >= LocalRepairHistory.MaxEntries)
+            return [];
+        bool ValidTimes(RepairComparison row) =>
+            LocalRepairHistory.Valid(row) && row.StartedUtc.Offset == TimeSpan.Zero && row.StartedUtc <= now &&
+            new DateTimeOffset?[] { row.FinishedUtc, row.ReportedUtc, row.FirstFailureReportedUtc, row.After?.CapturedUtc }
+                .All(x => x is null || x.Value != default && x.Value.Offset == TimeSpan.Zero &&
+                    x.Value >= row.StartedUtc && x.Value <= now);
+        if (history.Entries.Any(x => !ValidTimes(x)) ||
+            history.Entries.Select(x => x.RunId).Distinct(StringComparer.Ordinal).Count() != history.Entries.Length)
+            return [];
+        return history.Entries.OrderByDescending(x => x.StartedUtc).ToArray();
+    }
+
+    private static bool ClearBefore(RepairComparison[] rows, int index) =>
+        rows.Length > index && !rows.Skip(index + 1).Any(x => x.StartedUtc == rows[index].StartedUtc ||
+            x.FinishedUtc is null || x.FinishedUtc > rows[index].StartedUtc ||
+            x.ReportedUtc > rows[index].StartedUtc || x.After?.CapturedUtc > rows[index].StartedUtc);
+
+    internal static RecentRepairHint? ForWam(LocalRepairHistoryResult? history, GuidedRepairKind kind,
+        DateTimeOffset now, SignInApplication target = SignInApplication.Unspecified)
+    {
+        var rows = OrderedWam(history, now);
+        if (!ClearBefore(rows, 0) || target == SignInApplication.Multiple) return null;
+        var row = rows[0];
+        if (row.Kind != kind || !Recent(row.StartedUtc, row.FinishedUtc, now) ||
+            (AppSignInAttribution.IsSpecific(target) && row.TargetApplication != target) ||
+            row.AppSignIn == SignInTrial.Works) return null;
         RecentRepairState? state = row.Result switch
         {
             RepairComparisonResult.Running => RecentRepairState.CompletionUnverified,
@@ -75,15 +99,11 @@ internal static class RecentRepairAdvice
     internal static bool HasRepeatedWamFailure(LocalRepairHistoryResult? history,
         GuidedRepairKind kind, SignInApplication app, DateTimeOffset now)
     {
-        if (history is not { State: "OK", Skipped: 0 } ||
-            !AppSignInAttribution.IsSpecific(app)) return false;
-        var rows = history.Entries.Where(x => x.Kind == kind && x.TargetApplication == app)
-            .OrderByDescending(x => x.StartedUtc).ThenByDescending(x => x.RunId, StringComparer.Ordinal)
-            .Take(2).ToArray();
-        if (rows.Length != 2 || rows[0].RunId == rows[1].RunId ||
-            rows[0].StartedUtc == rows[1].StartedUtc) return false;
-        return rows.All(x => LocalRepairHistory.Valid(x) && Recent(x.StartedUtc, x.FinishedUtc, now) &&
-            (x.ReportedUtc is null || x.ReportedUtc <= now) &&
+        if (!AppSignInAttribution.IsSpecific(app)) return false;
+        var rows = OrderedWam(history, now);
+        if (!ClearBefore(rows, 0) || !ClearBefore(rows, 1)) return false;
+        return rows.Take(2).All(x => x.Kind == kind && x.TargetApplication == app &&
+            Recent(x.StartedUtc, x.FinishedUtc, now) &&
             x.AppSignIn != SignInTrial.Works &&
             (x.Result == RepairComparisonResult.Failed ||
              (x.Result == RepairComparisonResult.Completed && x.AppSignIn == SignInTrial.Fails &&
@@ -124,9 +144,7 @@ internal static class RecentRepairAdvice
     {
         if (!decision.SafeToOfferRepair || decision.NeedsAdminReview ||
             !AppSignInAttribution.IsSpecific(app) || now.Offset != TimeSpan.Zero ||
-            !OutlookDecisionEvidence.Fresh(scanStarted, now) ||
-            history is not { State: "OK", Skipped: 0 } ||
-            history.Entries.Length == 0 || history.Entries.Length >= LocalRepairHistory.MaxEntries)
+            !OutlookDecisionEvidence.Fresh(scanStarted, now))
             return decision;
         GuidedRepairKind? kind = decision.Action switch
         {
@@ -135,21 +153,11 @@ internal static class RecentRepairAdvice
             _ => null
         };
         if (kind is not { } action) return decision;
-        bool ValidTimes(RepairComparison row) =>
-            LocalRepairHistory.Valid(row) && row.StartedUtc.Offset == TimeSpan.Zero && row.StartedUtc <= now &&
-            new DateTimeOffset?[] { row.FinishedUtc, row.ReportedUtc, row.FirstFailureReportedUtc, row.After?.CapturedUtc }
-                .All(x => x is null || x.Value != default && x.Value.Offset == TimeSpan.Zero &&
-                    x.Value >= row.StartedUtc && x.Value <= now);
-        if (history.Entries.Any(x => !ValidTimes(x)) ||
-            history.Entries.Select(x => x.RunId).Distinct(StringComparer.Ordinal).Count() != history.Entries.Length)
-            return decision;
-        var rows = history.Entries.OrderByDescending(x => x.StartedUtc).ToArray();
+        var rows = OrderedWam(history, now);
+        if (!ClearBefore(rows, 0)) return decision;
         var latest = rows[0];
         if (latest.Kind != action || latest.TargetApplication != app ||
-            !Recent(latest.StartedUtc, latest.FinishedUtc, now) ||
-            rows.Skip(1).Any(x => x.StartedUtc == latest.StartedUtc ||
-                x.FinishedUtc is null || x.FinishedUtc > latest.StartedUtc ||
-                x.ReportedUtc > latest.StartedUtc || x.After?.CapturedUtc > latest.StartedUtc))
+            !Recent(latest.StartedUtc, latest.FinishedUtc, now))
             return decision;
 
         var state = latest.Result switch
@@ -167,6 +175,17 @@ internal static class RecentRepairAdvice
                 "Review Repair History and verify actual app sign-in. A recorded unfinished operation may be stale, not actively running. Do not repeat the guided action just because its result is unverified. Manual repair still requires its existing safety checks and confirmation.",
                 "Проверьте Repair History и фактический вход. Запись незавершённой операции может быть устаревшей, а не активной. Не повторяйте рекомендуемую операцию только из-за неподтверждённого результата. Ручной ремонт по-прежнему требует проверок безопасности и подтверждения.",
                 "בדוק היסטוריית תיקונים וכניסה בפועל. רשומה שלא הושלמה עשויה להיות ישנה ולא פעולה פעילה. אין לחזור על הפעולה המומלצת רק משום שתוצאתה לא אומתה. תיקון ידני עדיין מחייב בדיקות בטיחות ואישור."), false, false);
+    }
+
+    // Same rule at display and before a guided dispatch. The caller uses
+    // the start of the actual history capture (Check or fresh reread).
+    // This never promotes a non-eligible decision.
+    internal static SmartRepairDecision ReviewGuidedWamHistory(SmartRepairDecision decision,
+        LocalRepairHistoryResult? history, SignInApplication app, DateTimeOffset observedFrom, DateTimeOffset now)
+    {
+        if (!OutlookDecisionEvidence.Fresh(observedFrom, now)) return decision;
+        return DeferUnresolvedWam(DeferRepeatedWam(decision, history, app, now),
+            history, app, observedFrom, now);
     }
 
     internal static RecentRepairHint? ForApp(AppOperationHistoryRead? history, SignInApplication app, bool runtime, DateTimeOffset now)
@@ -208,8 +227,8 @@ internal static class RecentRepairAdvice
         if (history is null) return null;
         return action switch
         {
-            SmartRepairAction.ReRegisterWam => ForWam(history.Wam, GuidedRepairKind.Reregister, now),
-            SmartRepairAction.ConsiderDeepWamRepair => ForWam(history.Wam, GuidedRepairKind.Deep, now),
+            SmartRepairAction.ReRegisterWam => ForWam(history.Wam, GuidedRepairKind.Reregister, now, target),
+            SmartRepairAction.ConsiderDeepWamRepair => ForWam(history.Wam, GuidedRepairKind.Deep, now, target),
             SmartRepairAction.ReviewTeams => ForApp(history.Apps, SignInApplication.Teams, false, now),
             SmartRepairAction.ReviewOutlook when target is SignInApplication.ClassicOutlook or SignInApplication.NewOutlook =>
                 ForApp(history.Apps, target, false, now),
@@ -320,6 +339,36 @@ internal static class RecentRepairAdvice
         var laterWorked = laterFailed.TryReportApplication(target, SignInTrial.Works, now.AddMinutes(-15))!;
         var guided = new SmartRepairDecision(SmartRepairAction.ReRegisterWam, "heading", "reason", "next", true, false);
         var review = DeferRepeatedWam(guided, Wam(earlier, laterFailed), target, now);
+        var intervening = RepairComparison.Start(GuidedRepairKind.Reset, Guid.NewGuid().ToString("N"), null, now.AddMinutes(-25))
+            .Finish(false, now.AddMinutes(-20)) with { TargetApplication = target };
+        var between = RepairComparison.Start(GuidedRepairKind.Reset, Guid.NewGuid().ToString("N"), null, now.AddMinutes(-150))
+            .Finish(false, now.AddMinutes(-140)) with { TargetApplication = target };
+        var overlap = earlier.TryReportApplication(target, SignInTrial.Fails, now.AddMinutes(-10))!;
+        var oldRunning = RepairComparison.Start(GuidedRepairKind.Reset, Guid.NewGuid().ToString("N"), null, now.AddDays(-9));
+        var single = RepairComparison.Start(GuidedRepairKind.Reregister, Guid.NewGuid().ToString("N"), null, now.AddMinutes(-5))
+            with { TargetApplication = target };
+        var historyPair = Wam(earlier, laterFailed);
+        SmartRepairDecision FreshReview(LocalRepairHistoryResult? h, DateTimeOffset? captured = null) =>
+            ReviewGuidedWamHistory(guided, h, target, captured ?? now, now);
+        if (FreshReview(historyPair).Action != SmartRepairAction.ReviewRepairHistory ||
+            FreshReview(Wam(single)).Action != SmartRepairAction.ReviewRepairHistory ||
+            FreshReview(Wam(single.Finish(false, now.AddMinutes(-4)))).Action != SmartRepairAction.ReviewRepairHistory ||
+            FreshReview(historyPair, now.AddMinutes(-3)) != guided ||
+            FreshReview(historyPair, now.AddTicks(1)) != guided ||
+            FreshReview(Wam(earlier, laterFailed, intervening)) != guided ||
+            FreshReview(Wam(earlier, laterFailed, between)) != guided ||
+            FreshReview(Wam(overlap, laterFailed)) != guided ||
+            FreshReview(Wam(oldRunning, earlier, laterFailed)) != guided ||
+            FreshReview(Wam(earlier, laterFailed, future)) != guided ||
+            FreshReview(Wam(earlier, laterFailed, earlier)) != guided ||
+            FreshReview(Wam(earlier, laterFailed, intervening with { StartedUtc = laterFailed.StartedUtc })) != guided ||
+            ForWam(historyPair, GuidedRepairKind.Reregister, now, target)?.State != RecentRepairState.SignInStillFails ||
+            ForWam(historyPair, GuidedRepairKind.Reregister, now, SignInApplication.Teams) is not null ||
+            ForWam(Wam(earlier, laterFailed, intervening), GuidedRepairKind.Reregister, now, target) is not null ||
+            ForWam(Wam(overlap, laterFailed), GuidedRepairKind.Reregister, now, target) is not null ||
+            ForWam(Wam(earlier with { AppSignIn = SignInTrial.Works }), GuidedRepairKind.Reregister, now, target) is not null ||
+            ForWam(new([laterFailed], "OK", 1), GuidedRepairKind.Reregister, now, target) is not null)
+            return false;
         if (!HasRepeatedWamFailure(Wam(earlier, laterFailed), GuidedRepairKind.Reregister, target, now) ||
             HasRepeatedWamFailure(Wam(earlier, later), GuidedRepairKind.Reregister, target, now) ||
             HasRepeatedWamFailure(Wam(earlier, laterWorked), GuidedRepairKind.Reregister, target, now) ||
