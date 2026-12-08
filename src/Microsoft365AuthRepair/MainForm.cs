@@ -2395,8 +2395,8 @@ internal sealed partial class MainForm : Form
         SetActivityVisible(true);
 
         // Bound the entire UI operation. The native Windows provider may hang;
-        // a later diagnostic reuses any in-flight machine query instead of
-        // starting more background WMI calls.
+        // a later diagnostic skips any still-running provider rather than
+        // launching another query or reusing stale evidence.
         using var request = new CancellationTokenSource();
         diagnosticCancellation = request;
         activityJournal.Add(ActivityStep.ReadOnlyCheck, ActivityOutcome.Started);
@@ -2453,8 +2453,12 @@ internal sealed partial class MainForm : Form
                     !ReferenceEquals(diagnosticCancellation, request) ||
                     request.IsCancellationRequested || IsDisposed || Disposing)
                     return;
-                diagnosticCompletedCount = update.Completed;
-                diagnosticLastCompleted = update.LastCompleted;
+                // Parallel providers can post their callbacks out of order.
+                if (update.Completed > diagnosticCompletedCount)
+                {
+                    diagnosticCompletedCount = update.Completed;
+                    diagnosticLastCompleted = update.LastCompleted;
+                }
                 var section = ActivityFromDiagnosticSection(update.LastCompleted);
                 if (section != ActivityStep.ReadOnlyCheck &&
                     recordedSections.Add(section))
@@ -2554,6 +2558,15 @@ internal sealed partial class MainForm : Form
                     ". Неизвестный статус не означает исправность или поломку.",
                     "תוצאה חלקית. לא אומת: " + missing +
                     ". סטטוס לא ידוע אינו הוכחה לתקינות או לתקלה."), UiGlyph.Info);
+            }
+            else if (data.ReachedDeadline)
+            {
+                applyRecommendation.Visible = false;
+                activityJournal.Add(ActivityStep.ReadOnlyCheck, ActivityOutcome.TimeLimit);
+                ShowStatus(UpdateUiText.T(
+                    "Read-only check reached its time limit. Repeat Check before guided repair.",
+                    "Истекло время проверки. Повторите Check перед рекомендуемым ремонтом.",
+                    "תם הזמן שהוקצב לבדיקה. חזור על Check לפני תיקון מונחה."), UiGlyph.Info);
             }
             else
             {

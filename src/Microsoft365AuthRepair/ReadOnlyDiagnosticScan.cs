@@ -40,6 +40,21 @@ internal static class ReadOnlyDiagnosticScan
     private static Task<OutlookProcessSnapshot?>? outlookInFlight;
     private static Task<ClassicOutlookEvidence?>? classicOutlookInFlight;
     private static Task<DesktopEnvironmentSnapshot?>? desktopEnvironmentInFlight;
+    private static Task<DeviceProbeRun?>? deviceInFlight;
+    private static Task<RepairPreflight?>? networkInFlight;
+
+    // Drop UI references deterministically when the owning scan ends.
+    private sealed class ProgressRelay<T>(IProgress<T>? sink) : IProgress<T>, IDisposable
+    {
+        private IProgress<T>? target = sink;
+        public void Report(T value) => Volatile.Read(ref target)?.Report(value);
+        public void Dispose() => Interlocked.Exchange(ref target, null);
+    }
+
+    private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
 
     internal static Task<RecentRepairSnapshot?> StartHistory(DesktopUser target) =>
         SingleFlight(ref historyInFlight, () => RecentRepairAdvice.Capture(target));
@@ -49,15 +64,19 @@ internal static class ReadOnlyDiagnosticScan
     // duplicates, and never publish a result from an earlier scan as fresh
     // evidence. Report this section unavailable until the previous read ends.
     private static Task<T?> SingleFlight<T>(ref Task<T?>? slot, Func<T> read)
+        where T : class =>
+        SingleFlightAsync(ref slot, () => Task.FromResult<T?>(read()));
+
+    private static Task<T?> SingleFlightAsync<T>(ref Task<T?>? slot, Func<Task<T?>> read)
         where T : class
     {
         lock (Sync)
         {
             if (slot is not null && !slot.IsCompleted)
                 return Task.FromResult<T?>(null);
-            slot = Task.Run(() =>
+            slot = Task.Run(async () =>
             {
-                try { return read(); }
+                try { return await read().ConfigureAwait(false); }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
                     // Exceptions and raw diagnostic strings must not be
@@ -106,17 +125,14 @@ internal static class ReadOnlyDiagnosticScan
         var wait = maxWait ?? TimeSpan.FromSeconds(MaxWaitSeconds);
         if (wait <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(maxWait));
 
+        cancellationToken.ThrowIfCancellationRequested();
         var completed = 0;
-        // A native WMI provider can remain blocked indefinitely. Holding a
-        // strong reference to Progress<T> would also pin the closed WinForms
-        // window for the lifetime of that provider query.
-        var progressWeak = progress is null ? null :
-            new WeakReference<IProgress<DiagnosticSectionProgress>>(progress);
+        using var sectionRelay = new ProgressRelay<DiagnosticSectionProgress>(progress);
+        using var deviceRelay = new ProgressRelay<DeviceProbeProgress>(deviceProgress);
         void Finished(string section, bool verified)
         {
             int n = Interlocked.Increment(ref completed);
-            if (progressWeak?.TryGetTarget(out var sink) == true)
-                sink.Report(new(n, TotalSections, section, verified));
+            sectionRelay.Report(new(n, TotalSections, section, verified));
         }
 
         // Start independent components concurrently. TPM, BitLocker, Device
@@ -146,23 +162,26 @@ internal static class ReadOnlyDiagnosticScan
         var environment = currentDesktopUser && webView2Target is { } environmentTarget
             ? SingleFlight(ref desktopEnvironmentInFlight, () => DesktopEnvironmentProbe.Capture(environmentTarget))
             : Task.FromResult<DesktopEnvironmentSnapshot?>(null);
-        var tpm = IsolatedDeviceProbe.CaptureAsync(deviceProgress,
-            cancellationToken);
-        var network = Task.Run(async () =>
+        // Native process launch, WTS and policy reads may outlive the UI budget.
+        // Never start duplicates or reuse an older scan's result.
+        var tpm = SingleFlightAsync(ref deviceInFlight, async () =>
         {
-            try
-            {
-                return await RepairPreflightProbe.CollectAsync(
-                    currentDesktopUser, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+            cancellationToken.ThrowIfCancellationRequested();
+            return await IsolatedDeviceProbe.CaptureAsync(deviceRelay, cancellationToken)
+                .ConfigureAwait(false);
+        });
+        var network = SingleFlightAsync(ref networkInFlight, async () =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await RepairPreflightProbe.CollectAsync(currentDesktopUser, cancellationToken)
+                .ConfigureAwait(false);
         });
         var completion = Task.WhenAll(
             Track(wam, ok => Finished("WAM_ENTRA",
                 ok && WamHealthAnalysis.HasCompleteCoreEvidence(wam.Result!))),
             Track(office, ok => Finished("OFFICE_LICENSE", ok)),
             Track(tpm, ok => Finished("TPM_BITLOCKER",
-                ok && tpm.Result.UnverifiedParts.Length == 0)),
+                ok && tpm.Result!.UnverifiedParts.Length == 0)),
             Track(network, ok => Finished("NETWORK_PREFLIGHT", ok)));
 
         bool deadlineReached = false;
@@ -177,9 +196,12 @@ internal static class ReadOnlyDiagnosticScan
             throw;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        sectionRelay.Dispose();
+        deviceRelay.Dispose();
         var wamReport = Successful(wam);
         var officeInfo = Successful(office);
-        var deviceInfo = tpm.IsCompletedSuccessfully ? tpm.Result : null;
+        var deviceInfo = Successful(tpm);
         var networkInfo = Successful(network);
         if (networkInfo is not null && currentDesktopUser && webView2Target is not null)
             networkInfo = networkInfo with { DesktopEnvironment = Successful(environment) ?? DesktopEnvironmentSnapshot.Unknown };
@@ -203,6 +225,57 @@ internal static class ReadOnlyDiagnosticScan
             WebView2 = Successful(webView2), RecentHistory = Successful(history),
             OutlookProcesses = Successful(outlook), ClassicOutlook = Successful(classic)
         };
+    }
+
+    private static bool AsyncProviderSelfTest()
+    {
+        var gate = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string?>? slot = null;
+        int runs = 0;
+        var first = SingleFlightAsync(ref slot, () =>
+        {
+            Interlocked.Increment(ref runs);
+            return gate.Task;
+        });
+        try
+        {
+            var duplicate = SingleFlightAsync(ref slot, () =>
+            {
+                Interlocked.Increment(ref runs);
+                return Task.FromResult<string?>("DUPLICATE");
+            });
+            if (!duplicate.IsCompletedSuccessfully || duplicate.Result is not null ||
+                !ReferenceEquals(slot, first)) return false;
+            gate.SetResult("OLD");
+            if (first.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult() != "OLD")
+                return false;
+            var next = SingleFlightAsync(ref slot, () =>
+            {
+                Interlocked.Increment(ref runs);
+                return Task.FromResult<string?>("FRESH");
+            });
+            if (next.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult() != "FRESH" ||
+                runs != 2 || ReferenceEquals(first, next)) return false;
+            var failed = SingleFlightAsync(ref slot, () =>
+                Task.FromException<string?>(new InvalidOperationException()));
+            if (failed.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult() is not null)
+                return false;
+            var cancelled = SingleFlightAsync(ref slot, () =>
+                Task.FromCanceled<string?>(new CancellationToken(true)));
+            return cancelled.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult() is null;
+        }
+        finally { gate.TrySetResult(null); }
+    }
+
+    private static bool ProgressRelaySelfTest()
+    {
+        int value = 0;
+        using var relay = new ProgressRelay<int>(new InlineProgress<int>(n => value = n));
+        relay.Report(1);
+        if (value != 1) return false;
+        relay.Dispose();
+        relay.Report(2);
+        return value == 1;
     }
 
     internal static bool SelfTest()
@@ -229,6 +302,7 @@ internal static class ReadOnlyDiagnosticScan
             invocations == 1 && !ReferenceEquals(fresh, pending.Task) &&
             partialTpm.State == "FINISHED" && merged.TpmPresent == "YES" &&
             merged.OsVolumeProtection == "UNKNOWN" &&
+            AsyncProviderSelfTest() && ProgressRelaySelfTest() &&
             IsolatedDeviceProbe.SelfTest() &&
             TotalSections == 4 && MaxWaitSeconds == 60 &&
             source.WebView2 is null && source.OutlookProcesses is null && source.ClassicOutlook is null &&
