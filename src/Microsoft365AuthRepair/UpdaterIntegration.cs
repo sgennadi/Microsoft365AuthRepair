@@ -112,7 +112,7 @@ internal static class UpdaterIntegration
                 candidateUrl: url.Replace(tag, tag + "-preview.1")));
     }
 
-    // Exact transition fixtures for the 1.0.14 -> 1.1.0 and 1.1.0 -> 1.1.1 release lines.
+    // Exact transition fixtures for the 1.0.14 -> 1.1.2 release lines.
     // Use production channel and source checks, without network or install.
     private static bool ReleaseTransitionSelfTest()
     {
@@ -151,7 +151,16 @@ internal static class UpdaterIntegration
                 !Accept("1.1.1-preview.1", "1.1.1", UpdateChannel.Stable) ||
                 Accept("1.1.1", "1.1.1-preview.1", UpdateChannel.Prerelease) ||
                 Accept("1.1.1", "1.1.0", UpdateChannel.Stable) ||
-                Accept("1.1.1", "1.1.1", UpdateChannel.Stable))
+                Accept("1.1.1", "1.1.1", UpdateChannel.Stable) ||
+                Accept("1.1.1", "1.1.2-preview.1", UpdateChannel.Stable) ||
+                !Accept("1.1.1", "1.1.2-preview.1", UpdateChannel.Prerelease) ||
+                !Accept("1.1.1", "1.1.2", UpdateChannel.Stable) ||
+                !Accept("1.1.2-preview.1", "1.1.2", UpdateChannel.Stable) ||
+                !Accept("1.1.2-preview.1", "1.1.2-rc.1", UpdateChannel.Prerelease) ||
+                !Accept("1.1.2-rc.1", "1.1.2", UpdateChannel.Stable) ||
+                Accept("1.1.2", "1.1.2-preview.1", UpdateChannel.Prerelease) ||
+                Accept("1.1.2", "1.1.1", UpdateChannel.Stable) ||
+                Accept("1.1.2", "1.1.2", UpdateChannel.Stable))
                 return false;
         }
         return true;
