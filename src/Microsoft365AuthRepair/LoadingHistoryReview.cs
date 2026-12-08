@@ -7,7 +7,7 @@ internal static class LoadingHistoryReview
 {
     private sealed record Operation(SignInApplication App, string Label, string Command,
         DateTimeOffset Started, DateTimeOffset? Finished, SignInTrial Trial,
-        DateTimeOffset? FirstFailure, DateTimeOffset? Reported);
+        DateTimeOffset? FirstFailure, DateTimeOffset? Reported, DateTimeOffset? Observed);
     private static string T(string en, string ru, string he) => UpdateUiText.T(en, ru, he);
 
     private static bool Times(DateTimeOffset now, DateTimeOffset started,
@@ -24,6 +24,10 @@ internal static class LoadingHistoryReview
     {
         if (snapshot.Wam is not { State: "OK", Skipped: 0 } ||
             snapshot.Apps is not { State: "OK", Skipped: 0 } ||
+            snapshot.Wam.Entries.Length >= LocalRepairHistory.MaxEntries ||
+            snapshot.Apps.Entries.Length >= AppOperationHistory.MaxEntries ||
+            snapshot.Wam.Entries.Select(x => x.RunId).Distinct(StringComparer.Ordinal).Count() != snapshot.Wam.Entries.Length ||
+            snapshot.Apps.Entries.Select(x => x.RunId).Distinct(StringComparer.Ordinal).Count() != snapshot.Apps.Entries.Length ||
             now == default || now.Offset != TimeSpan.Zero) return null;
 
         var operations = new List<Operation>();
@@ -35,25 +39,27 @@ internal static class LoadingHistoryReview
             // A legacy/unscoped repair is not attributed retrospectively.
             operations.Add(new(row.TargetApplication, LocalRepairHistory.ActionLabel(row.Kind),
                 row.Result.ToString(), row.StartedUtc, row.FinishedUtc, row.AppSignIn,
-                row.FirstFailureReportedUtc, row.ReportedUtc));
+                row.FirstFailureReportedUtc, row.ReportedUtc, row.After?.CapturedUtc));
         }
         foreach (var row in snapshot.Apps.Entries)
         {
             if (!row.Valid() || !Times(now, row.StartedUtc, row.FinishedUtc, row.ReportedUtc,
                 row.FirstFailureReportedUtc, row.ObservedUtc)) return null;
             operations.Add(new(row.SignInTarget, row.Label, row.Outcome.ToString(),
-                row.StartedUtc, row.FinishedUtc, row.AppSignIn, row.FirstFailureReportedUtc, row.ReportedUtc));
+                row.StartedUtc, row.FinishedUtc, row.AppSignIn, row.FirstFailureReportedUtc, row.ReportedUtc, row.ObservedUtc));
         }
         // Only the latest start in the bounded observed histories. A newer
         // operation, even of uncertain app scope, may invalidate an older
         // inference. Do not break timestamp ties by a random operation ID.
-        var recent = operations.Where(x => now - x.Started <= TimeSpan.FromDays(RecentRepairAdvice.WindowDays))
-            .OrderByDescending(x => x.Started).ToArray();
-        if (recent.Length == 0 || recent[0].App != target) return null;
-        var latest = recent[0];
-        if (recent.Skip(1).Any(x => x.Started == latest.Started ||
+        var ordered = operations.OrderByDescending(x => x.Started).ToArray();
+        if (ordered.Length == 0 || ordered[0].App != target ||
+            now - ordered[0].Started > TimeSpan.FromDays(RecentRepairAdvice.WindowDays)) return null;
+        var latest = ordered[0];
+        // The age window applies to the candidate, not to conflicting
+        // operations. An old unfinished or late-observed record can overlap.
+        if (ordered.Skip(1).Any(x => x.Started == latest.Started ||
             x.Finished is null || x.Finished > latest.Started ||
-            x.Reported > latest.Started)) return null;
+            x.Reported > latest.Started || x.Observed > latest.Started)) return null;
         return latest;
     }
 
@@ -139,7 +145,24 @@ internal static class LoadingHistoryReview
             Build(s, scenario ?? modern, now);
         bool Unknown(RecentRepairSnapshot s, SignInScenarioEvidence? scenario = null) =>
             Review(s, scenario)?.State == RecoveryStageState.NotVerified;
+        var old = RepairComparison.Start(GuidedRepairKind.Reset, Guid.NewGuid().ToString("N"), null, now.AddDays(-9))
+            with { TargetApplication = SignInApplication.NewOutlook };
+        var oldFinished = old.Finish(false, now.AddDays(-8));
+        var lateReport = oldFinished.TryReportApplication(SignInApplication.NewOutlook, SignInTrial.Works, now.AddMinutes(-1))!;
+        var lateObservation = oldFinished with { After = new(now.AddMinutes(-1), true,
+            RepairComparisonSnapshot.Fields.ToDictionary(x => x, _ => "UNKNOWN", StringComparer.Ordinal)) };
+        var oldApp = AppOperationEntry.Start(AppOperationKind.OutlookSettings, evidence, now.AddDays(-9))
+            .Finish(AppOperationOutcome.SettingsRequested, now.AddDays(-8));
+        var lateApp = oldApp.Observe(evidence, now.AddMinutes(-1));
+        var capped = Enumerable.Range(0, LocalRepairHistory.MaxEntries - 1).Select(i =>
+            RepairComparison.Start(GuidedRepairKind.Reset, Guid.NewGuid().ToString("N"), null, now.AddDays(-10).AddMinutes(-i))
+                .Finish(false, now.AddDays(-9))).Append(later).ToArray();
         if (later is null || newerFailure is null || !LocalRepairHistory.Valid(later) || !newerFailure.Valid() ||
+            !LocalRepairHistory.Valid(lateReport) || !LocalRepairHistory.Valid(lateObservation) || !lateApp.Valid() ||
+            !Unknown(Snapshot([old, later], [])) || !Unknown(Snapshot([lateReport, later], [])) ||
+            !Unknown(Snapshot([lateObservation, later], [])) || !Unknown(Snapshot([later], [lateApp])) ||
+            !Unknown(Snapshot([later, later], [])) || !Unknown(Snapshot(capped, [])) ||
+            Review(Snapshot([oldFinished, later], [oldApp]))?.State != RecoveryStageState.UserReported ||
             Review(Snapshot([later], []))?.State != RecoveryStageState.UserReported ||
             Review(Snapshot([failed], []))?.State != RecoveryStageState.UserReported ||
             Review(Snapshot([later], [newerFailure]))?.State != RecoveryStageState.UserReported ||

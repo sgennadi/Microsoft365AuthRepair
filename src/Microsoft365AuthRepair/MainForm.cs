@@ -1211,8 +1211,14 @@ internal sealed partial class MainForm : Form
             lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime, outlook, classic);
         if (scope.SelectedIndex == 0 && !elevated && desktopUser.Verified && desktopUser.SameAsProcess &&
             lastDiagnosticComplete && !appSignInReportedWorking)
+        {
+            var target = AppSignInAttribution.Target(signInScenario);
+            var evaluated = DateTimeOffset.UtcNow;
             lastSmartDecision = RecentRepairAdvice.DeferRepeatedWam(lastSmartDecision,
-                lastRecentHistory?.Wam, AppSignInAttribution.Target(signInScenario), DateTimeOffset.UtcNow);
+                lastRecentHistory?.Wam, target, evaluated);
+            lastSmartDecision = RecentRepairAdvice.DeferUnresolvedWam(lastSmartDecision,
+                lastRecentHistory?.Wam, target, diagnosticStartedUtc, evaluated);
+        }
         // Explanatory only: the existing SmartRepairDecision remains the
         // sole recommendation/repair gate. Never dispatch from a ranked hint.
         var causes = RootCauseAnalyzer.Evaluate(report, lastOfficeLicense, lastOfficeActivation,

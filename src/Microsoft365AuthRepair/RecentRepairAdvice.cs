@@ -114,6 +114,61 @@ internal static class RecentRepairAdvice
                 "בדוק היסטוריית תיקונים, שגיאה נוכחית וכניסה בפועל. אין לחזור אוטומטית על אותה פעולה מונחית. פעולה ידנית עדיין מחייבת בדיקות ואישור."), false, false);
     }
 
+    // Only a fresh, readable, uncapped WAM history can defer a new
+    // guided offer on a single unresolved operation. This is an advisory
+    // restriction, never an account match or a substitute for the lease.
+    // An older operation can overlap the newest even outside the window.
+    internal static SmartRepairDecision DeferUnresolvedWam(SmartRepairDecision decision,
+        LocalRepairHistoryResult? history, SignInApplication app,
+        DateTimeOffset scanStarted, DateTimeOffset now)
+    {
+        if (!decision.SafeToOfferRepair || decision.NeedsAdminReview ||
+            !AppSignInAttribution.IsSpecific(app) || now.Offset != TimeSpan.Zero ||
+            !OutlookDecisionEvidence.Fresh(scanStarted, now) ||
+            history is not { State: "OK", Skipped: 0 } ||
+            history.Entries.Length == 0 || history.Entries.Length >= LocalRepairHistory.MaxEntries)
+            return decision;
+        GuidedRepairKind? kind = decision.Action switch
+        {
+            SmartRepairAction.ReRegisterWam => GuidedRepairKind.Reregister,
+            SmartRepairAction.ConsiderDeepWamRepair => GuidedRepairKind.Deep,
+            _ => null
+        };
+        if (kind is not { } action) return decision;
+        bool ValidTimes(RepairComparison row) =>
+            LocalRepairHistory.Valid(row) && row.StartedUtc.Offset == TimeSpan.Zero && row.StartedUtc <= now &&
+            new DateTimeOffset?[] { row.FinishedUtc, row.ReportedUtc, row.FirstFailureReportedUtc, row.After?.CapturedUtc }
+                .All(x => x is null || x.Value != default && x.Value.Offset == TimeSpan.Zero &&
+                    x.Value >= row.StartedUtc && x.Value <= now);
+        if (history.Entries.Any(x => !ValidTimes(x)) ||
+            history.Entries.Select(x => x.RunId).Distinct(StringComparer.Ordinal).Count() != history.Entries.Length)
+            return decision;
+        var rows = history.Entries.OrderByDescending(x => x.StartedUtc).ToArray();
+        var latest = rows[0];
+        if (latest.Kind != action || latest.TargetApplication != app ||
+            !Recent(latest.StartedUtc, latest.FinishedUtc, now) ||
+            rows.Skip(1).Any(x => x.StartedUtc == latest.StartedUtc ||
+                x.FinishedUtc is null || x.FinishedUtc > latest.StartedUtc ||
+                x.ReportedUtc > latest.StartedUtc || x.After?.CapturedUtc > latest.StartedUtc))
+            return decision;
+
+        var state = latest.Result switch
+        {
+            RepairComparisonResult.Running => RecentRepairState.CompletionUnverified,
+            RepairComparisonResult.Completed when latest.AppSignIn == SignInTrial.Unknown => RecentRepairState.SignInUnverified,
+            _ => (RecentRepairState?)null
+        };
+        if (state is not { } value) return decision;
+        var hint = new RecentRepairHint(latest.StartedUtc, LocalRepairHistory.ActionLabel(action), value);
+        return new(SmartRepairAction.ReviewRepairHistory,
+            UpdateUiText.T("Verify the previous repair first", "Сначала проверьте предыдущий ремонт", "אמת תחילה את התיקון הקודם"),
+            AppSignInAttribution.Label(app) + " — " + hint.Format(),
+            UpdateUiText.T(
+                "Review Repair History and verify actual app sign-in. A recorded unfinished operation may be stale, not actively running. Do not repeat the guided action just because its result is unverified. Manual repair still requires its existing safety checks and confirmation.",
+                "Проверьте Repair History и фактический вход. Запись незавершённой операции может быть устаревшей, а не активной. Не повторяйте рекомендуемую операцию только из-за неподтверждённого результата. Ручной ремонт по-прежнему требует проверок безопасности и подтверждения.",
+                "בדוק היסטוריית תיקונים וכניסה בפועל. רשומה שלא הושלמה עשויה להיות ישנה ולא פעולה פעילה. אין לחזור על הפעולה המומלצת רק משום שתוצאתה לא אומתה. תיקון ידני עדיין מחייב בדיקות בטיחות ואישור."), false, false);
+    }
+
     internal static RecentRepairHint? ForApp(AppOperationHistoryRead? history, SignInApplication app, bool runtime, DateTimeOffset now)
     {
         if (history is not { State: "OK" }) return null;
@@ -164,9 +219,73 @@ internal static class RecentRepairAdvice
         };
     }
 
+    private static bool UnresolvedSelfTest(DateTimeOffset now)
+    {
+        var target = SignInApplication.NewOutlook;
+        RepairComparison Start(GuidedRepairKind kind, DateTimeOffset when) =>
+            RepairComparison.Start(kind, Guid.NewGuid().ToString("N"), null, when) with { TargetApplication = target };
+        var running = Start(GuidedRepairKind.Reregister, now.AddHours(-2));
+        var done = running.Finish(false, now.AddHours(-1));
+        var failed = running.Finish(true, now.AddHours(-1));
+        var works = done.TryReportApplication(target, SignInTrial.Works, now.AddMinutes(-20))!;
+        var fails = done.TryReportApplication(target, SignInTrial.Fails, now.AddMinutes(-20))!;
+        var earlier = Start(GuidedRepairKind.Reset, now.AddDays(-9));
+        var oldDone = earlier.Finish(false, now.AddDays(-8));
+        var late = oldDone.TryReportApplication(target, SignInTrial.Works, now.AddMinutes(-30))!;
+        var newer = Start(GuidedRepairKind.Reset, now.AddMinutes(-10));
+        var deep = Start(GuidedRepairKind.Deep, now.AddHours(-2));
+        var guided = new SmartRepairDecision(SmartRepairAction.ReRegisterWam, "heading", "reason", "next", true, false);
+        LocalRepairHistoryResult Wam(params RepairComparison[] rows) => new(rows, "OK", 0);
+        SmartRepairDecision Run(LocalRepairHistoryResult? h, SmartRepairDecision? d = null,
+            SignInApplication? app = null, DateTimeOffset? started = null) =>
+            DeferUnresolvedWam(d ?? guided, h, app ?? target, started ?? now, now);
+        bool Deferred(SmartRepairDecision d) => d.Action == SmartRepairAction.ReviewRepairHistory &&
+            !d.SafeToOfferRepair && !d.NeedsAdminReview;
+        var many = Enumerable.Range(0, LocalRepairHistory.MaxEntries - 1).Select(i =>
+            Start(GuidedRepairKind.Reset, now.AddDays(-10).AddMinutes(-i))
+                .Finish(false, now.AddDays(-9))).Append(running).ToArray();
+        if (!Deferred(Run(Wam(running))) || !Deferred(Run(Wam(oldDone, done))) ||
+            !Deferred(Run(Wam(deep), guided with { Action = SmartRepairAction.ConsiderDeepWamRepair })) ||
+            Run(Wam(failed)) != guided || Run(Wam(works)) != guided || Run(Wam(fails)) != guided ||
+            Run(Wam(earlier, running)) != guided || Run(Wam(late, running)) != guided ||
+            Run(Wam(running, newer)) != guided || Run(Wam(running, running)) != guided ||
+            Run(Wam(running, Start(GuidedRepairKind.Reregister, running.StartedUtc))) != guided ||
+            Run(Wam(running, Start(GuidedRepairKind.Reset, now.AddSeconds(1)))) != guided ||
+            Run(Wam(running with { TargetApplication = SignInApplication.Unspecified })) != guided ||
+            Run(Wam(running with { StartedUtc = now.AddDays(-8) })) != guided ||
+            Run(Wam(running), app: SignInApplication.Teams) != guided ||
+            Run(Wam(running), app: SignInApplication.Multiple) != guided ||
+            Run(Wam(running), started: now.AddMinutes(-3)) != guided ||
+            Run(Wam(running), started: now.AddTicks(1)) != guided ||
+            Run(new([running], "OK", 1)) != guided || Run(new([running], "UNAVAILABLE", 0)) != guided ||
+            Run(Wam(many)) != guided || Run(null) != guided ||
+            Run(Wam(running), guided with { NeedsAdminReview = true }) != (guided with { NeedsAdminReview = true }) ||
+            Run(Wam(running), guided with { SafeToOfferRepair = false }) != (guided with { SafeToOfferRepair = false }) ||
+            Run(Wam(running), guided with { Action = SmartRepairAction.ReviewNetwork }) !=
+                (guided with { Action = SmartRepairAction.ReviewNetwork })) return false;
+        var old = UiStrings.Language;
+        try
+        {
+            var texts = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var language in new[] { "en", "ru", "he" })
+            {
+                UiStrings.Language = language;
+                var unfinished = Run(Wam(running));
+                var unverified = Run(Wam(done));
+                if (!Deferred(unfinished) || !Deferred(unverified) ||
+                    unfinished.Explanation == unverified.Explanation || !texts.Add(unfinished.NextAction) ||
+                    unfinished.Explanation.Contains(running.RunId, StringComparison.Ordinal))
+                    return false;
+            }
+        }
+        finally { UiStrings.Language = old; }
+        return true;
+    }
+
     internal static bool SelfTest()
     {
         var now = DateTimeOffset.Parse("2026-12-04T12:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+        if (!UnresolvedSelfTest(now)) return false;
         var start = RepairComparison.Start(GuidedRepairKind.Reregister, Guid.NewGuid().ToString("N"), null, now.AddHours(-2));
         var failed = start.Finish(true, now.AddHours(-1));
         var done = start.Finish(false, now.AddHours(-1));
