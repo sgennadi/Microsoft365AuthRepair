@@ -316,11 +316,17 @@ internal static class UserProfileHealth
         catch (Exception ex) when (ex is not OutOfMemoryException) { return UserProfileHealthSnapshot.Unknown; }
     }
 
+    // Keep the worker slot until the actual read finishes, including after
+    // cancellation of a caller's wait. A new Check cannot use old evidence.
+    private static Task<UserProfileHealthSnapshot?>? profileInFlight;
+
     internal static async Task<UserProfileHealthSnapshot> CaptureAsync(bool currentUser,
         CancellationToken cancellationToken = default)
     {
         if (!currentUser) return UserProfileHealthSnapshot.Unknown with { Context = "WRONG_USER" };
-        return await Task.Run(Capture, cancellationToken).WaitAsync(cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var task = ReadOnlyDiagnosticScan.SingleFlight(ref profileInFlight, Capture);
+        return await task.WaitAsync(cancellationToken).ConfigureAwait(false) ?? UserProfileHealthSnapshot.Unknown;
     }
 
     internal static void RequireSafeForCleanup()

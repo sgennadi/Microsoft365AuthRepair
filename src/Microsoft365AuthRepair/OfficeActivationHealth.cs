@@ -103,10 +103,11 @@ internal static class OfficeActivationProbe
                     $"Office Volume licensing provider: {existing.Length} installed keyed product records; {licensed} report Licensed; {preview} Preview records. Product identity is rechecked before any key change.",
                     $"Провайдер Office Volume: {existing.Length} записей с ключом; {licensed} сообщают Licensed; {preview} записей Preview. Перед изменением ключей идентификатор проверяется повторно.",
                     $"ספק רישוי Office Volume: {existing.Length} מוצרים, {licensed} מופעלים, {preview} בגרסת Preview.");
-                if (inventory.Warning is not null) evidence += " [Provider: " + inventory.Warning.GetType().Name + "]";
-                // A mixed installation can have both activated and unlicensed
-                // products. Do not summarize it as wholly activated.
-                bool complete = existing.Length > 0 && licensed == existing.Length && preview == 0;
+                if (inventory.Warning is not null)
+                    evidence += " " + T("Provider coverage incomplete.", "Данные провайдера неполные.", "כיסוי הספק חלקי.");
+                // A mixed installation or a partially failed enumeration
+                // must not be summarized as wholly activated.
+                bool complete = VolumeEvidenceComplete(inventory.Warning, existing.Length, licensed, preview);
                 return new("Volume",
                     complete
                         ? T("Volume products report Licensed", "Volume-продукты сообщают Licensed", "מוצרי Volume מופעלים")
@@ -198,7 +199,15 @@ internal static class OfficeActivationProbe
                 "הבדיקה משתמשת בסימני רישוי מקומיים בלבד. לפרטים בחר במתקדם > אבחון ודוחות > בדיקת מנוי (PowerShell), או בדוק חשבון ב-Office. לא הורצו סקריפטים."),
             false, true);
 
+    private static bool VolumeEvidenceComplete(string? warning, int installed, int licensed, int preview) =>
+        warning is null && installed > 0 && licensed == installed && preview == 0;
+
     internal static bool SelfTest() =>
+        VolumeEvidenceComplete(null, 2, 2, 0) &&
+        !VolumeEvidenceComplete("Partial enumeration", 2, 2, 0) &&
+        !VolumeEvidenceComplete(null, 2, 1, 0) &&
+        !VolumeEvidenceComplete(null, 2, 2, 1) &&
+        !VolumeEvidenceComplete(null, 0, 0, 0) &&
         !Capture(new OfficeLicenseSnapshot(true, "Microsoft 365 Apps subscription", "16.0.1.1",
             false, false, true, true, 3, 0, true), true).VerifiedActivation &&
         Capture(new OfficeLicenseSnapshot(true, "Microsoft 365 Apps subscription", "16.0.1.1",

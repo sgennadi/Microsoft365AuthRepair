@@ -30,11 +30,18 @@ internal static class ReadOnlyDiagnosticScan
     internal const int TotalSections = 4;
 
     private sealed record OfficeResult(OfficeLicenseSnapshot? License,
-        OfficeActivationHealth? Activation);
+        OfficeActivationHealth? Activation)
+    {
+        internal bool Complete => License is not null && Activation is not null;
+    }
+
+    private static readonly TimeSpan OfficeInventoryBudget = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan OfficeActivationBudget = TimeSpan.FromSeconds(20);
 
     private static readonly object Sync = new();
     private static Task<string?>? wamInFlight;
-    private static Task<OfficeResult?>? officeInFlight;
+    private static Task<OfficeLicenseSnapshot?>? officeInventoryInFlight;
+    private static Task<OfficeActivationHealth?>? officeActivationInFlight;
     private static Task<WebView2RuntimeSnapshot?>? webView2InFlight;
     private static Task<RecentRepairSnapshot?>? historyInFlight;
     private static Task<OutlookProcessSnapshot?>? outlookInFlight;
@@ -91,15 +98,31 @@ internal static class ReadOnlyDiagnosticScan
     private static Task<string?> StartWam() =>
         SingleFlight(ref wamInFlight, Repair.DiagnoseReport);
 
-    private static Task<OfficeResult?> StartOffice(bool currentUser) =>
-        SingleFlight(ref officeInFlight, () =>
-        {
-            var license = OfficeLicenseDiagnostics.Capture(currentUser);
-            OfficeActivationHealth? activation = null;
-            try { activation = OfficeActivationProbe.Capture(license, currentUser); }
-            catch (Exception ex) when (ex is not OutOfMemoryException) { }
-            return new OfficeResult(license, activation);
-        });
+    private static async Task<T?> ObserveOfficeAsync<T>(Task<T?> task, TimeSpan budget,
+        CancellationToken token) where T : class
+    {
+        try { return await task.WaitAsync(budget, token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
+    private static async Task<OfficeResult> CompleteOfficeAsync(
+        Task<OfficeLicenseSnapshot?> inventory, Func<OfficeLicenseSnapshot, Task<OfficeActivationHealth?>> activate,
+        TimeSpan inventoryBudget, TimeSpan activationBudget, CancellationToken token)
+    {
+        var license = await ObserveOfficeAsync(inventory, inventoryBudget, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (license is null) return new(null, null);
+        var activation = await ObserveOfficeAsync(activate(license), activationBudget, token)
+            .ConfigureAwait(false);
+        return new(license, activation);
+    }
+
+    private static Task<OfficeResult> StartOffice(bool currentUser, CancellationToken token) =>
+        CompleteOfficeAsync(
+            SingleFlight(ref officeInventoryInFlight, () => OfficeLicenseDiagnostics.Capture(currentUser)),
+            license => SingleFlight(ref officeActivationInFlight, () => OfficeActivationProbe.Capture(license, currentUser)),
+            OfficeInventoryBudget, OfficeActivationBudget, token);
 
     private static T? Successful<T>(Task<T?> task) where T : class =>
         task.IsCompletedSuccessfully ? task.Result : null;
@@ -139,7 +162,7 @@ internal static class ReadOnlyDiagnosticScan
         // Guard and RWDC are isolated in individually timed subprocesses, so
         // one blocked WMI provider does not consume the global 60-second budget.
         var wam = StartWam();
-        var office = StartOffice(currentDesktopUser);
+        var office = StartOffice(currentDesktopUser, cancellationToken);
         // Parallel optional read; never launch an SDK worker or installer here.
         // Late evidence is discarded and cannot extend the four-section scan.
         var webView2 = currentDesktopUser && webView2Target is { } target
@@ -179,7 +202,7 @@ internal static class ReadOnlyDiagnosticScan
         var completion = Task.WhenAll(
             Track(wam, ok => Finished("WAM_ENTRA",
                 ok && WamHealthAnalysis.HasCompleteCoreEvidence(wam.Result!))),
-            Track(office, ok => Finished("OFFICE_LICENSE", ok)),
+            Track(office, ok => Finished("OFFICE_LICENSE", ok && office.Result.Complete)),
             Track(tpm, ok => Finished("TPM_BITLOCKER",
                 ok && tpm.Result!.UnverifiedParts.Length == 0)),
             Track(network, ok => Finished("NETWORK_PREFLIGHT", ok)));
@@ -200,7 +223,7 @@ internal static class ReadOnlyDiagnosticScan
         sectionRelay.Dispose();
         deviceRelay.Dispose();
         var wamReport = Successful(wam);
-        var officeInfo = Successful(office);
+        var officeInfo = office.IsCompletedSuccessfully ? office.Result : null;
         var deviceInfo = Successful(tpm);
         var networkInfo = Successful(network);
         if (networkInfo is not null && currentDesktopUser && webView2Target is not null)
@@ -208,7 +231,7 @@ internal static class ReadOnlyDiagnosticScan
         var missing = new List<string>();
         if (wamReport is null || !WamHealthAnalysis.HasCompleteCoreEvidence(wamReport))
             missing.Add("WAM_ENTRA");
-        if (officeInfo is null) missing.Add("OFFICE_LICENSE");
+        if (officeInfo?.Complete != true) missing.Add("OFFICE_LICENSE");
         if (deviceInfo is null) missing.Add("TPM_BITLOCKER");
         else missing.AddRange(deviceInfo.UnverifiedParts);
         if (networkInfo is null) missing.Add("NETWORK_PREFLIGHT");
@@ -267,6 +290,36 @@ internal static class ReadOnlyDiagnosticScan
         finally { gate.TrySetResult(null); }
     }
 
+    private static bool OfficePartialSelfTest()
+    {
+        var license = new OfficeLicenseSnapshot(true, "Office volume / LTSC", "16.0.1.1",
+            false, false, true, null, null, null, false);
+        var activation = new OfficeActivationHealth("Volume", "Review", "Local", false, true);
+        var pending = new TaskCompletionSource<OfficeActivationHealth?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int started = 0;
+        Task<OfficeActivationHealth?> Activate(OfficeLicenseSnapshot value)
+        {
+            if (value != license) throw new InvalidOperationException();
+            started++;
+            return pending.Task;
+        }
+        var partial = CompleteOfficeAsync(Task.FromResult<OfficeLicenseSnapshot?>(license), Activate,
+            TimeSpan.Zero, TimeSpan.Zero, CancellationToken.None).GetAwaiter().GetResult();
+        var missing = CompleteOfficeAsync(Task.FromResult<OfficeLicenseSnapshot?>(null), Activate,
+            TimeSpan.Zero, TimeSpan.Zero, CancellationToken.None).GetAwaiter().GetResult();
+        var failed = CompleteOfficeAsync(Task.FromResult<OfficeLicenseSnapshot?>(license),
+            _ => Task.FromException<OfficeActivationHealth?>(new InvalidOperationException()),
+            TimeSpan.Zero, TimeSpan.Zero, CancellationToken.None).GetAwaiter().GetResult();
+        var complete = CompleteOfficeAsync(Task.FromResult<OfficeLicenseSnapshot?>(license),
+            _ => Task.FromResult<OfficeActivationHealth?>(activation),
+            TimeSpan.Zero, TimeSpan.Zero, CancellationToken.None).GetAwaiter().GetResult();
+        pending.TrySetResult(activation);
+        return started == 1 && partial.License == license && partial.Activation is null && !partial.Complete &&
+            missing.License is null && !missing.Complete &&
+            failed.License == license && failed.Activation is null && !failed.Complete &&
+            complete.License == license && complete.Activation == activation && complete.Complete;
+    }
+
     private static bool ProgressRelaySelfTest()
     {
         int value = 0;
@@ -302,7 +355,7 @@ internal static class ReadOnlyDiagnosticScan
             invocations == 1 && !ReferenceEquals(fresh, pending.Task) &&
             partialTpm.State == "FINISHED" && merged.TpmPresent == "YES" &&
             merged.OsVolumeProtection == "UNKNOWN" &&
-            AsyncProviderSelfTest() && ProgressRelaySelfTest() &&
+            AsyncProviderSelfTest() && OfficePartialSelfTest() && ProgressRelaySelfTest() &&
             IsolatedDeviceProbe.SelfTest() &&
             TotalSections == 4 && MaxWaitSeconds == 60 &&
             source.WebView2 is null && source.OutlookProcesses is null && source.ClassicOutlook is null &&

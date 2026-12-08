@@ -51,13 +51,25 @@ internal static class RepairPreflightProbe
     internal static async Task<RepairPreflight> CollectAsync(
         bool currentUserContext, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var services = WamServiceProbe.CaptureAsync(cancellationToken);
         var profile = UserProfileHealth.CaptureAsync(currentUserContext, cancellationToken);
-        var running = DetectOfficeApps();
-        var session = currentUserContext ? RepairSessionScope.Capture() : RepairSessionObservation.Unverified;
-        var policy = EnterprisePolicyProbe.Capture(currentUserContext);
-        var transport = await MicrosoftNetworkProbe.CheckLoginAsync(cancellationToken)
-            .ConfigureAwait(false);
+        // Start the approved HTTPS sample independently of local WTS/policy reads.
+        // Both paths must leave the UI thread even when called directly by Repair.
+        var transportTask = Task.Run(() => MicrosoftNetworkProbe.CheckLoginAsync(cancellationToken),
+            cancellationToken);
+        var local = Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var running = DetectOfficeApps();
+            var session = currentUserContext ? RepairSessionScope.Capture() : RepairSessionObservation.Unverified;
+            var policy = EnterprisePolicyProbe.Capture(currentUserContext);
+            return (running, session, policy);
+        }, cancellationToken);
+        await Task.WhenAll(services, profile, transportTask, local).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var (running, session, policy) = await local.ConfigureAwait(false);
+        var transport = await transportTask.ConfigureAwait(false);
         return new RepairPreflight(currentUserContext, transport.Reachable, transport.ClockAcceptable,
             running.Item1, running.Item2, policy.AppxRestricted, transport.Summary())
         {
