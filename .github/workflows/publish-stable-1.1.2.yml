@@ -1,0 +1,131 @@
+name: Publish verified Stable v1.1.2
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-stable-1.1.2.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: publish-stable-v1.1.2
+  cancel-in-progress: false
+jobs:
+  publish:
+    # One-time publication of the already tested binary, not a rebuild.
+    if: github.repository == 'sgennadi/Microsoft365AuthRepair' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.before == '7c7e58272d291aee022efa249a3acd5ba27acd68'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_REPO: sgennadi/Microsoft365AuthRepair
+      SOURCE_COMMIT: 7c7e58272d291aee022efa249a3acd5ba27acd68
+      SOURCE_RUN: '48141209924'
+      DEVELOPMENT_COMMIT: 1e7057f8af7b7c84c2fae75b44098d11941391a7
+      DEVELOPMENT_RUN: '48135890587'
+      SOURCE_WORKFLOW: '419030103'
+      ARTIFACT_ID: '16205112055'
+      ARTIFACT_DIGEST: 8ee34b50cc69a4ce8029657d45c91f2df766b82a98eedee0cab27f93d51e49e3
+    steps:
+      - name: Verify exact successful CI and download pinned artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          gh api "repos/$GH_REPO/compare/$SOURCE_COMMIT...$GITHUB_SHA" > "$RUNNER_TEMP/source-compare.json"
+          jq -e '.status == "ahead" and .ahead_by == 1 and .behind_by == 0 and .total_commits == 1 and (.files | length) == 1 and .files[0].filename == ".github/workflows/publish-stable-1.1.2.yml" and .files[0].status == "added"' "$RUNNER_TEMP/source-compare.json"
+          verify_run() {
+            local run="$1" sha="$2" label="$3"
+            gh api "repos/$GH_REPO/actions/runs/$run" > "$RUNNER_TEMP/$label-run.json"
+            jq -e --arg sha "$sha" --arg repo "$GH_REPO" --arg workflow "$SOURCE_WORKFLOW" --arg run "$run" '(.id | tostring) == $run and (.workflow_id | tostring) == $workflow and .head_sha == $sha and .head_branch == "main" and .event == "push" and .status == "completed" and .conclusion == "success" and .repository.full_name == $repo and .head_repository.full_name == $repo' "$RUNNER_TEMP/$label-run.json"
+            gh api "repos/$GH_REPO/actions/runs/$run/jobs?per_page=100" > "$RUNNER_TEMP/$label-jobs.json"
+            jq -e '.total_count == 5 and ([.jobs[].name] | sort == ["Ordinary desktop baseline (windows-2022)","Ordinary desktop baseline (windows-2025)","Ordinary desktop hidpi (windows-2022)","Ordinary desktop hidpi (windows-2025)","windows-publish"]) and all(.jobs[]; .status == "completed" and .conclusion == "success")' "$RUNNER_TEMP/$label-jobs.json"
+          }
+          verify_run "$DEVELOPMENT_RUN" "$DEVELOPMENT_COMMIT" development
+          verify_run "$SOURCE_RUN" "$SOURCE_COMMIT" source
+          gh api "repos/$GH_REPO/actions/runs/$SOURCE_RUN/artifacts" > "$RUNNER_TEMP/source-artifacts.json"
+          jq -e --arg id "$ARTIFACT_ID" --arg digest "sha256:$ARTIFACT_DIGEST" --arg run "$SOURCE_RUN" --arg sha "$SOURCE_COMMIT" '[.artifacts[] | select((.id | tostring) == $id and .name == "Microsoft365AuthRepair-v1.1.2-x64-arm64" and .expired == false and .digest == $digest and (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $sha)] | length == 1' "$RUNNER_TEMP/source-artifacts.json"
+          curl --fail --silent --show-error --location --max-time 240 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$GH_REPO/actions/artifacts/$ARTIFACT_ID/zip" -o "$RUNNER_TEMP/stable-artifact.zip"
+          echo "$ARTIFACT_DIGEST  $RUNNER_TEMP/stable-artifact.zip" | sha256sum -c -
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/docs/releases/v1.1.2.md?ref=$SOURCE_COMMIT" > "$RUNNER_TEMP/stable-notes.md"
+          test -s "$RUNNER_TEMP/stable-notes.md"
+          sed -i '1s/Final build candidate/Stable/' "$RUNNER_TEMP/stable-notes.md"
+          sed -i 's/Final build and independent publication verification are required. The public Stable channel remains v1.1.1 until publication succeeds./Final build CI passed; independent package and uploaded-asset verification are required before publication./' "$RUNNER_TEMP/stable-notes.md"
+          printf '\n- Initial final CI attempt: Windows Server 2022 baseline reported WebView2 WORKER_TIMEOUT and unverified lab cleanup. Publication requires a successful repeat of the failed job using the same pinned build; the initial failure is not reclassified as a pass.\n' >> "$RUNNER_TEMP/stable-notes.md"
+      - name: Independently validate archive and PE identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, io, os, pathlib, struct, zipfile
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          out = root / "stable-assets"
+          out.mkdir()
+          machines = {"Microsoft365AuthRepair-win-x64.zip": 0x8664,
+                      "Microsoft365AuthRepair-win-arm64.zip": 0xaa64}
+          with zipfile.ZipFile(root / "stable-artifact.zip") as outer:
+              for name in [*machines, "SHA256SUMS.txt", "InteractivePilot/SOURCE-COMMIT.txt"]:
+                  assert outer.namelist().count(name) == 1, "Missing or ambiguous required artifact member"
+              assert outer.read("InteractivePilot/SOURCE-COMMIT.txt").decode("utf-8-sig").strip() == os.environ["SOURCE_COMMIT"]
+              sums = outer.read("SHA256SUMS.txt")
+              lines = sums.decode("ascii").splitlines()
+              assert len(lines) == 2
+              for name, machine in machines.items():
+                  data = outer.read(name)
+                  digest = hashlib.sha256(data).hexdigest()
+                  assert lines.count(f"{digest}  {name}") == 1, "Package checksum mismatch"
+                  with zipfile.ZipFile(io.BytesIO(data)) as package:
+                      assert package.namelist() == ["Microsoft365AuthRepair.exe"], "Unexpected archive layout"
+                      exe = package.read("Microsoft365AuthRepair.exe")
+                      assert len(exe) > 1000000 and exe[:2] == b"MZ"
+                      pe = struct.unpack_from("<I", exe, 0x3c)[0]
+                      assert exe[pe:pe+4] == b"PE\x00\x00"
+                      assert struct.unpack_from("<H", exe, pe+4)[0] == machine
+                      assert struct.unpack_from("<H", exe, pe+24)[0] == 0x20b
+                  (out/name).write_bytes(data)
+                  print(f"Verified {name}: SHA256={digest}, PE machine=0x{machine:04x}")
+              (out/"SHA256SUMS.txt").write_bytes(sums)
+          PY
+      - name: Create draft, verify uploaded bytes and publish Stable
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=v1.1.2
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name')" = v1.1.1
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo 'Release already exists; no overwrite.'
+            exit 1
+          fi
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            echo 'Existing tag; no overwrite.'
+            exit 1
+          fi
+          printf '\n## Exact final build evidence\n\n- Source: %s\n- [Final CI (all five jobs passed)](https://github.com/%s/actions/runs/%s)\n- Actual ordinary-user RDP ACTIVE/DISCONNECTED and independent WTS state 4 on Server 2022 and 2025: PASS\n- Eight synthetic real HKCU FSLogix ODFC record cases and cleanup on each VM: PASS; actual frxsvc absence verified, real FSLogix VHDX and Cloud Cache not tested.\n- WebView2, synthetic DPAPI and Outlook fixtures, EN/RU/HE actual 192 DPI: PASS\n- Both x64 and ARM64 package versions and PE architecture verified. Native ARM64 execution and actual Microsoft 365 cloud sign-in not tested.\n' "$SOURCE_COMMIT" "$GH_REPO" "$SOURCE_RUN" >> "$RUNNER_TEMP/stable-notes.md"
+          printf '\n- [Frozen development CI (all five jobs passed)](https://github.com/%s/actions/runs/%s)\n- Immutable build artifact ID: %s\n- Outer artifact SHA-256: %s\n' "$GH_REPO" "$DEVELOPMENT_RUN" "$ARTIFACT_ID" "$ARTIFACT_DIGEST" >> "$RUNNER_TEMP/stable-notes.md"
+          dir="$RUNNER_TEMP/stable-assets"
+          gh release create "$tag" "$dir/Microsoft365AuthRepair-win-x64.zip" "$dir/Microsoft365AuthRepair-win-arm64.zip" "$dir/SHA256SUMS.txt" --target "$SOURCE_COMMIT" --title 'Microsoft 365 Auth Repair 1.1.2 (Stable)' --notes-file "$RUNNER_TEMP/stable-notes.md" --draft
+          gh release view "$tag" --json isDraft,isPrerelease,targetCommitish,assets > "$RUNNER_TEMP/draft.json"
+          jq -e --arg sha "$SOURCE_COMMIT" '.isDraft and (.isPrerelease | not) and (.targetCommitish == $sha) and ([.assets[].name] | sort == ["Microsoft365AuthRepair-win-arm64.zip","Microsoft365AuthRepair-win-x64.zip","SHA256SUMS.txt"])' "$RUNNER_TEMP/draft.json"
+          verify=$(mktemp -d "$RUNNER_TEMP/m365-verify.XXXXXX")
+          gh release download "$tag" --dir "$verify" --pattern '*'
+          cmp "$dir/SHA256SUMS.txt" "$verify/SHA256SUMS.txt"
+          (cd "$verify" && sha256sum -c SHA256SUMS.txt)
+          for filename in Microsoft365AuthRepair-win-x64.zip Microsoft365AuthRepair-win-arm64.zip; do
+            cmp "$dir/$filename" "$verify/$filename"
+          done
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name')" = v1.1.1
+          gh release edit "$tag" --draft=false --latest
+          gh release view "$tag" --json url,isDraft,isPrerelease,tagName,assets > "$RUNNER_TEMP/published.json"
+          jq -e --arg tag "$tag" '(.isDraft | not) and (.isPrerelease | not) and .tagName == $tag and ([.assets[].name] | sort == ["Microsoft365AuthRepair-win-arm64.zip","Microsoft365AuthRepair-win-x64.zip","SHA256SUMS.txt"])' "$RUNNER_TEMP/published.json"
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha')" = "$SOURCE_COMMIT"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq '.tag_name')" = "$tag"
+          cat "$RUNNER_TEMP/published.json"
