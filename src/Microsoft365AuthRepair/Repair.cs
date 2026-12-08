@@ -240,65 +240,105 @@ internal static class Repair
         return log.ErrorCount == 0 ? 0 : 2;
     }
 
+    // Individual slots protect a later Check when a native command is still
+    // blocked after the report deadline. No earlier result is reused.
+    private static Task<NativeAppxEvidence?>? brokerDiagnostic;
+    private static Task<string?>? joinDiagnostic;
+    private static Task<string?>? outlookDiagnostic;
+    private static Task<string?>? teamsDiagnostic;
+    private static Task<WamTokenSample?>? eventDiagnostic;
+
+    private static string ReadJoinDiagnostic()
+    {
+        try
+        {
+            var dsregPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "dsregcmd.exe");
+            var dsreg = ExternalCommand.Run(dsregPath, ["/status"], 30);
+            // Retain only allowlisted local state, never raw dsregcmd output.
+            return dsreg.ExitCode == 0 ? WindowsJoinEvidence.FilterDsregStatus(dsreg.StdOut)
+                : "Entra registration: check failed (HRESULT=0x" + dsreg.ExitCode.ToString("X8") + ")";
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        { return "Entra registration: check failed (" + ex.GetType().Name + ")"; }
+    }
+
+    // Waits start independently rather than accumulating sequential timeouts.
+    // A timed-out task remains in its original single-flight slot until it ends.
+    private static async Task<T?> ObserveDiagnosticAsync<T>(Task<T?> task, TimeSpan budget)
+        where T : class
+    {
+        try { return await task.WaitAsync(budget).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
     internal static string DiagnoseReport()
     {
-        // Independent, bounded app probe: do not delay other diagnostic providers.
-        var newOutlook = Task.Run(NewOutlookProbe.Capture);
-        var teams = Task.Run(TeamsAppProbe.Capture);
-        var tokenEvents = Task.Run(WamTokenSample.CaptureAsync);
+        var brokerRead = ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
+            ref brokerDiagnostic, () => NativeAppxProbe.Capture("broker", 20)), TimeSpan.FromSeconds(25));
+        var joinRead = ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
+            ref joinDiagnostic, ReadJoinDiagnostic), TimeSpan.FromSeconds(35));
+        var outlookRead = ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
+            ref outlookDiagnostic, NewOutlookProbe.Capture), TimeSpan.FromSeconds(18));
+        var teamsRead = ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlight(
+            ref teamsDiagnostic, TeamsAppProbe.Capture), TimeSpan.FromSeconds(18));
+        var eventRead = ObserveDiagnosticAsync(ReadOnlyDiagnosticScan.SingleFlightAsync(
+            ref eventDiagnostic, async () => await WamTokenSample.CaptureAsync().ConfigureAwait(false)),
+            TimeSpan.FromSeconds(21));
+
+        // All observations are independently bounded; a slow optional app or
+        // event read cannot extend the 35-second longest core observation.
+        Task.WhenAll(brokerRead, joinRead, outlookRead, teamsRead, eventRead)
+            .GetAwaiter().GetResult();
+
         var output = new System.Text.StringBuilder();
         output.AppendLine("Microsoft 365 Auth Repair - read-only diagnostics");
         output.AppendLine($"Account: {Environment.UserDomainName}\\{Environment.UserName}");
         output.AppendLine($"Elevated: {Identity.IsElevated()}, Session: {Identity.SessionId()}");
-        var broker = NativeAppxProbe.Capture("broker", 20);
-        output.AppendLine("BrokerPlugin: " + (broker.State switch
+        var broker = brokerRead.Result;
+        output.AppendLine("BrokerPlugin: " + (broker?.State switch
         {
             "PRESENT" => "PRESENT (" + broker.Version + ")",
             "NOT_REGISTERED" => "MISSING",
             _ => "UNKNOWN"
         }));
-        output.AppendLine("BrokerPluginPackageStatus: " + broker.Status);
-        if (broker.State == "UNKNOWN")
-            output.AppendLine("BrokerPluginQuery: " + broker.Detail);
-        try
+        output.AppendLine("BrokerPluginPackageStatus: " + (broker?.Status ?? "UNKNOWN"));
+        if (broker is null || broker.State == "UNKNOWN")
+            output.AppendLine("BrokerPluginQuery: " + (broker?.Detail ?? "UNAVAILABLE"));
+        output.AppendLine(joinRead.Result ?? "Entra registration: check unavailable");
+        output.AppendLine(outlookRead.Result ?? NewOutlookProbe.UnknownReport);
+        output.AppendLine(teamsRead.Result ?? TeamsAppProbe.UnknownReport);
+        if (eventRead.Result is { } events)
         {
-            var dsregPath = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "dsregcmd.exe");
-            var dsreg = ExternalCommand.Run(dsregPath, ["/status"], 30);
-            if (dsreg.ExitCode == 0)
-            {
-                // Strictly allowlisted local state fields. Do not copy tenant,
-                // device, user, authority URLs or previous sign-in diagnostics.
-                output.AppendLine(WindowsJoinEvidence.FilterDsregStatus(dsreg.StdOut));
-            }
-            else
-                output.AppendLine("Entra registration: check failed (HRESULT=0x" + dsreg.ExitCode.ToString("X8") + ")");
-        }
-        catch (Exception ex) { output.AppendLine("Entra registration: check failed (" + ex.GetType().Name + ")"); }
-        try
-        {
-            output.AppendLine(newOutlook.WaitAsync(TimeSpan.FromSeconds(18)).GetAwaiter().GetResult());
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            output.AppendLine(NewOutlookProbe.UnknownReport);
-        }
-        try
-        {
-            output.AppendLine(teams.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult());
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            output.AppendLine(TeamsAppProbe.UnknownReport);
-        }
-        try
-        {
-            var events = tokenEvents.WaitAsync(TimeSpan.FromSeconds(2)).GetAwaiter().GetResult();
             output.AppendLine("WamTokenEventState: " + events.State);
             output.AppendLine(events.Format());
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        { output.AppendLine("WamTokenEventState: UNVERIFIED"); }
+        else output.AppendLine("WamTokenEventState: UNVERIFIED");
         return output.ToString();
+    }
+
+    internal static bool DiagnosticDeadlineSelfTest()
+    {
+        var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task<string?>? slot = null;
+        var original = ReadOnlyDiagnosticScan.SingleFlightAsync(ref slot, () => pending.Task);
+        try
+        {
+            var timedOut = ObserveDiagnosticAsync(original, TimeSpan.Zero).GetAwaiter().GetResult();
+            if (timedOut is not null || original.IsCompleted) return false;
+            var skipped = ReadOnlyDiagnosticScan.SingleFlight(ref slot, () => "DUPLICATE");
+            if (skipped.GetAwaiter().GetResult() is not null || !ReferenceEquals(slot, original))
+                return false;
+            pending.SetResult("OLD");
+            if (original.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult() != "OLD")
+                return false;
+            var fresh = ReadOnlyDiagnosticScan.SingleFlight(ref slot, () => "FRESH");
+            return ObserveDiagnosticAsync(fresh, TimeSpan.FromSeconds(3)).GetAwaiter().GetResult() == "FRESH" &&
+                ObserveDiagnosticAsync(Task.FromException<string?>(new InvalidOperationException()),
+                    TimeSpan.Zero).GetAwaiter().GetResult() is null &&
+                ObserveDiagnosticAsync(Task.FromResult<string?>("COMPLETE"), TimeSpan.Zero)
+                    .GetAwaiter().GetResult() == "COMPLETE";
+        }
+        finally { pending.TrySetResult(null); }
     }
 
     private static WamRepairLease? TryAcquireWamLease(RepairLog log)

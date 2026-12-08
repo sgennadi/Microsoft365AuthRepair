@@ -63,11 +63,11 @@ internal static class ReadOnlyDiagnosticScan
     // A timed-out provider can remain blocked. Do not start unlimited
     // duplicates, and never publish a result from an earlier scan as fresh
     // evidence. Report this section unavailable until the previous read ends.
-    private static Task<T?> SingleFlight<T>(ref Task<T?>? slot, Func<T> read)
+    internal static Task<T?> SingleFlight<T>(ref Task<T?>? slot, Func<T> read)
         where T : class =>
         SingleFlightAsync(ref slot, () => Task.FromResult<T?>(read()));
 
-    private static Task<T?> SingleFlightAsync<T>(ref Task<T?>? slot, Func<Task<T?>> read)
+    internal static Task<T?> SingleFlightAsync<T>(ref Task<T?>? slot, Func<Task<T?>> read)
         where T : class
     {
         lock (Sync)

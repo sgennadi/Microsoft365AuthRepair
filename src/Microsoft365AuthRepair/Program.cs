@@ -224,6 +224,7 @@ internal static class Program
                     ("Deep WAM Repair plan and safety guards", Repair.TokenBrokerReinstallSelfTest),
                     ("Local repair log correlation and bounded HRESULT details", RepairLog.SelfTest),
                     ("Bounded read-only scan", ReadOnlyDiagnosticScan.SelfTest),
+                    ("Parallel WAM diagnostic deadlines and fresh retry", Repair.DiagnosticDeadlineSelfTest),
                     ("Isolated provider security and timeout rules", IsolatedDeviceProbe.SelfTest),
                     ("Secure Boot and virtual-guest classification", PlatformSecurityProbe.SelfTest),
                     ("Live stage-only activity and copy log", ActivityJournalView.SelfTest),
