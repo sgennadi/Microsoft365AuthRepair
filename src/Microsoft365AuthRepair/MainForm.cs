@@ -1864,19 +1864,32 @@ internal sealed partial class MainForm : Form
         // Read-only preflight before touching WAM or Office identity state.
         // Network failures are advisory for WAM and do not silently prevent
         // an explicitly requested re-registration.
-        RepairPreflight? beforeRepair = null;
+        RepairPreflightAttempt preflightAttempt;
+        activityLink.Visible = true;
+        activityJournal.Add(ActivityStep.Preflight, ActivityOutcome.Started);
         SetBusy(true);
+        ShowStatus(UpdateUiText.T("Checking repair prerequisites (read-only)…",
+            "Проверка условий ремонта (без изменений)…", "בדיקת תנאים לתיקון (קריאה בלבד)…"), UiGlyph.Working);
         try
         {
-            beforeRepair = await RepairPreflightProbe.CollectAsync(
+            preflightAttempt = await RepairPreflightProbe.RunForRepairAsync(
                 !elevated || desktopUser.SameAsProcess);
         }
-        catch (Exception ex) when (ex is HttpRequestException or IOException
-            or InvalidOperationException or UnauthorizedAccessException
-            or System.Security.SecurityException) { /* Unknown, never "healthy". */ }
         finally { if (!IsDisposed && !Disposing) SetBusy(false); }
         if (IsDisposed || Disposing) return;
+        var beforeRepair = preflightAttempt.Snapshot;
         lastPreflight = beforeRepair;
+        if (preflightAttempt.State != RepairPreflightState.Finished || beforeRepair is null)
+        {
+            activityJournal.Add(ActivityStep.Preflight, preflightAttempt.State == RepairPreflightState.TimeLimit
+                ? ActivityOutcome.TimeLimit : ActivityOutcome.NotVerified);
+            ShowStatus(UpdateUiText.T(
+                "Repair paused: a fresh safety check did not complete. No changes were made. Try Check again.",
+                "Ремонт остановлен: свежая проверка безопасности не завершена. Изменений нет. Повторите Check.",
+                "התיקון נעצר: בדיקת בטיחות עדכנית לא הושלמה. לא בוצעו שינויים. הפעל Check שוב."), UiGlyph.Info);
+            return;
+        }
+        activityJournal.Add(ActivityStep.Preflight, ActivityOutcome.Finished);
         if (!everyone && beforeRepair?.HasObservedSessionConflict == true)
         {
             ShowStatus(RepairSessionScope.Summary(beforeRepair.SessionObservation), UiGlyph.Info);
@@ -2572,6 +2585,7 @@ internal sealed partial class MainForm : Form
             {
                 activityJournal.Add(ActivityStep.ReadOnlyCheck, ActivityOutcome.Finished);
             }
+            activityJournal.SetCheckPerformance(data.Performance);
             // Make WAM/Office findings immediately discoverable after completion.
             // TPM/BitLocker remains directly below and retains its own details.
             scrollViewport?.ScrollControlIntoView(diagnosticResult);

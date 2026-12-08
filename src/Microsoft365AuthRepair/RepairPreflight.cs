@@ -25,8 +25,54 @@ internal sealed record RepairPreflight(
     internal bool NeedsNetworkReview => MicrosoftLoginReachable == false;
 }
 
+internal enum RepairPreflightState { Finished, Unavailable, TimeLimit }
+internal sealed record RepairPreflightAttempt(RepairPreflightState State, RepairPreflight? Snapshot);
+
 internal static class RepairPreflightProbe
 {
+    internal const int RepairWaitSeconds = 30;
+    private static Task<RepairPreflight?>? active;
+
+    // Shared by Check and Repair. The slot tracks the real read, not a
+    // caller's deadline; a repeated request never joins a stale read.
+    internal static Task<RepairPreflight?> StartFreshAsync(bool currentUserContext,
+        CancellationToken cancellationToken = default) =>
+        ReadOnlyDiagnosticScan.SingleFlightAsync(ref active, async () =>
+            await CollectAsync(currentUserContext, cancellationToken).ConfigureAwait(false));
+
+    internal static Task<RepairPreflightAttempt> RunForRepairAsync(bool currentUserContext) =>
+        ObserveRepairAsync(StartFreshAsync(currentUserContext), TimeSpan.FromSeconds(RepairWaitSeconds));
+
+    private static async Task<RepairPreflightAttempt> ObserveRepairAsync(
+        Task<RepairPreflight?> task, TimeSpan budget)
+    {
+        try
+        {
+            var result = await task.WaitAsync(budget).ConfigureAwait(false);
+            return result is null ? new(RepairPreflightState.Unavailable, null) :
+                new(RepairPreflightState.Finished, result);
+        }
+        catch (TimeoutException) { return new(RepairPreflightState.TimeLimit, null); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        { return new(RepairPreflightState.Unavailable, null); }
+    }
+
+    private static bool BoundedWaitSelfTest(RepairPreflight good)
+    {
+        var pending = new TaskCompletionSource<RepairPreflight?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = ObserveRepairAsync(pending.Task, TimeSpan.Zero).GetAwaiter().GetResult();
+        var unavailable = ObserveRepairAsync(Task.FromResult<RepairPreflight?>(null), TimeSpan.Zero).GetAwaiter().GetResult();
+        var failed = ObserveRepairAsync(Task.FromException<RepairPreflight?>(new IOException()),
+            TimeSpan.Zero).GetAwaiter().GetResult();
+        var completed = ObserveRepairAsync(Task.FromResult<RepairPreflight?>(good),
+            TimeSpan.Zero).GetAwaiter().GetResult();
+        bool stillRunning = !pending.Task.IsCompleted;
+        pending.TrySetResult(good);
+        return stillRunning && timeout.State == RepairPreflightState.TimeLimit && timeout.Snapshot is null &&
+            unavailable.State == RepairPreflightState.Unavailable && unavailable.Snapshot is null &&
+            failed.State == RepairPreflightState.Unavailable && failed.Snapshot is null &&
+            completed.State == RepairPreflightState.Finished && completed.Snapshot == good;
+    }
     private static readonly string[] OfficeProcessNames =
         ["WINWORD", "EXCEL", "POWERPNT", "OUTLOOK", "ONENOTE", "MSACCESS",
          "MSPUB", "VISIO", "WINPROJ", "Teams", "ms-teams", "olk", "OneDrive"];
@@ -86,7 +132,7 @@ internal static class RepairPreflightProbe
         var ok = new RepairPreflight(true, true, true, false, "", null, "Reachable");
         var blocked = ok with { OfficeAppsRunning = true };
         var network = ok with { MicrosoftLoginReachable = false };
-        return !ok.BlocksFullReset && !ok.NeedsNetworkReview &&
+        return BoundedWaitSelfTest(ok) && !ok.BlocksFullReset && !ok.NeedsNetworkReview &&
                blocked.BlocksFullReset && network.NeedsNetworkReview &&
                !(network with { MicrosoftLoginReachable = null }).NeedsNetworkReview &&
                (ok with { CurrentUserContext = false }).BlocksFullReset &&

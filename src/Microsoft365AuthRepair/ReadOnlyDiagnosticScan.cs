@@ -20,6 +20,7 @@ internal sealed record ReadOnlyDiagnosticResult(
     internal RecentRepairSnapshot? RecentHistory { get; init; }
     internal OutlookProcessSnapshot? OutlookProcesses { get; init; }
     internal ClassicOutlookEvidence? ClassicOutlook { get; init; }
+    internal DiagnosticPerformanceSnapshot? Performance { get; init; }
 }
 
 internal sealed record DiagnosticSectionProgress(int Completed, int Total, string LastCompleted, bool Verified);
@@ -48,7 +49,6 @@ internal static class ReadOnlyDiagnosticScan
     private static Task<ClassicOutlookEvidence?>? classicOutlookInFlight;
     private static Task<DesktopEnvironmentSnapshot?>? desktopEnvironmentInFlight;
     private static Task<DeviceProbeRun?>? deviceInFlight;
-    private static Task<RepairPreflight?>? networkInFlight;
 
     // Drop UI references deterministically when the owning scan ends.
     private sealed class ProgressRelay<T>(IProgress<T>? sink) : IProgress<T>, IDisposable
@@ -150,10 +150,12 @@ internal static class ReadOnlyDiagnosticScan
 
         cancellationToken.ThrowIfCancellationRequested();
         var completed = 0;
+        var performance = new DiagnosticPerformanceTracker();
         using var sectionRelay = new ProgressRelay<DiagnosticSectionProgress>(progress);
         using var deviceRelay = new ProgressRelay<DeviceProbeProgress>(deviceProgress);
-        void Finished(string section, bool verified)
+        void Finished(DiagnosticCoreStage stage, string section, bool verified)
         {
+            performance.Finish(stage, verified);
             int n = Interlocked.Increment(ref completed);
             sectionRelay.Report(new(n, TotalSections, section, verified));
         }
@@ -193,19 +195,14 @@ internal static class ReadOnlyDiagnosticScan
             return await IsolatedDeviceProbe.CaptureAsync(deviceRelay, cancellationToken)
                 .ConfigureAwait(false);
         });
-        var network = SingleFlightAsync(ref networkInFlight, async () =>
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return await RepairPreflightProbe.CollectAsync(currentDesktopUser, cancellationToken)
-                .ConfigureAwait(false);
-        });
+        var network = RepairPreflightProbe.StartFreshAsync(currentDesktopUser, cancellationToken);
         var completion = Task.WhenAll(
-            Track(wam, ok => Finished("WAM_ENTRA",
+            Track(wam, ok => Finished(DiagnosticCoreStage.WamEntra, "WAM_ENTRA",
                 ok && WamHealthAnalysis.HasCompleteCoreEvidence(wam.Result!))),
-            Track(office, ok => Finished("OFFICE_LICENSE", ok && office.Result.Complete)),
-            Track(tpm, ok => Finished("TPM_BITLOCKER",
+            Track(office, ok => Finished(DiagnosticCoreStage.OfficeLicensing, "OFFICE_LICENSE", ok && office.Result.Complete)),
+            Track(tpm, ok => Finished(DiagnosticCoreStage.TpmBitLocker, "TPM_BITLOCKER",
                 ok && tpm.Result!.UnverifiedParts.Length == 0)),
-            Track(network, ok => Finished("NETWORK_PREFLIGHT", ok)));
+            Track(network, ok => Finished(DiagnosticCoreStage.NetworkPreflight, "NETWORK_PREFLIGHT", ok)));
 
         bool deadlineReached = false;
         try
@@ -220,6 +217,7 @@ internal static class ReadOnlyDiagnosticScan
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        var timing = performance.Freeze();
         sectionRelay.Dispose();
         deviceRelay.Dispose();
         var wamReport = Successful(wam);
@@ -246,7 +244,8 @@ internal static class ReadOnlyDiagnosticScan
             missing.ToArray(), deadlineReached)
         {
             WebView2 = Successful(webView2), RecentHistory = Successful(history),
-            OutlookProcesses = Successful(outlook), ClassicOutlook = Successful(classic)
+            OutlookProcesses = Successful(outlook), ClassicOutlook = Successful(classic),
+            Performance = timing
         };
     }
 

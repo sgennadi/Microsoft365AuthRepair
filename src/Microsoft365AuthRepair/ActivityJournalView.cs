@@ -62,7 +62,8 @@ internal sealed class ActivityJournalView : TableLayoutPanel
             ? SystemColors.WindowText : UiTheme.Navy
     };
 
-    private DateTimeOffset startedAt = DateTimeOffset.UtcNow;
+    private long startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+    private DiagnosticPerformanceSnapshot? checkPerformance;
 
     internal ActivityJournalView()
     {
@@ -193,12 +194,14 @@ internal sealed class ActivityJournalView : TableLayoutPanel
     internal void Add(ActivityStep step, ActivityOutcome status)
     {
         if (IsDisposed || Disposing) return;
-        if (step is ActivityStep.ReadOnlyCheck or ActivityStep.WamRegistration
-            or ActivityStep.OfficeReset or ActivityStep.TokenBrokerReinstall or ActivityStep.UserTaskScheduling &&
-            status == ActivityOutcome.Started)
-            startedAt = DateTimeOffset.UtcNow;
+        if (status == ActivityOutcome.Started &&
+            step is (ActivityStep.ReadOnlyCheck or ActivityStep.Preflight or ActivityStep.WamRegistration
+                or ActivityStep.OfficeReset or ActivityStep.TokenBrokerReinstall or ActivityStep.UserTaskScheduling))
+            startedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (step == ActivityStep.ReadOnlyCheck && status == ActivityOutcome.Started)
+            checkPerformance = null;
         var now = DateTimeOffset.Now;
-        var elapsed = Math.Max(0, (int)(DateTimeOffset.UtcNow - startedAt).TotalSeconds);
+        var elapsed = Math.Max(0, (int)System.Diagnostics.Stopwatch.GetElapsedTime(startedAt).TotalSeconds);
         entries.Add(new(now, step, status, elapsed));
         // Cap retained text without file persistence or secret-bearing logs.
         if (entries.Count > 160) entries.RemoveRange(0, entries.Count - 160);
@@ -210,11 +213,44 @@ internal sealed class ActivityJournalView : TableLayoutPanel
         StepLabel(x.Step) + " · " + OutcomeLabel(x.Outcome) +
         (x.Step == ActivityStep.Ready ? string.Empty : $"  (+{x.ElapsedSeconds}s)");
 
+    internal void SetCheckPerformance(DiagnosticPerformanceSnapshot? snapshot)
+    {
+        if (IsDisposed || Disposing) return;
+        checkPerformance = snapshot;
+        RefreshLanguage();
+    }
+
+    private static string TimingLabel(DiagnosticCoreStage stage) => StepLabel(stage switch
+    {
+        DiagnosticCoreStage.WamEntra => ActivityStep.WamEntra,
+        DiagnosticCoreStage.OfficeLicensing => ActivityStep.OfficeLicensing,
+        DiagnosticCoreStage.TpmBitLocker => ActivityStep.TpmBitLocker,
+        DiagnosticCoreStage.NetworkPreflight => ActivityStep.NetworkPreflight,
+        _ => ActivityStep.ReadOnlyCheck
+    });
+
+    private static string Seconds(long ms) =>
+        (ms / 1000.0).ToString("0.000", CultureInfo.InvariantCulture) + " s";
+
+    private static string FormatPerformance(DiagnosticPerformanceSnapshot snapshot) =>
+        UpdateUiText.T("Last Check timing (elapsed, parallel stages)",
+            "Время последней проверки (параллельные этапы)",
+            "זמן בדיקה אחרונה (שלבים מקבילים)") + " — " + Seconds(snapshot.TotalMilliseconds) +
+        Environment.NewLine + string.Join(Environment.NewLine,
+            snapshot.Stages.OrderByDescending(x => x.Milliseconds).Select(x =>
+                TimingLabel(x.Stage) + " · " +
+                (x.State == DiagnosticTimingState.Pending ? "≥ " : "") + Seconds(x.Milliseconds) + " · " +
+                (x.State == DiagnosticTimingState.Pending
+                    ? UpdateUiText.T("Not finished", "Не завершено", "לא הושלם")
+                    : OutcomeLabel(x.State == DiagnosticTimingState.Finished ? ActivityOutcome.Finished : ActivityOutcome.NotVerified))));
+
+    private string JournalText => string.Join(Environment.NewLine, entries.Select(Format)) +
+        (checkPerformance is null ? "" : Environment.NewLine + Environment.NewLine + FormatPerformance(checkPerformance));
+
     internal string CopyText =>
         "Microsoft 365 Auth Repair v" + Repair.Version + Environment.NewLine +
         "Local stage-only activity; no user identity or raw diagnostic data" +
-        Environment.NewLine + Environment.NewLine +
-        string.Join(Environment.NewLine, entries.Select(Format));
+        Environment.NewLine + Environment.NewLine + JournalText;
 
     internal void RefreshLanguage()
     {
@@ -227,7 +263,7 @@ internal sealed class ActivityJournalView : TableLayoutPanel
             "Отменить диагностику (без изменений)", "ביטול בדיקה לקריאה בלבד");
         lines.Text = entries.Count == 0 ?
             UpdateUiText.T("No activity yet.", "Нет событий.", "אין אירועים.") :
-            string.Join(Environment.NewLine, entries.Select(Format));
+            JournalText;
         lines.SelectionStart = lines.TextLength;
         lines.ScrollToCaret();
     }
@@ -265,7 +301,11 @@ internal sealed class ActivityJournalView : TableLayoutPanel
         view.SetCancellationAvailable(false);
         if (view.cancelCheck.Enabled)
             return false;
-        return view.HasCopyControl && view.CopyText.Contains("WAM / Entra",
+        view.SetCheckPerformance(new(1250, new[] {
+            new DiagnosticStageTiming(DiagnosticCoreStage.WamEntra, 1250, DiagnosticTimingState.Pending)
+        }));
+        return view.HasCopyControl && view.CopyText.Contains("≥ 1.250 s", StringComparison.Ordinal) &&
+            view.CopyText.Contains("WAM / Entra",
             StringComparison.Ordinal) &&
             view.CopyText.Contains("TPM / BitLocker", StringComparison.Ordinal) &&
             !view.CopyText.Contains("TenantId", StringComparison.OrdinalIgnoreCase) &&
