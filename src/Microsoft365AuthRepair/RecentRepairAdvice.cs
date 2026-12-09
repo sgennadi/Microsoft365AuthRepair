@@ -177,6 +177,55 @@ internal static class RecentRepairAdvice
                 "בדוק היסטוריית תיקונים וכניסה בפועל. רשומה שלא הושלמה עשויה להיות ישנה ולא פעולה פעילה. אין לחזור על הפעולה המומלצת רק משום שתוצאתה לא אומתה. תיקון ידני עדיין מחייב בדיקות בטיחות ואישור."), false, false);
     }
 
+    // The latest scoped operation can defer another guided offer, but
+    // never promotes eligibility or establishes a Microsoft account match.
+    private static SmartRepairDecision DeferAdaptiveWam(SmartRepairDecision decision,
+        LocalRepairHistoryResult? history, SignInApplication app, DateTimeOffset now)
+    {
+        if (!decision.SafeToOfferRepair || decision.NeedsAdminReview ||
+            !AppSignInAttribution.IsSpecific(app)) return decision;
+        GuidedRepairKind? proposed = decision.Action switch
+        {
+            SmartRepairAction.ReRegisterWam => GuidedRepairKind.Reregister,
+            SmartRepairAction.ConsiderDeepWamRepair => GuidedRepairKind.Deep,
+            _ => null
+        };
+        if (proposed is null) return decision;
+        var rows = OrderedWam(history, now);
+        if (!ClearBefore(rows, 0)) return decision;
+        var latest = rows[0];
+        if (latest.TargetApplication != app ||
+            !Recent(latest.StartedUtc, latest.FinishedUtc, now) ||
+            latest.AppSignIn == SignInTrial.Works) return decision;
+
+        bool sameKind = latest.Kind == proposed.Value;
+        RecentRepairState? state = latest.Result switch
+        {
+            RepairComparisonResult.Running => RecentRepairState.CompletionUnverified,
+            RepairComparisonResult.Completed when latest.AppSignIn == SignInTrial.Unknown =>
+                RecentRepairState.SignInUnverified,
+            RepairComparisonResult.Failed when sameKind => RecentRepairState.CommandFailed,
+            RepairComparisonResult.Completed when sameKind && latest.AppSignIn == SignInTrial.Fails &&
+                latest.ReportedApplication == app && latest.ReportedUtc is not null =>
+                RecentRepairState.SignInStillFails,
+            _ => null
+        };
+        if (state is not { } value) return decision;
+        var hint = new RecentRepairHint(latest.StartedUtc, LocalRepairHistory.ActionLabel(latest.Kind), value);
+        return new(SmartRepairAction.ReviewRepairHistory,
+            sameKind
+                ? UpdateUiText.T("Review the failed repair before repeating",
+                    "Проверьте неудачный ремонт до повтора", "בדוק תיקון שנכשל לפני חזרה")
+                : UpdateUiText.T("Verify the previous repair before switching actions",
+                    "Проверьте предыдущий ремонт до смены действия", "אמת את התיקון הקודם לפני שינוי פעולה"),
+            AppSignInAttribution.Label(app) + " — " + hint.Format(),
+            UpdateUiText.T(
+                "Review the previous outcome and current error. Do not repeat a failed guided action or escalate while the earlier outcome is unresolved. Manual repair retains its existing checks and consent.",
+                "Проверьте предыдущий результат и текущую ошибку. Не повторяйте неудачную рекомендацию и не углубляйте ремонт, пока прежний результат не подтверждён. Ручной ремонт сохраняет проверки и подтверждение.",
+                "בדוק את התוצאה הקודמת ואת השגיאה הנוכחית. אין לחזור על תיקון מונחה שנכשל או להסלים כשהתוצאה הקודמת לא הוכרעה. תיקון ידני עדיין מחייב בדיקות ואישור."),
+            false, false);
+    }
+
     // Same rule at display and before a guided dispatch. The caller uses
     // the start of the actual history capture (Check or fresh reread).
     // This never promotes a non-eligible decision.
@@ -184,8 +233,9 @@ internal static class RecentRepairAdvice
         LocalRepairHistoryResult? history, SignInApplication app, DateTimeOffset observedFrom, DateTimeOffset now)
     {
         if (!OutlookDecisionEvidence.Fresh(observedFrom, now)) return decision;
-        return DeferUnresolvedWam(DeferRepeatedWam(decision, history, app, now),
+        var reviewed = DeferUnresolvedWam(DeferRepeatedWam(decision, history, app, now),
             history, app, observedFrom, now);
+        return DeferAdaptiveWam(reviewed, history, app, now);
     }
 
     internal static RecentRepairHint? ForApp(AppOperationHistoryRead? history, SignInApplication app, bool runtime, DateTimeOffset now)
@@ -355,8 +405,19 @@ internal static class RecentRepairAdvice
             FreshReview(Wam(single.Finish(false, now.AddMinutes(-4)))).Action != SmartRepairAction.ReviewRepairHistory ||
             FreshReview(historyPair, now.AddMinutes(-3)) != guided ||
             FreshReview(historyPair, now.AddTicks(1)) != guided ||
-            FreshReview(Wam(earlier, laterFailed, intervening)) != guided ||
-            FreshReview(Wam(earlier, laterFailed, between)) != guided ||
+            FreshReview(Wam(earlier, laterFailed, intervening)).Action != SmartRepairAction.ReviewRepairHistory ||
+            FreshReview(Wam(earlier, laterFailed, between)).Action != SmartRepairAction.ReviewRepairHistory ||
+            FreshReview(Wam(earlier)).Action != SmartRepairAction.ReviewRepairHistory ||
+            FreshReview(Wam(laterFailed)).Action != SmartRepairAction.ReviewRepairHistory ||
+            FreshReview(Wam(laterWorked)) != guided ||
+            FreshReview(Wam(laterFailed), now.AddMinutes(-3)) != guided ||
+            FreshReview(new([laterFailed], "OK", 1)) != guided ||
+            ReviewGuidedWamHistory(guided, Wam(laterFailed), SignInApplication.Teams, now, now) != guided ||
+            ReviewGuidedWamHistory(guided, Wam(laterFailed), SignInApplication.Multiple, now, now) != guided ||
+            ReviewGuidedWamHistory(guided with { Action = SmartRepairAction.ConsiderDeepWamRepair },
+                Wam(later), target, now, now).Action != SmartRepairAction.ReviewRepairHistory ||
+            ReviewGuidedWamHistory(guided with { Action = SmartRepairAction.ConsiderDeepWamRepair },
+                Wam(laterFailed), target, now, now).Action != SmartRepairAction.ConsiderDeepWamRepair ||
             FreshReview(Wam(overlap, laterFailed)) != guided ||
             FreshReview(Wam(oldRunning, earlier, laterFailed)) != guided ||
             FreshReview(Wam(earlier, laterFailed, future)) != guided ||
