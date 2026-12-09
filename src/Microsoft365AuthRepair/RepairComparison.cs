@@ -205,6 +205,8 @@ internal sealed record RepairComparison(GuidedRepairKind Kind, string RunId,
                 sb.AppendLine(timing);
         }
         sb.AppendLine();
+        sb.AppendLine(PostRepairVerification.Analyze(this, DateTimeOffset.UtcNow).Format());
+        sb.AppendLine();
         sb.AppendLine("Field                         Before -> After | Comparison");
         foreach (var field in RepairComparisonSnapshot.Fields)
         {

@@ -159,6 +159,7 @@ internal static class Program
                     ("WAM event 1098 account mismatch, scoping and sample comparison", WamTokenSample.SelfTest),
                     ("Windows event log viewer and controls", WindowsEventLogForm.SelfTest),
                     ("Before/after typed evidence, timing and correlation", RepairComparison.SelfTest),
+                    ("Post-repair directional evidence, context, coverage and independent outcome", PostRepairVerification.SelfTest),
                     ("Before/after comparison viewer", RepairComparisonForm.SelfTest),
                     ("Local repair history schema, bounds and timeline validation", LocalRepairHistory.SelfTest),
                     ("Isolated HKCU history persistence across processes, malformed rows, stale report refusal and cleanup", HistoryRegistryFixture.SelfTest),
