@@ -1026,12 +1026,23 @@ internal sealed partial class MainForm : Form
         bool post = lastComparison is { Result: RepairComparisonResult.Completed, FinishedUtc: { } finished,
             After: { Complete: true } } && diagnosticStartedUtc >= finished;
         var evaluated = DateTimeOffset.UtcNow;
+        // Reuse only the existing categorical snapshot. Recheck age and
+        // ordinary-user scope at dialog opening, not only when displayed.
+        RootCauseAssessment? causes = null;
+        if (own && lastDiagnosticComplete && !appSignInReportedWorking &&
+            lastPreflight?.HasObservedSessionConflict != true &&
+            OutlookDecisionEvidence.Fresh(diagnosticStartedUtc, evaluated))
+            causes = RootCauseAnalyzer.Evaluate(WamHealthAnalysis.Evaluate(lastRawDiagnostic, true),
+                lastOfficeLicense, lastOfficeActivation, lastPreflight, lastDeviceProtection,
+                signInScenario, true, true, false, lastWebView2, lastOutlookProcesses,
+                correlationEvidenceFresh: true);
         var plan = RecoveryPlan.Build(decision, signInScenario, own, lastDiagnosticComplete,
             appSignInReportedWorking, lastReportedApplication, lastReportedTrial, awaitingAppSignInCheck,
             post, diagnosticStartedUtc, own ? RecentRepairAdvice.ForDecision(lastRecentHistory,
                 decision.Action, evaluated, AppSignInAttribution.Target(signInScenario)) : null,
             evaluated, own ? lastRecentHistory : null, own ? lastOutlookProcesses : null,
-            own && lastPreflight?.HasObservedSessionConflict != true ? lastPreflight?.DesktopEnvironment : null);
+            own && lastPreflight?.HasObservedSessionConflict != true ? lastPreflight?.DesktopEnvironment : null,
+            causes);
         using var viewer = new RecoveryPlanForm(plan);
         viewer.ShowDialog(this);
     }

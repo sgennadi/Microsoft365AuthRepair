@@ -6,7 +6,7 @@ namespace Microsoft365AuthRepair;
 
 // Presentation only: never authorize or run a command or import a past
 // Microsoft account. The existing Smart Repair decision remains authoritative.
-internal enum RecoveryStage { Context, LocalCheck, History, RecommendedAction, PostCheck, AppSignIn, StillFails, TargetedReview, SyncVerification, ScopeReview, LoadingHistory, EnterpriseReview }
+internal enum RecoveryStage { Context, LocalCheck, History, RecommendedAction, PostCheck, AppSignIn, StillFails, TargetedReview, SyncVerification, ScopeReview, LoadingHistory, EnterpriseReview, EvidenceReview, GuidedReview }
 internal enum RecoveryStageState { Observed, NeedsReview, Next, Conditional, UserReported, NotVerified }
 internal sealed record RecoveryPlanStep(RecoveryStage Stage, RecoveryStageState State, string Instruction);
 
@@ -21,6 +21,8 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         RecoveryStage.History => T("Previous operations", "Предыдущие операции", "פעולות קודמות"),
         RecoveryStage.LoadingHistory => T("Loading: recorded recovery observations", "Loading: наблюдения восстановления", "טעינה: תצפיות התאוששות מתועדות"),
         RecoveryStage.EnterpriseReview => T("Separate FSLogix review", "Отдельная проверка FSLogix", "בדיקת FSLogix נפרדת"),
+        RecoveryStage.EvidenceReview => T("Why this step", "Почему выбран этот шаг", "מדוע נבחר שלב זה"),
+        RecoveryStage.GuidedReview => T("Before guided repair", "Перед рекомендованным ремонтом", "לפני תיקון מונחה"),
         RecoveryStage.RecommendedAction => T("Recommended action", "Рекомендованное действие", "פעולה מומלצת"),
         RecoveryStage.TargetedReview => T("Application recovery sequence", "Последовательность восстановления приложения", "סדר התאוששות היישום"),
         RecoveryStage.SyncVerification => T("OneDrive synchronization", "Синхронизация OneDrive", "סנכרון OneDrive"),
@@ -201,12 +203,32 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         return new(RecoveryStage.EnterpriseReview, RecoveryStageState.NeedsReview, text);
     }
 
+    // Evidence may explain the chosen investigation but never replace
+    // the decision or put a conflicting local action ahead of an IT review.
+    private static bool Explains(RootCauseCorrelationKind kind, SmartRepairDecision decision) => kind switch
+    {
+        RootCauseCorrelationKind.RequiredBrokerMissing => decision.Action == SmartRepairAction.ReRegisterWam &&
+            !decision.NeedsAdminReview,
+        RootCauseCorrelationKind.CryptoAndTpm => decision.Action == SmartRepairAction.ReviewTpmState,
+        RootCauseCorrelationKind.CryptoAndProfile => decision.Action == SmartRepairAction.ReviewUserProfile,
+        RootCauseCorrelationKind.CryptoAndDomain => decision.Action == SmartRepairAction.ReviewWritableDc,
+        RootCauseCorrelationKind.MatchingTokenCode => decision.Action == SmartRepairAction.ReviewSignInError &&
+            !decision.NeedsAdminReview,
+        RootCauseCorrelationKind.DesktopWebAndRuntime => decision.Action is
+            (SmartRepairAction.ReviewWebView2 or SmartRepairAction.ReviewOutlook or SmartRepairAction.ReviewTeams) &&
+            !decision.NeedsAdminReview,
+        RootCauseCorrelationKind.AccessErrorAndLocalFinding => decision.Action == SmartRepairAction.ReviewSignInError &&
+            decision.NeedsAdminReview,
+        _ => false
+    };
+
     internal static RecoveryPlan Build(SmartRepairDecision decision, SignInScenarioEvidence scenario,
         bool ownLimitedContext, bool completeScan, bool reportedWorking,
         SignInApplication reportedApp, SignInTrial reportedTrial,
         bool awaitingSignIn, bool postCheckComplete, DateTimeOffset scanStarted, RecentRepairHint? history,
         DateTimeOffset? evaluatedUtc = null, RecentRepairSnapshot? historySnapshot = null,
-        OutlookProcessSnapshot? loadingProcesses = null, DesktopEnvironmentSnapshot? environment = null)
+        OutlookProcessSnapshot? loadingProcesses = null, DesktopEnvironmentSnapshot? environment = null,
+        RootCauseAssessment? causes = null)
     {
         var steps = new List<RecoveryPlanStep>();
         void Add(RecoveryStage stage, RecoveryStageState state, string instruction) => steps.Add(new(stage, state, instruction));
@@ -268,7 +290,10 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
             scenario.HasPendingOrFailedCommand || (appReview && (priorRepairFailed || awaitingSignIn));
         if (historyReview)
             Add(RecoveryStage.History, RecoveryStageState.NeedsReview, (history is null ? "" :
-                history.Format() + Environment.NewLine) + T(
+                history.Format() + Environment.NewLine) +
+                (decision.Action == SmartRepairAction.ReviewRepairHistory
+                    ? decision.Heading + Environment.NewLine + decision.Explanation + Environment.NewLine +
+                        decision.NextAction + Environment.NewLine : "") + T(
                 "Review Repair History or Task status & user logs. Do not repeat unresolved or unsuccessful operations.",
                 "Проверьте Repair History или Task status & user logs. Не повторяйте незавершённые или неудачные операции.",
                 "בדוק את היסטוריית התיקונים או מצב המשימות. אין לחזור על פעולות שלא הוכרעו או נכשלו."));
@@ -282,9 +307,42 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         // An administrator/policy decision outside app review remains visible.
         bool deferAppRecommendation = appReview && (historyReview || ambiguousApp || reportedWorking);
         bool canOfferSequence = !deferAppRecommendation && !awaitingSignIn && !reportedWorking && !appReported;
+
+        bool guided = decision.Action is SmartRepairAction.ReRegisterWam or SmartRepairAction.ConsiderDeepWamRepair;
+        // The plan cannot dispatch. Avoid presenting an unavailable guided
+        // action as the next step. Use the existing execution freshness limit,
+        // preserve history first, and leave post-check/sign-in steps visible.
+        bool guidedHeld = guided && (!decision.SafeToOfferRepair || decision.NeedsAdminReview ||
+            historyReview || reportedWorking || (awaitingSignIn && !appReported) ||
+            !SmartRepairEngine.GuidedScanFresh(scanStarted, evaluated));
+        if (guidedHeld)
+        {
+            var instruction = historyReview || (awaitingSignIn && !appReported)
+                ? T("Resolve the previous operation and verify actual sign-in before another guided repair.",
+                    "Уточните результат предыдущей операции и проверьте фактический вход до нового рекомендованного ремонта.",
+                    "אמת את תוצאת הפעולה הקודמת ואת הכניסה בפועל לפני תיקון מונחה נוסף.")
+                : !SmartRepairEngine.GuidedScanFresh(scanStarted, evaluated)
+                    ? T("The Check result is too old or its time is invalid. Repeat Check as the affected user.",
+                        "Результат Check устарел или его время некорректно. Повторите Check от проблемного пользователя.",
+                        "תוצאת Check ישנה מדי או שזמנה אינו תקין. חזור על Check כמשתמש המושפע.")
+                    : T("The existing decision does not offer guided repair for this case. Review its safety requirements and current sign-in result.",
+                        "Текущая рекомендация не разрешает рекомендованный ремонт для этого случая. Проверьте условия безопасности и результат входа.",
+                        "ההחלטה הקיימת אינה מציעה תיקון מונחה למקרה זה. בדוק דרישות בטיחות ותוצאת כניסה.");
+            Add(RecoveryStage.GuidedReview, RecoveryStageState.NeedsReview, instruction);
+        }
+        if (!historyReview && !guidedHeld && !deferAppRecommendation && !awaitingSignIn && !reportedWorking &&
+            !appReported && AppSignInAttribution.Target(scenario) != SignInApplication.Multiple &&
+            OutlookDecisionEvidence.Fresh(scanStarted, evaluated) &&
+            causes is { Coverage: RootCauseCoverage.Complete })
+        {
+            var relevant = causes.Correlations.Where(c => Explains(c, decision)).Distinct().ToArray();
+            if (relevant.Length != 0)
+                Add(RecoveryStage.EvidenceReview, RecoveryStageState.NeedsReview,
+                    string.Join(Environment.NewLine, relevant.Select(RootCauseCorrelation.Describe)));
+        }
         // History, explicit administrator/policy decisions, ambiguous apps
         // and actual sign-in verification remain ahead of new advice.
-        if (!historyReview && !ambiguousApp && !awaitingSignIn && !reportedWorking &&
+        if (!historyReview && !guidedHeld && !ambiguousApp && !awaitingSignIn && !reportedWorking &&
             !priorRepairFailed && AppSignInAttribution.Target(scenario) != SignInApplication.Multiple &&
             (!appReported || reportedTrial != SignInTrial.Works) &&
             OutlookDecisionEvidence.Fresh(scanStarted, evaluated) &&
@@ -321,7 +379,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
             steps.Add(next.Step);
             if (next.Stop) return Finish();
         }
-        if (!deferAppRecommendation && decision.Action is not (SmartRepairAction.None or
+        if (!deferAppRecommendation && !guidedHeld && decision.Action is not (SmartRepairAction.None or
             SmartRepairAction.VerifyAppSignIn or SmartRepairAction.ReviewRepairHistory))
             Add(RecoveryStage.RecommendedAction, RecoveryStageState.Next, decision.Heading + Environment.NewLine + decision.NextAction +
                 (decision.SafeToOfferRepair ? Environment.NewLine + T(
@@ -622,6 +680,71 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         return true;
     }
 
+    private static bool GuidedRecoverySelfTest(DateTimeOffset now)
+    {
+        var scenario = SignInScenarioEvidence.Empty with { ErrorCode = "AADSTS50127" };
+        var guided = new SmartRepairDecision(SmartRepairAction.ReRegisterWam, "WAM", "local evidence", "confirm", true, false);
+        var combined = new RootCauseAssessment(RootCauseCoverage.Complete, [], [])
+        {
+            Correlations = [RootCauseCorrelationKind.RequiredBrokerMissing, RootCauseCorrelationKind.CryptoAndTpm]
+        };
+        RecoveryPlan Make(SmartRepairDecision? d = null, SignInScenarioEvidence? e = null,
+            DateTimeOffset? started = null, RecentRepairHint? hint = null, bool waiting = false,
+            bool post = false, bool own = true, bool complete = true,
+            RootCauseAssessment? evidence = null, bool works = false,
+            SignInApplication app = SignInApplication.Unspecified, SignInTrial trial = SignInTrial.Unknown) =>
+            Build(d ?? guided, e ?? scenario, own, complete, works, app, trial, waiting, post,
+                started ?? now, hint, now, causes: evidence ?? combined);
+        bool Has(RecoveryPlan p, RecoveryStage stage) => p.Steps.Any(x => x.Stage == stage);
+        bool Held(RecoveryPlan p) => Has(p, RecoveryStage.GuidedReview) &&
+            !Has(p, RecoveryStage.RecommendedAction) && !Has(p, RecoveryStage.EvidenceReview);
+        var originalLanguage = UiStrings.Language;
+        try
+        {
+            var evidenceTexts = new HashSet<string>(StringComparer.Ordinal);
+            var holdTexts = new HashSet<string>(StringComparer.Ordinal);
+            foreach (string language in new[] { "en", "ru", "he" })
+            {
+                UiStrings.Language = language;
+                var normal = Make();
+                var reason = normal.Steps.Single(x => x.Stage == RecoveryStage.EvidenceReview);
+                var stale = Make(started: now.AddMinutes(-16));
+                var pending = Make(waiting: true, post: true);
+                var history = Make(hint: new(now.AddMinutes(-5), "WAM", RecentRepairState.SignInStillFails));
+                if (reason.Instruction != RootCauseCorrelation.Describe(RootCauseCorrelationKind.RequiredBrokerMissing) ||
+                    normal.Steps[2] != reason || !Has(normal, RecoveryStage.RecommendedAction) ||
+                    !evidenceTexts.Add(reason.Instruction) ||
+                    !Held(stale) || !holdTexts.Add(stale.Steps.Single(x => x.Stage == RecoveryStage.GuidedReview).Instruction) ||
+                    !Held(Make(started: now.AddSeconds(1))) ||
+                    !Held(Make(d: guided with { SafeToOfferRepair = false })) ||
+                    !Held(Make(d: guided with { NeedsAdminReview = true })) ||
+                    !Held(Make(e: scenario with { Reset = RepairAttempt.Queued })) ||
+                    !Held(history) || history.Steps[2].Stage != RecoveryStage.History ||
+                    !Held(pending) || pending.Steps.Single(x => x.Stage == RecoveryStage.PostCheck).State != RecoveryStageState.Observed ||
+                    !Has(pending, RecoveryStage.AppSignIn) ||
+                    Has(Make(started: now.AddMinutes(-3)), RecoveryStage.EvidenceReview) ||
+                    !Has(Make(started: now.AddMinutes(-3)), RecoveryStage.RecommendedAction) ||
+                    Has(Make(evidence: combined with { Coverage = RootCauseCoverage.Partial }), RecoveryStage.EvidenceReview) ||
+                    Has(Make(own: false), RecoveryStage.EvidenceReview) ||
+                    Has(Make(complete: false), RecoveryStage.EvidenceReview) ||
+                    Has(Make(e: scenario with { NewOutlook = SignInTrial.Fails, ClassicOutlook = SignInTrial.Fails }), RecoveryStage.EvidenceReview))
+                    return false;
+                var admin = guided with { Action = SmartRepairAction.ReviewTpmState, NeedsAdminReview = true, SafeToOfferRepair = false };
+                var adminPlan = Make(admin);
+                if (adminPlan.Steps.Single(x => x.Stage == RecoveryStage.EvidenceReview).Instruction !=
+                    RootCauseCorrelation.Describe(RootCauseCorrelationKind.CryptoAndTpm) ||
+                    !Has(adminPlan, RecoveryStage.RecommendedAction) ||
+                    !Has(Make(admin, hint: new(now.AddMinutes(-1), "WAM", RecentRepairState.CommandFailed)), RecoveryStage.RecommendedAction))
+                    return false;
+                var review = guided with { Action = SmartRepairAction.ReviewRepairHistory, SafeToOfferRepair = false };
+                if (!Make(review).Steps.Single(x => x.Stage == RecoveryStage.History).Instruction.Contains(review.Explanation, StringComparison.Ordinal))
+                    return false;
+            }
+        }
+        finally { UiStrings.Language = originalLanguage; }
+        return true;
+    }
+
     internal static bool SelfTest()
     {
         var now = new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
@@ -636,7 +759,7 @@ internal sealed record RecoveryPlan(DateTimeOffset ScanStartedUtc, RecoveryPlanS
         var pending = Make(SmartRepairAction.ReviewRepairHistory, awaiting: true, post: true);
         var resolved = Make(SmartRepairAction.None, works: true, app: SignInApplication.Teams, trial: SignInTrial.Works);
         var unrelated = Make(SmartRepairAction.ReviewPolicy, works: true, app: SignInApplication.Teams, trial: SignInTrial.Works);
-        return EnterpriseReviewSelfTest(now) && OutlookSequenceSelfTest(now) && TeamsOneDriveSequenceSelfTest(now) && AppReviewStopSelfTest(now) && normal.Steps.Select(x => x.Stage).SequenceEqual(new[] { RecoveryStage.Context, RecoveryStage.LocalCheck,
+        return GuidedRecoverySelfTest(now) && EnterpriseReviewSelfTest(now) && OutlookSequenceSelfTest(now) && TeamsOneDriveSequenceSelfTest(now) && AppReviewStopSelfTest(now) && normal.Steps.Select(x => x.Stage).SequenceEqual(new[] { RecoveryStage.Context, RecoveryStage.LocalCheck,
                 RecoveryStage.TargetedReview, RecoveryStage.RecommendedAction, RecoveryStage.PostCheck, RecoveryStage.AppSignIn, RecoveryStage.StillFails }) &&
             normal.Format().Contains("Open Teams tools", StringComparison.Ordinal) &&
             Make(SmartRepairAction.ReviewTeams, own: false).Steps.Length == 1 &&
