@@ -305,6 +305,13 @@ internal static class SmartRepairEngine
             return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep,
                 false, true);
 
+        // A fresh sign-in or account-selection hint is review-only. Keep
+        // higher-priority safety gates and reported-working handling above;
+        // do not treat an expired/revoked session as local cache corruption.
+        if (issue?.Scope == SignInIssueScope.UserAction && EntraErrorCatalog.RequiresFreshSignInReview(code))
+            return new(SmartRepairAction.ReviewSignInError, issue.Title, issue.Cause, issue.NextStep,
+                false, false);
+
         if (evidence.HasTeamsScenario)
         {
             // An app-specific symptom is not sufficient evidence for a shared

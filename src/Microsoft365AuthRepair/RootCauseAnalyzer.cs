@@ -10,7 +10,7 @@ internal enum RootCauseArea
     AccessPolicy, DeviceTrust, AccountSession, Network, Clock, UserProfile,
     WamRegistration, WamServices, EnterprisePolicy, TokenEvents, Cryptography,
     TeamsClient, OutlookClient, OneDriveClient, WebView2, AccountOrServiceAccess,
-    ReportedError, DomainConnectivity, ApplicationAccess, TpmState
+    ReportedError, DomainConnectivity, ApplicationAccess, TpmState, ApplicationFlow
 }
 
 internal enum RootCausePriority { Possible, ReviewNext, ReviewFirst }
@@ -109,6 +109,7 @@ internal static class RootCauseAnalyzer
         RootCauseArea.AccountOrServiceAccess => T("Account / service access", "Доступ к аккаунту / сервису", "גישה לחשבון / שירות"),
         RootCauseArea.DomainConnectivity => T("Domain / DPAPI connectivity", "Доступ к домену / DPAPI", "קישוריות דומיין / DPAPI"),
         RootCauseArea.ApplicationAccess => T("Application assignment / registration / consent", "Доступ к приложению / регистрация / согласие", "שיוך יישום / רישום / הסכמה"),
+        RootCauseArea.ApplicationFlow => T("Application authentication flow", "Процесс авторизации приложения", "תהליך אימות היישום"),
         _ => T("Reported sign-in error", "Сообщённая ошибка входа", "שגיאת כניסה שדווחה")
     };
 
@@ -204,6 +205,16 @@ internal static class RootCauseAnalyzer
             var issue = SignInIssueAdvisor.Explain(code);
             var (area, priority) = code switch
             {
+                "AADSTS50132" or "AADSTS50133" or "AADSTS50173" or "AADSTS81012" =>
+                    (RootCauseArea.AccountSession, RootCausePriority.ReviewFirst),
+                "AADSTS70043" =>
+                    (RootCauseArea.AccessPolicy, RootCausePriority.ReviewFirst),
+                "AADSTS50196" or "AADSTS50011" =>
+                    (RootCauseArea.ApplicationFlow, RootCausePriority.ReviewFirst),
+                "AADSTS500011" or "AADSTS500014" =>
+                    (RootCauseArea.ApplicationAccess, RootCausePriority.ReviewFirst),
+                "AADSTS90002" =>
+                    (RootCauseArea.AccountOrServiceAccess, RootCausePriority.ReviewFirst),
                 "AADSTS53000" or "AADSTS53001" or "AADSTS53003" or "AADSTS50131" or
                 "AADSTS50005" or "AADSTS500212" or "AADSTS500213" or "AADSTS53002" or "AADSTS530035" =>
                     (RootCauseArea.AccessPolicy, RootCausePriority.ReviewFirst),
@@ -533,7 +544,17 @@ internal static class RootCauseAnalyzer
             ["AADSTS65001"] = RootCauseArea.ApplicationAccess,
             ["AADSTS700016"] = RootCauseArea.ApplicationAccess,
             ["AADSTS50074"] = RootCauseArea.AccountSession,
-            ["AADSTS50078"] = RootCauseArea.AccountSession
+            ["AADSTS50078"] = RootCauseArea.AccountSession,
+            ["AADSTS50132"] = RootCauseArea.AccountSession,
+            ["AADSTS50133"] = RootCauseArea.AccountSession,
+            ["AADSTS50173"] = RootCauseArea.AccountSession,
+            ["AADSTS70043"] = RootCauseArea.AccessPolicy,
+            ["AADSTS50196"] = RootCauseArea.ApplicationFlow,
+            ["AADSTS500011"] = RootCauseArea.ApplicationAccess,
+            ["AADSTS500014"] = RootCauseArea.ApplicationAccess,
+            ["AADSTS50011"] = RootCauseArea.ApplicationFlow,
+            ["AADSTS90002"] = RootCauseArea.AccountOrServiceAccess,
+            ["AADSTS81012"] = RootCauseArea.AccountSession
         };
         if (!catalogCases.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(EntraErrorCatalog.Codes)) return false;
         foreach (var pair in catalogCases)
