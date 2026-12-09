@@ -1,6 +1,6 @@
-## 1.1.3-preview.1 — Smart Repair 9.0 development (not published)
+## 1.1.3 — Smart Repair 9.0 final build candidate (publication pending)
 
-First increment: bounded, typed evidence correlations in existing Root Cause Analyzer; incomplete Check no longer presents a repair or healthy-looking summary from partial WAM evidence. Correlations require a fresh, complete, verified affected-user scan; no new queries, execution, collection or permission paths. Windows CI pending. Published Stable remains 1.1.2. [Development notes](docs/releases/v1.1.3-preview.1.md).
+Five increments: combined evidence, adaptive WAM repair history, ten new Entra error guides, evidence-aware recovery plan and directional post-repair review. Existing compact UI, execution safeguards, current-user scope, explicit consent, history format and anonymous report contract remain unchanged. Frozen development source `4ba40655bc9469222fbc31236f691af9ce242a54`; [cumulative Windows CI](https://github.com/sgennadi/Microsoft365AuthRepair/actions/runs/48248965245) must pass all five jobs before this version promotion is integrated. Final promotion changes metadata and updater transition fixtures, not repair commands. Exact final CI and independent publication verification required; published Stable remains 1.1.2 until release verification. [Release notes](docs/releases/v1.1.3.md) · [Pilot checklist](docs/PILOT-1.1.3.md).
 
 ## 1.1.2 — Published Stable (2026-12-08)
 
