@@ -1219,13 +1219,14 @@ internal sealed partial class MainForm : Form
         }
         // Explanatory only: the existing SmartRepairDecision remains the
         // sole recommendation/repair gate. Never dispatch from a ranked hint.
+        bool freshScopedEvidence = scope.SelectedIndex == 0 && !elevated && desktopUser.Verified &&
+            desktopUser.SameAsProcess && OutlookDecisionEvidence.Fresh(diagnosticStartedUtc, DateTimeOffset.UtcNow);
         var causes = RootCauseAnalyzer.Evaluate(report, lastOfficeLicense, lastOfficeActivation,
             lastPreflight, lastDeviceProtection,
             scope.SelectedIndex == 0 ? signInScenario : SignInScenarioEvidence.Empty,
             scope.SelectedIndex == 0 && ownSession && desktopUser.SameAsProcess,
             lastDiagnosticComplete, scope.SelectedIndex == 0 && appSignInReportedWorking, runtime, outlook,
-            enterpriseEvidenceFresh: scope.SelectedIndex == 0 && !elevated && desktopUser.Verified &&
-                desktopUser.SameAsProcess && OutlookDecisionEvidence.Fresh(diagnosticStartedUtc, DateTimeOffset.UtcNow));
+            enterpriseEvidenceFresh: freshScopedEvidence, correlationEvidenceFresh: freshScopedEvidence);
         detail.Text = causes.Format() + Environment.NewLine + Environment.NewLine + detail.Text;
         if (appSignInReportedWorking && lastSmartDecision.Action == SmartRepairAction.None &&
             AppSignInAttribution.IsSpecific(lastReportedApplication))

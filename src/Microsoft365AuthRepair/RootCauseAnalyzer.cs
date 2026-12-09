@@ -23,6 +23,8 @@ internal sealed record RootCauseCandidate(RootCauseArea Area, RootCausePriority 
 internal sealed record RootCauseAssessment(RootCauseCoverage Coverage,
     RootCauseCandidate[] Candidates, string[] SeparateChecks)
 {
+    internal RootCauseCorrelationKind[] Correlations { get; init; } = [];
+
     internal string Format()
     {
         var sb = new StringBuilder();
@@ -59,6 +61,13 @@ internal sealed record RootCauseAssessment(RootCauseCoverage Coverage,
                 " — " + RootCauseAnalyzer.PriorityLabel(candidate.Priority));
             foreach (var evidence in candidate.Evidence)
                 sb.AppendLine("   • " + RootCauseAnalyzer.SourceLabel(evidence.Source) + ": " + evidence.Text);
+        }
+        if (Correlations.Length > 0)
+        {
+            sb.AppendLine(RootCauseAnalyzer.T("Combined evidence (review only):",
+                "Сопоставление признаков (только проверка):", "שילוב ממצאים (לבדיקה בלבד):"));
+            foreach (var correlation in Correlations)
+                sb.AppendLine("   • " + RootCauseCorrelation.Describe(correlation));
         }
         if (SeparateChecks.Length > 0)
         {
@@ -145,7 +154,7 @@ internal static class RootCauseAnalyzer
         SignInScenarioEvidence scenario, bool ownContext, bool completeScan, bool reportedWorking,
         WebView2RuntimeSnapshot? webView2 = null,
         OutlookProcessSnapshot? outlookProcesses = null,
-        bool enterpriseEvidenceFresh = false)
+        bool enterpriseEvidenceFresh = false, bool correlationEvidenceFresh = false)
     {
         if (!ownContext || preflight?.CurrentUserContext == false)
             return new(RootCauseCoverage.WrongScope, [], []);
@@ -377,8 +386,12 @@ internal static class RootCauseAnalyzer
         // Stable tie break is an investigation order, not a numeric likelihood.
         var ordered = groups.Select(x => new RootCauseCandidate(x.Key, x.Value.Priority, x.Value.Items.ToArray()))
             .OrderByDescending(x => x.Priority).ThenBy(x => x.Area).ToArray();
-        return new(completeScan ? RootCauseCoverage.Complete : RootCauseCoverage.Partial,
-            ordered, separate.ToArray());
+        var coverage = completeScan ? RootCauseCoverage.Complete : RootCauseCoverage.Partial;
+        return new(coverage, ordered, separate.ToArray())
+        {
+            Correlations = RootCauseCorrelation.Build(coverage, correlationEvidenceFresh, ordered,
+                scenario, wam.TokenEventState, WebView2RuntimeProbe.NeedsReview(webView2))
+        };
     }
 
     private static bool EnterpriseChecksSelfTest(WamHealthResult wam, RepairPreflight preflight)
@@ -496,6 +509,13 @@ internal static class RootCauseAnalyzer
         var separate = Run(healthy, none, d: TpmBitLockerSnapshot.Unknown with
             { OsVolumeConversion = "FULLY_ENCRYPTED", OsVolumeProtection = "OFF" });
         var wrong = Run(mismatch, policy, own: false);
+        var correlated = Evaluate(broker, null, null, ready, null,
+            none with { ErrorCode = "AADSTS50127" }, true, true, false, correlationEvidenceFresh: true);
+        var stale = Evaluate(broker, null, null, ready, null,
+            none with { ErrorCode = "AADSTS50127" }, true, true, false);
+        if (!correlated.Correlations.SequenceEqual(new[] { RootCauseCorrelationKind.RequiredBrokerMissing }) ||
+            stale.Correlations.Length != 0 || wrong.Correlations.Length != 0)
+            return false;
         // Every additional catalog code must be explicitly mapped and retain
         // its offline-code source; no local fault or repair authorization.
         var catalogCases = new Dictionary<string, RootCauseArea>(StringComparer.Ordinal)

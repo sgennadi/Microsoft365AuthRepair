@@ -261,8 +261,24 @@ internal static class SmartRepairEngine
         ClassicOutlookEvidence? classicOutlook = null)
     {
         var basic = Evaluate(wam, office, preflight, ownDesktopAccount, deviceProtection);
-        if (!completeScan || !ownDesktopAccount || preflight?.CurrentUserContext == false)
+        if (!ownDesktopAccount || preflight?.CurrentUserContext == false)
             return basic with { SafeToOfferRepair = false };
+        if (!completeScan)
+        {
+            // Do not show an imperative repair or a healthy-looking summary
+            // when the required scan was incomplete. Keep observed safety
+            // blockers visible rather than replacing them with generic advice.
+            if (basic.SafeToOfferRepair || basic.Action == SmartRepairAction.VerifyAppSignIn)
+                return new(SmartRepairAction.None,
+                    T("Complete Check before repair", "Завершите Check до ремонта", "השלם Check לפני תיקון"),
+                    T("Required observations are incomplete. Available findings are not proof of health or repair eligibility.",
+                        "Обязательные проверки не завершены. Полученные признаки не подтверждают исправность или готовность к ремонту.",
+                        "בדיקות נדרשות לא הושלמו. הממצאים אינם הוכחה לתקינות או לכשירות תיקון."),
+                    T("Repeat Check as the affected user and review unverified sections. Do not reset identity on this partial result.",
+                        "Повторите Check от проблемного пользователя и изучите непроверенные разделы. Не сбрасывайте авторизацию по частичному результату.",
+                        "חזור על Check כמשתמש המושפע ובדוק מקטעים שלא אומתו. אין לאפס זהות לפי תוצאה חלקית."), false, false);
+            return basic with { SafeToOfferRepair = false };
+        }
         if (preflight?.HasObservedSessionConflict == true) return basic;
         if (basic.Action is SmartRepairAction.ReviewDeviceTrust or SmartRepairAction.ReviewTpmState
             or SmartRepairAction.ReviewTpmAttestation or SmartRepairAction.ReviewWritableDc
@@ -643,7 +659,16 @@ internal static class SmartRepairEngine
         var fakeVolume = new OfficeLicenseSnapshot(true, "Office volume / LTSC", "16.0.1",
             null, null, true, null, null, null, false);
         var mismatch = baseResult with { TokenEventState = "ACCOUNT_MISMATCH_OBSERVED" };
-        return Evaluate(mismatch, null, basePreflight, true).Action == SmartRepairAction.ReviewSignInError &&
+        var partialBroker = EvaluateScenario(missingBroker, null, basePreflight, true, null,
+            SignInScenarioEvidence.Empty, false);
+        var partialHealthy = EvaluateScenario(baseResult, null, basePreflight, true, null,
+            SignInScenarioEvidence.Empty, false);
+        var partialPolicy = EvaluateScenario(missingBroker, null, basePreflight with { AppxDeploymentRestricted = true },
+            true, null, SignInScenarioEvidence.Empty, false);
+        return partialBroker is { Action: SmartRepairAction.None, SafeToOfferRepair: false } &&
+            partialHealthy is { Action: SmartRepairAction.None, SafeToOfferRepair: false } &&
+            partialPolicy is { Action: SmartRepairAction.ReviewPolicy, SafeToOfferRepair: false } &&
+            Evaluate(mismatch, null, basePreflight, true).Action == SmartRepairAction.ReviewSignInError &&
             !Evaluate(mismatch, null, basePreflight, true).SafeToOfferRepair &&
             Evaluate(baseResult, null, basePreflight, true).Action == SmartRepairAction.VerifyAppSignIn &&
             Evaluate(missingBroker, null, basePreflight, true).Action == SmartRepairAction.ReRegisterWam &&

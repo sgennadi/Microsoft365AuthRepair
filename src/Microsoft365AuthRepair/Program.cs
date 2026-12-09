@@ -146,6 +146,7 @@ internal static class Program
                     ("Smart repair evidence priority", SmartRepairEngine.SelfTest),
                     ("Guided WAM repair common preflight and freshness gate", SmartRepairEngine.GuidedGateSelfTest),
                     ("Root Cause Analyzer ranking, app scope and unknown-evidence guards", RootCauseAnalyzer.SelfTest),
+                    ("Combined evidence correlations, freshness and attribution guards", RootCauseCorrelation.SelfTest),
                     ("Outlook Loading and sign-in loop routing, scope and no-reset safeguards", OutlookLoadingAnalyzer.SelfTest),
                     ("Smart Repair 2.0 scenario routing and guarded escalation", SmartRepairEngine.ScenarioSelfTest),
                     ("Sign-in symptoms input and local-only evidence", SignInSymptomsDialog.SelfTest),
